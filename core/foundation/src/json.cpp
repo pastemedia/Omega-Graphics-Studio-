@@ -176,13 +176,22 @@ private:
         }
         const char ch = src_[pos_];
         if (ch == 'n') {
-            return expect_literal("null", JsonValue(nullptr));
+            if (!consume_literal("null")) {
+                return Error{ErrorCode::ParseError, "Invalid literal in JSON"};
+            }
+            return JsonValue(nullptr);
         }
         if (ch == 't') {
-            return expect_literal("true", JsonValue(true));
+            if (!consume_literal("true")) {
+                return Error{ErrorCode::ParseError, "Invalid literal in JSON"};
+            }
+            return JsonValue(true);
         }
         if (ch == 'f') {
-            return expect_literal("false", JsonValue(false));
+            if (!consume_literal("false")) {
+                return Error{ErrorCode::ParseError, "Invalid literal in JSON"};
+            }
+            return JsonValue(false);
         }
         if (ch == '"') {
             auto s = parse_string();
@@ -203,12 +212,12 @@ private:
         return Error{ErrorCode::ParseError, "Invalid token in JSON"};
     }
 
-    Result<JsonValue> expect_literal(std::string_view lit, JsonValue val) {
+    bool consume_literal(std::string_view lit) {
         if (src_.substr(pos_, lit.size()) != lit) {
-            return Error{ErrorCode::ParseError, "Invalid literal in JSON"};
+            return false;
         }
         pos_ += lit.size();
-        return val;
+        return true;
     }
 
     Result<std::string> parse_hex4(uint32_t& out) {

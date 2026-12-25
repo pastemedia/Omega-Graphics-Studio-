@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-name: CI Windows x64 (MSVC 2022)
+name: CI Windows x64 (MSVC)
 
 on:
   push:
@@ -14,25 +14,56 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup MSVC developer command prompt (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Set up vcpkg
-        uses: lukka/run-vcpkg@v11
+      - name: Install prebuilt Qt 6 (MSVC x64)
+        uses: jurplel/install-qt-action@v4
         with:
-          vcpkgGitCommitId: "b2cb0da531c2f1f740045bfe7c4dac59f0b2b69c"
+          version: '6.8.*'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+
+      - name: Cache vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-
+
+      - name: Configure vcpkg environment
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\.vcpkg-cache" | Out-Null
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_BINARY_SOURCES=clear;files,${{ github.workspace }}\.vcpkg-cache,readwrite" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run Rust workspace tests
         run: cargo test --workspace --release
 
       - name: Configure CMake (win-msvc-x64)
-        run: cmake --preset win-msvc-x64
+        run: cmake --preset win-msvc-x64 -DOMEGA_ENABLE_QT=ON -DCMAKE_PREFIX_PATH="${{ env.Qt6_DIR }}"
 
       - name: Build Release
-        run: cmake --build --preset win-msvc-x64 --config Release
+        run: cmake --build --preset win-msvc-x64 --parallel
 
       - name: Run CTest
-        run: ctest --preset win-msvc-x64 -C Release --output-on-failure
+        shell: pwsh
+        run: |
+          $env:PATH = "${{ env.Qt6_DIR }}\bin;$env:PATH"
+          ctest --preset win-msvc-x64 --output-on-failure
+
+      - name: Run Python SDK self-test
+        shell: pwsh
+        run: |
+          $env:OMEGA_SDK_LIB = "${{ github.workspace }}\build\win-msvc-x64\bin\omega_sdk_c.dll"
+          $env:PATH = "${{ env.Qt6_DIR }}\bin;$env:PATH"
+          python sdk/python/omega_sdk.py
 
       - name: Generate CycloneDX SBOM
-        run: python installer/generate_sbom.py --output build/sbom.cdx.json
+        run: python installer/generate_sbom.py --output build/win-msvc-x64/sbom.cdx.json

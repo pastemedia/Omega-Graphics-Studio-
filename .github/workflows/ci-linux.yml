@@ -21,6 +21,7 @@ jobs:
             cmake ninja-build pkg-config g++ \
             qt6-base-dev libfreetype-dev libharfbuzz-dev libicu-dev \
             liblcms2-dev libpng-dev libjpeg-turbo8-dev libwebp-dev libsqlite3-dev zlib1g-dev libgegl-dev \
+            fonts-dejavu-core fonts-freefont-ttf fonts-unifont \
             gimp inkscape
 
       - name: Install Rust toolchain
@@ -37,3 +38,14 @@ jobs:
 
       - name: Run CTest
         run: ctest --preset linux-release --output-on-failure
+
+      - name: Run Python SDK self-test
+        env:
+          OMEGA_SDK_LIB: ${{ github.workspace }}/build/linux-release/libomega_sdk_c.so
+        run: python3 sdk/python/omega_sdk.py
+
+      - name: Run omega-cli self-test
+        run: ./build/linux-release/omega-cli --self-test
+
+      - name: Generate CycloneDX SBOM
+        run: python3 installer/generate_sbom.py --output build/linux-release/sbom.cdx.json

@@ -33,11 +33,14 @@ def _load_library(lib_path: str | None = None) -> ctypes.CDLL:
         [
             str(root / "build/linux-debug/libomega_sdk_c.so"),
             str(root / "build/linux-release/libomega_sdk_c.so"),
+            str(root / "build/win-msvc-x64/bin/omega_sdk_c.dll"),
             str(root / "build/win-msvc-x64/Release/omega_sdk_c.dll"),
         ]
     )
     for c in candidates:
         if pathlib.Path(c).exists():
+            if hasattr(os, "add_dll_directory"):
+                os.add_dll_directory(str(pathlib.Path(c).resolve().parent))
             lib = ctypes.CDLL(c)
             lib.omega_c_api_version.restype = ctypes.c_uint32
             lib.omega_c_last_error.restype = ctypes.c_char_p

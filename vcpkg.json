@@ -7,17 +7,27 @@
   "dependencies": [
     "freetype",
     "harfbuzz",
-    "icu",
     "lcms",
     "libpng",
     "libjpeg-turbo",
     "libwebp",
     "zlib",
     "sqlite3",
-    "expat",
-    "qtbase"
+    "expat"
   ],
   "features": {
+    "qt": {
+      "description": "Build Qt 6 Base via vcpkg instead of prebuilt binaries",
+      "dependencies": [
+        "qtbase"
+      ]
+    },
+    "icu": {
+      "description": "Enable optional ICU Unicode segmentation via vcpkg",
+      "dependencies": [
+        "icu"
+      ]
+    },
     "skia": {
       "description": "Enable optional Skia GPU/CPU rendering backend",
       "dependencies": [

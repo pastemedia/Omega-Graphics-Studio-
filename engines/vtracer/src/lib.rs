@@ -3,7 +3,7 @@
 //! Supports color/binary modes, 4 presets, speckle filtering, run-length rectangle
 //! merging grouped by quantized color layer, SVG emission, and complexity warnings.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::slice;
@@ -176,12 +176,16 @@ pub fn trace_rgba(rgba: &[u8], width: u32, height: u32, cfg: &OmegaVTracerConfig
         }
     }
 
+    type Rgb = (u8, u8, u8);
+    type RectPx = (usize, usize, usize, usize);
+    type RunKey = (usize, usize, Rgb);
+
     // Merge horizontal runs vertically into maximal clean rectangles per color layer
-    let mut color_rects: BTreeMap<(u8, u8, u8), Vec<(usize, usize, usize, usize)>> = BTreeMap::new();
-    let mut active: BTreeMap<(usize, usize, (u8, u8, u8)), usize> = BTreeMap::new();
+    let mut color_rects: BTreeMap<Rgb, Vec<RectPx>> = BTreeMap::new();
+    let mut active: BTreeMap<RunKey, usize> = BTreeMap::new();
 
     for y in 0..h {
-        let mut row_runs: BTreeMap<(usize, usize, (u8, u8, u8)), ()> = BTreeMap::new();
+        let mut row_runs: BTreeSet<RunKey> = BTreeSet::new();
         let mut x = 0;
         while x < w {
             let Some(color) = quantized[y * w + x] else {
@@ -192,13 +196,13 @@ pub fn trace_rgba(rgba: &[u8], width: u32, height: u32, cfg: &OmegaVTracerConfig
             while x < w && quantized[y * w + x] == Some(color) {
                 x += 1;
             }
-            row_runs.insert((x0, x, color), ());
+            row_runs.insert((x0, x, color));
         }
 
         // Close active runs that ended
         let mut finished = Vec::new();
         for (key, start_y) in &active {
-            if !row_runs.contains_key(key) {
+            if !row_runs.contains(key) {
                 finished.push((*key, *start_y));
             }
         }
@@ -208,7 +212,7 @@ pub fn trace_rgba(rgba: &[u8], width: u32, height: u32, cfg: &OmegaVTracerConfig
         }
 
         // Start new active runs
-        for key in row_runs.keys() {
+        for key in &row_runs {
             active.entry(*key).or_insert(y);
         }
     }
@@ -250,6 +254,12 @@ pub fn trace_rgba(rgba: &[u8], width: u32, height: u32, cfg: &OmegaVTracerConfig
 }
 
 /// C-ABI entry point consumed by C++ engines/vtracer adapter.
+///
+/// # Safety
+/// - `rgba` must be non-null and point to at least `width * height * 4` readable bytes.
+/// - `config`, if non-null, must point to a valid, properly aligned [`OmegaVTracerConfig`].
+/// - `out_result` must be non-null and point to writable memory for [`OmegaVTracerResult`].
+/// - On success, the caller must release `out_result.svg_utf8` with [`omega_vtracer_free_result`].
 #[no_mangle]
 pub unsafe extern "C" fn omega_vtracer_trace_rgba(
     rgba: *const u8,
@@ -299,6 +309,12 @@ pub unsafe extern "C" fn omega_vtracer_trace_rgba(
     }
 }
 
+/// Frees the SVG string buffer allocated by [`omega_vtracer_trace_rgba`].
+///
+/// # Safety
+/// - `result`, if non-null, must point to a valid, properly aligned [`OmegaVTracerResult`].
+/// - If `result.svg_utf8` is non-null, it must have been returned by [`omega_vtracer_trace_rgba`]
+///   and must not have been freed previously.
 #[no_mangle]
 pub unsafe extern "C" fn omega_vtracer_free_result(result: *mut OmegaVTracerResult) {
     if result.is_null() {

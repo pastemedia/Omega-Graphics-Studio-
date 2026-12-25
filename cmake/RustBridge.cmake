@@ -51,7 +51,7 @@ set_target_properties(omega_vtracer_rs PROPERTIES
 )
 
 if(WIN32)
-    target_link_libraries(omega_vtracer_rs INTERFACE ws2_32 bcrypt userenv ntdll advapi32)
+    target_link_libraries(omega_vtracer_rs INTERFACE ws2_32 bcrypt userenv ntdll advapi32 synchronization)
 else()
     target_link_libraries(omega_vtracer_rs INTERFACE pthread dl m)
 endif()

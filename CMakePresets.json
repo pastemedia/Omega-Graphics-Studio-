@@ -28,18 +28,18 @@
     },
     {
       "name": "win-msvc-x64",
-      "displayName": "Windows x64 MSVC 2022",
-      "generator": "Visual Studio 17 2022",
-      "architecture": "x64",
+      "displayName": "Windows x64 MSVC (Ninja)",
+      "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/win-msvc-x64",
       "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "OMEGA_BUILD_TESTS": "ON"
       }
     },
     {
       "name": "win-skia-x64",
-      "displayName": "Windows x64 MSVC 2022 (Skia Enabled)",
+      "displayName": "Windows x64 MSVC (Ninja, Skia Enabled)",
       "inherits": "win-msvc-x64",
       "binaryDir": "${sourceDir}/build/win-skia-x64",
       "cacheVariables": {
@@ -59,13 +59,11 @@
     },
     {
       "name": "win-msvc-x64",
-      "configurePreset": "win-msvc-x64",
-      "configuration": "Release"
+      "configurePreset": "win-msvc-x64"
     },
     {
       "name": "win-skia-x64",
-      "configurePreset": "win-skia-x64",
-      "configuration": "Release"
+      "configurePreset": "win-skia-x64"
     }
   ],
   "testPresets": [
@@ -86,7 +84,6 @@
     {
       "name": "win-msvc-x64",
       "configurePreset": "win-msvc-x64",
-      "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }

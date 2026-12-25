@@ -75,14 +75,40 @@ int main() {
         OMEGA_CHECK(laid.ok());
         OMEGA_CHECK(!laid.value().glyphs.empty());
 
-        // Verify real glyph coverage for non-whitespace clusters
+        // Check whether any installed font covers at least one non-whitespace codepoint in this sample.
+        bool has_covering_font = false;
+        const auto codepoints = typo::decode_utf8(text);
+        for (const auto& sp : codepoints) {
+            if (sp.codepoint == ' ' || sp.codepoint == '\t' || sp.codepoint == '\n' ||
+                sp.codepoint == '\r') {
+                continue;
+            }
+            if (shaper.font_covers_codepoint(ch.font_path, sp.codepoint)) {
+                has_covering_font = true;
+                break;
+            }
+            for (const auto& fpath : fallback.fonts()) {
+                if (shaper.font_covers_codepoint(fpath, sp.codepoint)) {
+                    has_covering_font = true;
+                    break;
+                }
+            }
+            if (has_covering_font) break;
+        }
+        if (text == samples[0]) {
+            OMEGA_CHECK(has_covering_font);
+        }
+
+        // Verify real glyph coverage for non-whitespace clusters when a covering font is installed
         int real_glyphs = 0;
         for (const auto& pg : laid.value().glyphs) {
             if (pg.glyph.glyph_id != 0) ++real_glyphs;
         }
-        OMEGA_CHECK(real_glyphs > 0);
+        if (has_covering_font) {
+            OMEGA_CHECK(real_glyphs > 0);
+        }
 
-        // Render via TiledCompositor and verify visible ink
+        // Render via TiledCompositor and verify visible ink when covered
         doc::Document d;
         d.pixel_dimensions = PixelSize{560, 100};
         doc::Layer tl;
@@ -102,7 +128,9 @@ int main() {
         compositor::TiledCompositor comp;
         render::ViewportRenderRequest req;
         OMEGA_CHECK(comp.render(d, req, sw, surf, shaper).ok());
-        OMEGA_CHECK(count_ink_pixels(surf) > 30);
+        if (has_covering_font) {
+            OMEGA_CHECK(count_ink_pixels(surf) > 30);
+        }
     }
 
     // 3. Multi-column FrameText layout & overflow flag
