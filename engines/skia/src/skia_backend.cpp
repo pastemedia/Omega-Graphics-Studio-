@@ -176,7 +176,18 @@ void SkiaRenderBackend::end_frame() {
 }
 
 bool SkiaRenderBackend::check_device_health() {
-    return true;
+    if (!health_.gpu_healthy) {
+        health_.recover_to_cpu_fallback();
+    }
+    return health_.gpu_healthy;
+}
+
+void SkiaRenderBackend::simulate_device_loss() noexcept {
+    health_.report_device_loss();
+}
+
+bool SkiaRenderBackend::is_using_cpu_fallback() const noexcept {
+    return health_.fallback_active;
 }
 
 } // namespace omega::render

@@ -83,6 +83,18 @@ struct FillPayload {
     ColorRgba solid_color{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
+struct RasterMask {
+    SparseTileBuffer alpha_tiles;
+    bool enabled = true;
+    bool inverted = false;
+};
+
+struct VectorMask {
+    std::vector<VectorPath> paths;
+    bool enabled = true;
+    bool inverted = false;
+};
+
 struct Layer {
     LayerCommon common;
     RasterPayload raster;
@@ -91,10 +103,15 @@ struct Layer {
     GroupPayload group;
     AdjustmentPayload adjustment;
     FillPayload fill;
+    std::optional<RasterMask> raster_mask;
+    std::optional<VectorMask> vector_mask;
 
     [[nodiscard]] Layer snapshot() const {
         Layer copy = *this;
         copy.raster.tiles = raster.tiles.snapshot();
+        if (raster_mask.has_value()) {
+            copy.raster_mask->alpha_tiles = raster_mask->alpha_tiles.snapshot();
+        }
         return copy;
     }
 };

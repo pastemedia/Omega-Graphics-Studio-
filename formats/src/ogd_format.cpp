@@ -208,6 +208,41 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
             lj["parameters"] = layer.adjustment.parameters;
         }
 
+        if (layer.raster_mask.has_value()) {
+            JsonValue rm = JsonValue::make_object();
+            rm["enabled"] = layer.raster_mask->enabled;
+            rm["inverted"] = layer.raster_mask->inverted;
+            JsonValue mtiles = JsonValue::make_array();
+            for (const TileKey& key : layer.raster_mask->alpha_tiles.tile_keys()) {
+                auto tile = layer.raster_mask->alpha_tiles.get_tile(key);
+                if (!tile) continue;
+                const std::string mp = "layers/masks/" + id_str + "/" +
+                                       std::to_string(key.tx) + "_" + std::to_string(key.ty) +
+                                       ".tile";
+                entries[mp] = tile->pixels;
+                JsonValue tj = JsonValue::make_object();
+                tj["tx"] = static_cast<int64_t>(key.tx);
+                tj["ty"] = static_cast<int64_t>(key.ty);
+                tj["path"] = mp;
+                mtiles.as_array().push_back(std::move(tj));
+            }
+            rm["tiles"] = std::move(mtiles);
+            lj["raster_mask"] = std::move(rm);
+        }
+
+        if (layer.vector_mask.has_value()) {
+            JsonValue vm = JsonValue::make_object();
+            vm["enabled"] = layer.vector_mask->enabled;
+            vm["inverted"] = layer.vector_mask->inverted;
+            const std::string msvg = serialize_paths_to_svg(
+                layer.vector_mask->paths, static_cast<double>(doc.pixel_dimensions.width),
+                static_cast<double>(doc.pixel_dimensions.height));
+            const std::string mp = "layers/masks/" + id_str + ".svg";
+            entries[mp] = str_to_bytes(msvg);
+            vm["svg_path"] = mp;
+            lj["vector_mask"] = std::move(vm);
+        }
+
         layers_arr.as_array().push_back(std::move(lj));
     }
     doc_json["layers"] = std::move(layers_arr);
@@ -490,6 +525,42 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                 if (const auto* p = lj.find("parameters"); p && p->is_object()) {
                     layer.adjustment.parameters = *p;
                 }
+            }
+
+            if (const auto* rm = lj.find("raster_mask"); rm && rm->is_object()) {
+                doc::RasterMask mask;
+                if (const auto* en = rm->find("enabled")) mask.enabled = en->as_bool(true);
+                if (const auto* inv = rm->find("inverted")) mask.inverted = inv->as_bool(false);
+                if (const auto* tiles_v = rm->find("tiles"); tiles_v && tiles_v->is_array()) {
+                    for (const auto& tj : tiles_v->as_array()) {
+                        const auto* txv = tj.find("tx");
+                        const auto* tyv = tj.find("ty");
+                        const auto* pv = tj.find("path");
+                        if (!txv || !tyv || !pv || !pv->is_string()) continue;
+                        auto fit = files.find(pv->as_string());
+                        if (fit == files.end() || fit->second.size() != doc::TileData::kByteSize) {
+                            return Error{ErrorCode::IntegrityError, "Invalid raster mask tile payload"};
+                        }
+                        mask.alpha_tiles.set_tile(
+                            TileKey{static_cast<int32_t>(txv->as_int64()),
+                                    static_cast<int32_t>(tyv->as_int64())},
+                            std::make_shared<doc::TileData>(fit->second));
+                    }
+                }
+                layer.raster_mask = std::move(mask);
+            }
+
+            if (const auto* vm = lj.find("vector_mask"); vm && vm->is_object()) {
+                doc::VectorMask mask;
+                if (const auto* en = vm->find("enabled")) mask.enabled = en->as_bool(true);
+                if (const auto* inv = vm->find("inverted")) mask.inverted = inv->as_bool(false);
+                if (const auto* sp = vm->find("svg_path"); sp && sp->is_string()) {
+                    if (auto fit = files.find(sp->as_string()); fit != files.end()) {
+                        const auto san = sanitize_svg(bytes_to_str(fit->second));
+                        mask.paths = parse_svg_paths(san.sanitized_svg);
+                    }
+                }
+                layer.vector_mask = std::move(mask);
             }
 
             doc.layers.emplace(layer.common.id, std::move(layer));

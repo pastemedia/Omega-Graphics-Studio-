@@ -32,10 +32,11 @@ omega_apply_warnings(omega_foundation)
 # 2. Document Core
 add_library(omega_document STATIC
     core/document/src/tile_buffer.cpp
+    core/document/src/tile_cache.cpp
     core/document/src/document.cpp
 )
 target_include_directories(omega_document PUBLIC core/document/include)
-target_link_libraries(omega_document PUBLIC omega_foundation)
+target_link_libraries(omega_document PUBLIC omega_foundation ZLIB::ZLIB)
 omega_apply_warnings(omega_document)
 
 # 3. Typography (FreeType + optional HarfBuzz/ICU)
@@ -88,6 +89,21 @@ target_include_directories(omega_tools_transform PUBLIC tools/transform/include)
 target_link_libraries(omega_tools_transform PUBLIC omega_document omega_commands omega_history omega_canvas)
 omega_apply_warnings(omega_tools_transform)
 
+# 5b2. Selection & Raster Brush Engines
+add_library(omega_tools_selection STATIC
+    tools/selection/src/selection_engine.cpp
+)
+target_include_directories(omega_tools_selection PUBLIC tools/selection/include)
+target_link_libraries(omega_tools_selection PUBLIC omega_document)
+omega_apply_warnings(omega_tools_selection)
+
+add_library(omega_tools_raster STATIC
+    tools/raster/src/brush_engine.cpp
+)
+target_include_directories(omega_tools_raster PUBLIC tools/raster/include)
+target_link_libraries(omega_tools_raster PUBLIC omega_document omega_commands omega_history omega_tools_selection)
+omega_apply_warnings(omega_tools_raster)
+
 # 5c. SQLite Settings Store
 add_library(omega_settings STATIC
     core/settings/src/settings_store.cpp
@@ -132,10 +148,12 @@ endif()
 
 # 7. Tiled Compositor
 add_library(omega_compositor STATIC
+    core/compositor/src/tile_pyramid.cpp
+    core/compositor/src/adjustments.cpp
     core/compositor/src/compositor.cpp
 )
 target_include_directories(omega_compositor PUBLIC core/compositor/include)
-target_link_libraries(omega_compositor PUBLIC omega_document omega_canvas omega_render_api omega_typography)
+target_link_libraries(omega_compositor PUBLIC omega_document omega_canvas omega_render_api omega_render_software omega_typography)
 omega_apply_warnings(omega_compositor)
 
 # 8. Formats (.ogd ZIP container, PNG/BMP/TIFF codecs, SVG sanitizer, unified exporter)

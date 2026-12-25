@@ -1,7 +1,76 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/compositor/compositor.hpp"
 
+#include "omega/compositor/adjustments.hpp"
+#include "omega/render/software_backend.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <unordered_set>
+
 namespace omega::compositor {
+
+namespace {
+
+bool layer_has_active_mask(const doc::Layer& layer) {
+    return (layer.raster_mask && layer.raster_mask->enabled) ||
+           (layer.vector_mask && layer.vector_mask->enabled);
+}
+
+void composite_surface_over(render::RenderSurface& dst, const render::RenderSurface& src,
+                            doc::BlendMode mode) {
+    const std::size_t count =
+        static_cast<std::size_t>(dst.width) * static_cast<std::size_t>(dst.height);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t idx = i * 4U;
+        const float sa = static_cast<float>(src.rgba8[idx + 3]) / 255.0f;
+        if (sa <= 0.0f) continue;
+        const float sr = static_cast<float>(src.rgba8[idx + 0]) / 255.0f;
+        const float sg = static_cast<float>(src.rgba8[idx + 1]) / 255.0f;
+        const float sb = static_cast<float>(src.rgba8[idx + 2]) / 255.0f;
+        const float dr = static_cast<float>(dst.rgba8[idx + 0]) / 255.0f;
+        const float dg = static_cast<float>(dst.rgba8[idx + 1]) / 255.0f;
+        const float db = static_cast<float>(dst.rgba8[idx + 2]) / 255.0f;
+        const float da = static_cast<float>(dst.rgba8[idx + 3]) / 255.0f;
+
+        auto blend = [&](float s, float d) {
+            switch (mode) {
+            case doc::BlendMode::Normal:
+                return s + d * (1.0f - sa);
+            case doc::BlendMode::Multiply:
+                return s * d + s * (1.0f - da) + d * (1.0f - sa);
+            case doc::BlendMode::Screen:
+                return s + d - s * d;
+            case doc::BlendMode::Overlay:
+                if (2.0f * d <= da) {
+                    return 2.0f * s * d + s * (1.0f - da) + d * (1.0f - sa);
+                }
+                return sa * da - 2.0f * (da - d) * (sa - s) + s * (1.0f - da) + d * (1.0f - sa);
+            }
+            return s + d * (1.0f - sa);
+        };
+
+        auto to_u8 = [](float v) {
+            return static_cast<uint8_t>(std::clamp(std::lround(v * 255.0f), 0L, 255L));
+        };
+        dst.rgba8[idx + 0] = to_u8(blend(sr, dr));
+        dst.rgba8[idx + 1] = to_u8(blend(sg, dg));
+        dst.rgba8[idx + 2] = to_u8(blend(sb, db));
+        dst.rgba8[idx + 3] = to_u8(sa + da * (1.0f - sa));
+    }
+}
+
+std::vector<uint8_t> extract_alpha(const render::RenderSurface& s) {
+    const std::size_t count =
+        static_cast<std::size_t>(s.width) * static_cast<std::size_t>(s.height);
+    std::vector<uint8_t> alpha(count, 0);
+    for (std::size_t i = 0; i < count; ++i) {
+        alpha[i] = s.rgba8[i * 4U + 3];
+    }
+    return alpha;
+}
+
+} // namespace
 
 Result<void> TiledCompositor::render(const doc::Document& doc,
                                      const render::ViewportRenderRequest& request,
@@ -20,21 +89,184 @@ Result<void> TiledCompositor::render(const doc::Document& doc,
                                         static_cast<double>(doc.pixel_dimensions.height)}
                                : request.visible_doc_rect;
 
-    backend.begin_frame(target, clear_color);
-    for (const Uuid& root_id : doc.root_layer_ids) {
-        if (const doc::Layer* layer = doc.find_layer(root_id)) {
-            render_layer(doc, *layer, request.doc_to_device, visible, backend, shaper);
+    // Identify layers that are used as clipping bases so we cache their rendered alpha.
+    std::unordered_set<Uuid, UuidHash> clip_bases;
+    for (const auto& [_, l] : doc.layers) {
+        if (l.common.clipping_base_id.has_value()) {
+            clip_bases.insert(*l.common.clipping_base_id);
         }
     }
+
+    const bool has_advanced = [&]() {
+        for (const auto& [_, l] : doc.layers) {
+            if (l.common.kind == doc::LayerKind::Adjustment || layer_has_active_mask(l) ||
+                l.common.clipping_base_id.has_value()) {
+                return true;
+            }
+        }
+        return false;
+    }();
+
+    const double zoom = request.zoom_factor > 0.0 ? request.zoom_factor : 1.0;
+
+    if (!has_advanced) {
+        backend.begin_frame(target, clear_color);
+        for (const Uuid& root_id : doc.root_layer_ids) {
+            if (const doc::Layer* layer = doc.find_layer(root_id)) {
+                render_layer_direct(doc, *layer, request.doc_to_device, visible, zoom, backend,
+                                    shaper);
+            }
+        }
+        backend.end_frame();
+        return {};
+    }
+
+    // Advanced path: supports Adjustment layers, raster/vector masks, and clipping masks.
+    backend.begin_frame(target, clear_color);
     backend.end_frame();
+
+    AlphaCache alpha_cache;
+    for (const Uuid& root_id : doc.root_layer_ids) {
+        if (const doc::Layer* layer = doc.find_layer(root_id)) {
+            render_layer(doc, *layer, request.doc_to_device, visible, zoom, backend, target,
+                         shaper, alpha_cache);
+        }
+    }
     return {};
+}
+
+render::RenderSurface TiledCompositor::build_combined_mask(
+    const doc::Layer& layer, const Transform2d& world_xform, int32_t width, int32_t height,
+    const std::vector<uint8_t>* clip_alpha) const {
+    render::RenderSurface mask(width, height);
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    for (std::size_t i = 0; i < count; ++i) {
+        mask.rgba8[i * 4U + 3] = 255;
+    }
+
+    if (layer.raster_mask && layer.raster_mask->enabled) {
+        render::RenderSurface rmask(width, height);
+        render::SoftwareRenderBackend sw;
+        sw.begin_frame(rmask, {0, 0, 0, 0});
+        for (const TileKey& key : layer.raster_mask->alpha_tiles.tile_keys()) {
+            auto tile = layer.raster_mask->alpha_tiles.get_tile(key);
+            if (!tile) continue;
+            render::TileImageView view{tile->pixels.data(), doc::TileData::kSize,
+                                       doc::TileData::kSize, key.tx * doc::TileData::kSize,
+                                       key.ty * doc::TileData::kSize};
+            sw.draw_raster_tile(view, world_xform, 1.0f, doc::BlendMode::Normal);
+        }
+        sw.end_frame();
+        for (std::size_t i = 0; i < count; ++i) {
+            uint8_t a = rmask.rgba8[i * 4U + 3];
+            if (layer.raster_mask->inverted) a = static_cast<uint8_t>(255 - a);
+            mask.rgba8[i * 4U + 3] =
+                static_cast<uint8_t>((static_cast<uint32_t>(mask.rgba8[i * 4U + 3]) * a + 127U) / 255U);
+        }
+    }
+
+    if (layer.vector_mask && layer.vector_mask->enabled) {
+        render::RenderSurface vmask(width, height);
+        render::SoftwareRenderBackend sw;
+        sw.begin_frame(vmask, {0, 0, 0, 0});
+        for (const auto& vp : layer.vector_mask->paths) {
+            doc::FillStyle white{{1.0f, 1.0f, 1.0f, 1.0f}, doc::FillRule::NonZero};
+            sw.draw_vector_path(vp, &white, nullptr, world_xform, 1.0f);
+        }
+        sw.end_frame();
+        for (std::size_t i = 0; i < count; ++i) {
+            uint8_t a = vmask.rgba8[i * 4U + 3];
+            if (layer.vector_mask->inverted) a = static_cast<uint8_t>(255 - a);
+            mask.rgba8[i * 4U + 3] =
+                static_cast<uint8_t>((static_cast<uint32_t>(mask.rgba8[i * 4U + 3]) * a + 127U) / 255U);
+        }
+    }
+
+    if (clip_alpha && clip_alpha->size() == count) {
+        for (std::size_t i = 0; i < count; ++i) {
+            const uint32_t ca = (*clip_alpha)[i];
+            mask.rgba8[i * 4U + 3] =
+                static_cast<uint8_t>((static_cast<uint32_t>(mask.rgba8[i * 4U + 3]) * ca + 127U) / 255U);
+        }
+    }
+    return mask;
 }
 
 void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& layer,
                                    const Transform2d& parent_to_device,
-                                   const Rect2d& visible_doc_rect,
-                                   render::IRenderBackend& backend,
-                                   typo::TextShaper& shaper) const {
+                                   const Rect2d& visible_doc_rect, double zoom_factor,
+                                   render::IRenderBackend& backend, render::RenderSurface& target,
+                                   typo::TextShaper& shaper, AlphaCache& alpha_cache) const {
+    if (!layer.common.visible || layer.common.opacity <= 0.0f) {
+        return;
+    }
+    const Transform2d world_xform = layer.common.transform.compose(parent_to_device);
+
+    const std::vector<uint8_t>* clip_alpha = nullptr;
+    if (layer.common.clipping_base_id.has_value()) {
+        auto it = alpha_cache.find(*layer.common.clipping_base_id);
+        if (it != alpha_cache.end()) {
+            clip_alpha = &it->second;
+        }
+    }
+
+    if (layer.common.kind == doc::LayerKind::Adjustment) {
+        if (layer_has_active_mask(layer) || clip_alpha != nullptr) {
+            const render::RenderSurface mask =
+                build_combined_mask(layer, world_xform, target.width, target.height, clip_alpha);
+            apply_adjustment(target, layer.adjustment, layer.common.opacity, &mask);
+        } else {
+            apply_adjustment(target, layer.adjustment, layer.common.opacity, nullptr);
+        }
+        return;
+    }
+
+    if (layer.common.kind == doc::LayerKind::Group && !layer_has_active_mask(layer) && !clip_alpha) {
+        for (const Uuid& cid : layer.group.child_ids) {
+            if (const doc::Layer* child = doc.find_layer(cid)) {
+                render_layer(doc, *child, world_xform, visible_doc_rect, zoom_factor, backend,
+                             target, shaper, alpha_cache);
+            }
+        }
+        return;
+    }
+
+    // Render layer to isolated viewport-sized surface for masks, clipping, and alpha caching.
+    render::RenderSurface layer_surf(target.width, target.height);
+    backend.begin_frame(layer_surf, {0.0f, 0.0f, 0.0f, 0.0f});
+    render_layer_direct(doc, layer, parent_to_device, visible_doc_rect, zoom_factor, backend,
+                        shaper);
+    backend.end_frame();
+
+    alpha_cache[layer.common.id] = extract_alpha(layer_surf);
+
+    if (layer_has_active_mask(layer) || clip_alpha != nullptr) {
+        const render::RenderSurface mask =
+            build_combined_mask(layer, world_xform, target.width, target.height, clip_alpha);
+        const std::size_t count =
+            static_cast<std::size_t>(target.width) * static_cast<std::size_t>(target.height);
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t idx = i * 4U;
+            const uint32_t m = mask.rgba8[idx + 3];
+            layer_surf.rgba8[idx + 0] =
+                static_cast<uint8_t>((static_cast<uint32_t>(layer_surf.rgba8[idx + 0]) * m + 127U) / 255U);
+            layer_surf.rgba8[idx + 1] =
+                static_cast<uint8_t>((static_cast<uint32_t>(layer_surf.rgba8[idx + 1]) * m + 127U) / 255U);
+            layer_surf.rgba8[idx + 2] =
+                static_cast<uint8_t>((static_cast<uint32_t>(layer_surf.rgba8[idx + 2]) * m + 127U) / 255U);
+            layer_surf.rgba8[idx + 3] =
+                static_cast<uint8_t>((static_cast<uint32_t>(layer_surf.rgba8[idx + 3]) * m + 127U) / 255U);
+        }
+    }
+
+    composite_surface_over(target, layer_surf, layer.common.blend_mode);
+}
+
+void TiledCompositor::render_layer_direct(const doc::Document& doc, const doc::Layer& layer,
+                                          const Transform2d& parent_to_device,
+                                          const Rect2d& visible_doc_rect, double zoom_factor,
+                                          render::IRenderBackend& backend,
+                                          typo::TextShaper& shaper) const {
     if (!layer.common.visible || layer.common.opacity <= 0.0f) {
         return;
     }
@@ -45,7 +277,8 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
         backend.push_layer_group(layer.common.opacity, layer.common.blend_mode, visible_doc_rect);
         for (const Uuid& cid : layer.group.child_ids) {
             if (const doc::Layer* child = doc.find_layer(cid)) {
-                render_layer(doc, *child, world_xform, visible_doc_rect, backend, shaper);
+                render_layer_direct(doc, *child, world_xform, visible_doc_rect, zoom_factor,
+                                    backend, shaper);
             }
         }
         backend.pop_state();
@@ -64,6 +297,9 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
         break;
     }
     case doc::LayerKind::Raster: {
+        const int32_t mip_level = MipmapPyramid::choose_mip_level(zoom_factor);
+        const double mip_scale = static_cast<double>(1 << mip_level);
+
         for (const TileKey& key : layer.raster.tiles.tile_keys()) {
             const Rect2d tile_doc_rect{static_cast<double>(key.tx * doc::TileData::kSize),
                                        static_cast<double>(key.ty * doc::TileData::kSize),
@@ -73,18 +309,24 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
             if (!mapped_rect.intersects(visible_doc_rect)) {
                 continue; // viewport culling
             }
-            auto tile_ptr = layer.raster.tiles.get_tile(key);
-            if (!tile_ptr) {
-                continue;
+            if (mip_level == 0) {
+                auto tile_ptr = layer.raster.tiles.get_tile(key);
+                if (!tile_ptr) continue;
+                render::TileImageView view{tile_ptr->pixels.data(), doc::TileData::kSize,
+                                           doc::TileData::kSize, key.tx * doc::TileData::kSize,
+                                           key.ty * doc::TileData::kSize};
+                backend.draw_raster_tile(view, world_xform, layer.common.opacity,
+                                         layer.common.blend_mode);
+            } else {
+                const MipTile mip = mipmaps_.get_or_build(layer.raster.tiles, key, mip_level);
+                if (mip.premul_rgba8.empty()) continue;
+                const Transform2d mip_xform =
+                    Transform2d::scale(mip_scale, mip_scale).compose(world_xform);
+                render::TileImageView view{mip.premul_rgba8.data(), mip.width, mip.height,
+                                           key.tx * mip.width, key.ty * mip.height};
+                backend.draw_raster_tile(view, mip_xform, layer.common.opacity,
+                                         layer.common.blend_mode);
             }
-            render::TileImageView view;
-            view.premul_rgba8 = tile_ptr->pixels.data();
-            view.width = doc::TileData::kSize;
-            view.height = doc::TileData::kSize;
-            view.origin_x = key.tx * doc::TileData::kSize;
-            view.origin_y = key.ty * doc::TileData::kSize;
-            backend.draw_raster_tile(view, world_xform, layer.common.opacity,
-                                     layer.common.blend_mode);
         }
         break;
     }
@@ -98,14 +340,10 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
         break;
     }
     case doc::LayerKind::Text: {
-        if (layer.text.text_utf8.empty()) {
-            break;
-        }
+        if (layer.text.text_utf8.empty()) break;
         auto shaped = shaper.shape(layer.text.text_utf8, layer.text.font_path,
                                    layer.text.font_size_px, true);
-        if (!shaped) {
-            break;
-        }
+        if (!shaped) break;
         const Transform2d text_xform =
             Transform2d::translate(layer.text.origin_x, layer.text.origin_y).compose(world_xform);
         doc::FillStyle fill{layer.text.fill_color, doc::FillRule::NonZero};

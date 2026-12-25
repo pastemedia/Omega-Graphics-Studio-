@@ -53,3 +53,21 @@ target_include_directories(test_mvp_exports PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(test_mvp_exports PRIVATE omega_history omega_formats)
 omega_apply_warnings(test_mvp_exports)
 add_test(NAME integration.mvp_exports COMMAND test_mvp_exports)
+
+add_executable(test_phase2_raster_selection unit/test_phase2_raster_selection.cpp)
+target_include_directories(test_phase2_raster_selection PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase2_raster_selection PRIVATE omega_document omega_history omega_compositor omega_tools_selection omega_tools_raster)
+omega_apply_warnings(test_phase2_raster_selection)
+add_test(NAME unit.phase2_raster_selection COMMAND test_phase2_raster_selection)
+
+add_executable(test_phase2_golden golden/test_phase2_golden.cpp)
+target_include_directories(test_phase2_golden PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase2_golden PRIVATE omega_compositor omega_render_software omega_formats)
+omega_apply_warnings(test_phase2_golden)
+add_test(NAME golden.phase2_compositing COMMAND test_phase2_golden)
+
+add_executable(test_phase2_large_canvas performance/test_phase2_large_canvas.cpp)
+target_include_directories(test_phase2_large_canvas PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase2_large_canvas PRIVATE omega_compositor omega_render_software)
+omega_apply_warnings(test_phase2_large_canvas)
+add_test(NAME perf.phase2_large_canvas COMMAND test_phase2_large_canvas)

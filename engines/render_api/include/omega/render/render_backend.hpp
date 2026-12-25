@@ -56,6 +56,22 @@ struct TileImageView {
     int32_t origin_y = 0;
 };
 
+struct DeviceHealthGuard {
+    bool gpu_healthy = true;
+    bool fallback_active = false;
+    uint32_t loss_count = 0;
+
+    void report_device_loss() noexcept {
+        gpu_healthy = false;
+        ++loss_count;
+    }
+
+    void recover_to_cpu_fallback() noexcept {
+        fallback_active = true;
+        gpu_healthy = true;
+    }
+};
+
 // Engine-agnostic render abstraction (ADR-003).
 class IRenderBackend {
 public:

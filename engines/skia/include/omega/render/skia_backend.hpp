@@ -23,10 +23,13 @@ public:
     void pop_state() override;
     void end_frame() override;
     bool check_device_health() override;
+    void simulate_device_loss() noexcept;
+    [[nodiscard]] bool is_using_cpu_fallback() const noexcept;
 
 private:
     struct Impl;
     Impl* impl_ = nullptr;
+    DeviceHealthGuard health_;
 };
 
 } // namespace omega::render
