@@ -55,8 +55,8 @@ struct Document {
                                          double dpi_x, double dpi_y);
 
     [[nodiscard]] Document snapshot() const;
-    [[nodiscard]] Layer* find_layer(const Uuid& id) noexcept;
-    [[nodiscard]] const Layer* find_layer(const Uuid& id) const noexcept;
+    [[nodiscard]] Layer* find_layer(const Uuid& layer_id) noexcept;
+    [[nodiscard]] const Layer* find_layer(const Uuid& layer_id) const noexcept;
     [[nodiscard]] Artboard* find_artboard(const Uuid& id) noexcept;
     [[nodiscard]] const Artboard* find_artboard(const Uuid& id) const noexcept;
     [[nodiscard]] Guide* find_guide(const Uuid& id) noexcept;

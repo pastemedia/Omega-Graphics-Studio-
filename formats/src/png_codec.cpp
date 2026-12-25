@@ -77,10 +77,17 @@ Result<std::vector<uint8_t>> encode_png_rgba(const render::RenderSurface& surfac
         png_destroy_write_struct(&png_ptr, nullptr);
         return Error{ErrorCode::WorkerFailure, "png_create_info_struct failed"};
     }
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4611)
+#endif
     if (setjmp(png_jmpbuf(png_ptr))) {
         png_destroy_write_struct(&png_ptr, &info_ptr);
         return Error{ErrorCode::WorkerFailure, "libpng encoding error"};
     }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
     std::vector<uint8_t> out;
     MemWriteCtx ctx{&out};
@@ -142,11 +149,18 @@ Result<render::RenderSurface> read_png_rgba(const std::filesystem::path& path) {
         std::fclose(fp);
         return Error{ErrorCode::WorkerFailure, "png_create_info_struct failed"};
     }
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4611)
+#endif
     if (setjmp(png_jmpbuf(png_ptr))) {
         png_destroy_read_struct(&png_ptr, &info_ptr, nullptr);
         std::fclose(fp);
         return Error{ErrorCode::ParseError, "libpng decoding error"};
     }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
     png_init_io(png_ptr, fp);
     png_read_info(png_ptr, info_ptr);
@@ -210,10 +224,17 @@ Result<render::RenderSurface> decode_png_rgba_bytes(std::span<const uint8_t> png
         png_destroy_read_struct(&png_ptr, nullptr, nullptr);
         return Error{ErrorCode::WorkerFailure, "png_create_info_struct failed"};
     }
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4611)
+#endif
     if (setjmp(png_jmpbuf(png_ptr))) {
         png_destroy_read_struct(&png_ptr, &info_ptr, nullptr);
         return Error{ErrorCode::ParseError, "libpng memory decoding error"};
     }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
     MemReadCtx ctx{png_bytes.data(), png_bytes.size(), 0};
     png_set_read_fn(png_ptr, &ctx, read_cb);

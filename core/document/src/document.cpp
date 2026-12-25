@@ -109,13 +109,13 @@ Document Document::snapshot() const {
     return copy;
 }
 
-Layer* Document::find_layer(const Uuid& id) noexcept {
-    auto it = layers.find(id);
+Layer* Document::find_layer(const Uuid& layer_id) noexcept {
+    auto it = layers.find(layer_id);
     return (it == layers.end()) ? nullptr : &it->second;
 }
 
-const Layer* Document::find_layer(const Uuid& id) const noexcept {
-    auto it = layers.find(id);
+const Layer* Document::find_layer(const Uuid& layer_id) const noexcept {
+    auto it = layers.find(layer_id);
     return (it == layers.end()) ? nullptr : &it->second;
 }
 

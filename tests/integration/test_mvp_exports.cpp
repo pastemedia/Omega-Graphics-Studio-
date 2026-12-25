@@ -88,10 +88,13 @@ int main() {
     OMEGA_CHECK(tif.value().get_pixel(140, 50) == png.value().get_pixel(140, 50));
 
     // Verify SVG export is valid and threat-free
-    std::ifstream s_in(svg_p);
-    std::ostringstream oss;
-    oss << s_in.rdbuf();
-    const std::string svg_text = oss.str();
+    std::string svg_text;
+    {
+        std::ifstream s_in(svg_p);
+        std::ostringstream oss;
+        oss << s_in.rdbuf();
+        svg_text = oss.str();
+    }
     OMEGA_CHECK(svg_text.find("<svg") != std::string::npos);
     OMEGA_CHECK(svg_text.find("<path") != std::string::npos);
     OMEGA_CHECK(svg_text.find("<text") != std::string::npos);

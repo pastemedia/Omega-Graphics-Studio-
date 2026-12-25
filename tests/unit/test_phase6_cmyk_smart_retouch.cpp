@@ -172,9 +172,12 @@ int main() {
         formats::ExportOptions eopts;
         eopts.format = formats::ExportFormat::PdfX1a;
         OMEGA_CHECK(formats::export_document(doc, x1a_path, eopts).ok());
-        std::ifstream pin(x1a_path, std::ios::binary);
-        std::vector<uint8_t> disk_bytes((std::istreambuf_iterator<char>(pin)),
-                                        std::istreambuf_iterator<char>());
+        std::vector<uint8_t> disk_bytes;
+        {
+            std::ifstream pin(x1a_path, std::ios::binary);
+            disk_bytes.assign((std::istreambuf_iterator<char>(pin)),
+                              std::istreambuf_iterator<char>());
+        }
         const auto disk_report = prepress::PdfXWriter::validate_pdf_bytes(disk_bytes);
         OMEGA_CHECK(disk_report.valid && disk_report.has_pdfx1a && disk_report.has_cmyk_only);
         std::filesystem::remove(x1a_path);
