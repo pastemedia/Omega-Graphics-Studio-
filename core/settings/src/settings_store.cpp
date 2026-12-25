@@ -56,6 +56,11 @@ Result<void> SettingsStore::exec_schema() {
         "  name TEXT PRIMARY KEY,"
         "  layout_json TEXT NOT NULL,"
         "  updated_at INTEGER NOT NULL"
+        ");"
+        "CREATE TABLE IF NOT EXISTS text_styles ("
+        "  name TEXT PRIMARY KEY,"
+        "  style_json TEXT NOT NULL,"
+        "  updated_at INTEGER NOT NULL"
         ");";
     char* err = nullptr;
     const int rc = sqlite3_exec(db_, kSchemaSql, nullptr, nullptr, &err);
@@ -287,6 +292,91 @@ Result<void> SettingsStore::delete_workspace_preset(const std::string& name) {
     }
     sqlite3_stmt* stmt = nullptr;
     static constexpr const char* kSql = "DELETE FROM workspace_presets WHERE name = ?1;";
+    if (sqlite3_prepare_v2(db_, kSql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return Error{ErrorCode::WorkerFailure, sqlite3_errmsg(db_)};
+    }
+    sqlite3_bind_text(stmt, 1, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
+    const int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return Error{ErrorCode::IoError, sqlite3_errmsg(db_)};
+    }
+    return {};
+}
+
+Result<void> SettingsStore::save_text_style(const std::string& name, const std::string& style_json) {
+    if (!db_) {
+        return Error{ErrorCode::InvalidArgument, "SettingsStore is not open"};
+    }
+    sqlite3_stmt* stmt = nullptr;
+    static constexpr const char* kSql =
+        "INSERT INTO text_styles (name, style_json, updated_at) VALUES (?1, ?2, ?3) "
+        "ON CONFLICT(name) DO UPDATE SET style_json = excluded.style_json, "
+        "updated_at = excluded.updated_at;";
+    if (sqlite3_prepare_v2(db_, kSql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return Error{ErrorCode::WorkerFailure, sqlite3_errmsg(db_)};
+    }
+    sqlite3_bind_text(stmt, 1, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, style_json.c_str(), static_cast<int>(style_json.size()),
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, unix_now_sec());
+    const int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return Error{ErrorCode::IoError, sqlite3_errmsg(db_)};
+    }
+    return {};
+}
+
+std::optional<std::string> SettingsStore::load_text_style(const std::string& name) const {
+    if (!db_) {
+        return std::nullopt;
+    }
+    sqlite3_stmt* stmt = nullptr;
+    static constexpr const char* kSql = "SELECT style_json FROM text_styles WHERE name = ?1;";
+    if (sqlite3_prepare_v2(db_, kSql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+    sqlite3_bind_text(stmt, 1, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
+    std::optional<std::string> out;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char* txt = sqlite3_column_text(stmt, 0);
+        const int len = sqlite3_column_bytes(stmt, 0);
+        if (txt && len >= 0) {
+            out = std::string(reinterpret_cast<const char*>(txt), static_cast<std::size_t>(len));
+        }
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+std::vector<std::string> SettingsStore::list_text_styles() const {
+    std::vector<std::string> out;
+    if (!db_) {
+        return out;
+    }
+    sqlite3_stmt* stmt = nullptr;
+    static constexpr const char* kSql = "SELECT name FROM text_styles ORDER BY name ASC;";
+    if (sqlite3_prepare_v2(db_, kSql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return out;
+    }
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char* txt = sqlite3_column_text(stmt, 0);
+        const int len = sqlite3_column_bytes(stmt, 0);
+        if (txt && len >= 0) {
+            out.emplace_back(reinterpret_cast<const char*>(txt), static_cast<std::size_t>(len));
+        }
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+Result<void> SettingsStore::delete_text_style(const std::string& name) {
+    if (!db_) {
+        return Error{ErrorCode::InvalidArgument, "SettingsStore is not open"};
+    }
+    sqlite3_stmt* stmt = nullptr;
+    static constexpr const char* kSql = "DELETE FROM text_styles WHERE name = ?1;";
     if (sqlite3_prepare_v2(db_, kSql, -1, &stmt, nullptr) != SQLITE_OK) {
         return Error{ErrorCode::WorkerFailure, sqlite3_errmsg(db_)};
     }

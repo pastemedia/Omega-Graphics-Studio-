@@ -4,6 +4,7 @@
 #include "omega/compositor/compositor.hpp"
 #include "omega/formats/bmp_codec.hpp"
 #include "omega/formats/ogd_format.hpp"
+#include "omega/formats/ora_format.hpp"
 #include "omega/formats/png_codec.hpp"
 #include "omega/formats/svg_sanitizer.hpp"
 #include "omega/formats/tiff_codec.hpp"
@@ -149,6 +150,9 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
                              const ExportOptions& options) {
     if (options.format == ExportFormat::Ogd) {
         return save_ogd(doc, path);
+    }
+    if (options.format == ExportFormat::Ora) {
+        return export_ora(doc, path);
     }
 
     if (options.format == ExportFormat::Svg) {

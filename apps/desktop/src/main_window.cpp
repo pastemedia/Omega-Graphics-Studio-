@@ -2,19 +2,24 @@
 #include "main_window.hpp"
 #include "theme_manager.hpp"
 
+#include "omega/color/color_manager.hpp"
 #include "omega/formats/document_exporter.hpp"
 #include "omega/formats/ogd_format.hpp"
+#include "omega/typography/text_layout.hpp"
 #include "omega/typography/text_shaper.hpp"
 #include "omega/workers/trace_studio.hpp"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDockWidget>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -204,8 +209,122 @@ void MainWindow::build_docks() {
     addDockWidget(Qt::RightDockWidgetArea, nav_dock);
 
     auto* colour_dock = new QDockWidget("Colour", this);
-    colour_dock->setWidget(new QLabel("sRGB / LittleCMS 2 (Phase 4)", colour_dock));
+    auto* colour_widget = new QWidget(colour_dock);
+    auto* colour_layout = new QVBoxLayout(colour_widget);
+    auto* profile_combo = new QComboBox(colour_widget);
+    profile_combo->addItems({"sRGB IEC61966-2.1", "Display P3", "Adobe RGB (1998)",
+                             "ISO Coated v2 (FOGRA39 CMYK Simulation)"});
+    auto* assign_btn = new QPushButton("Assign Profile", colour_widget);
+    auto* convert_btn = new QPushButton("Convert Profile", colour_widget);
+    auto* soft_proof_cb = new QCheckBox("Soft Proof (FOGRA39)", colour_widget);
+    auto* gamut_cb = new QCheckBox("Gamut Warning", colour_widget);
+    colour_layout->addWidget(profile_combo);
+    colour_layout->addWidget(assign_btn);
+    colour_layout->addWidget(convert_btn);
+    colour_layout->addWidget(soft_proof_cb);
+    colour_layout->addWidget(gamut_cb);
+    colour_layout->addStretch();
+    colour_dock->setWidget(colour_widget);
     addDockWidget(Qt::RightDockWidgetArea, colour_dock);
+
+    auto selected_profile = [profile_combo]() {
+        return color::ColorManager::profile_from_name(profile_combo->currentText().toStdString());
+    };
+    connect(assign_btn, &QPushButton::clicked, this, [this, selected_profile] {
+        (void)color::ColorManager::assign_profile(doc_, selected_profile());
+        refresh_panels();
+        canvas_->update();
+    });
+    connect(convert_btn, &QPushButton::clicked, this, [this, selected_profile] {
+        (void)color::ColorManager::convert_profile(doc_, selected_profile());
+        refresh_panels();
+        canvas_->update();
+    });
+    connect(soft_proof_cb, &QCheckBox::toggled, this, [this](bool) { canvas_->update(); });
+    connect(gamut_cb, &QCheckBox::toggled, this, [this](bool) { canvas_->update(); });
+
+    auto* char_dock = new QDockWidget("Character", this);
+    auto* char_widget = new QWidget(char_dock);
+    auto* char_layout = new QVBoxLayout(char_widget);
+    auto* font_size_spin = new QDoubleSpinBox(char_widget);
+    font_size_spin->setRange(4.0, 512.0);
+    font_size_spin->setValue(36.0);
+    font_size_spin->setSuffix(" px");
+    auto* tracking_spin = new QDoubleSpinBox(char_widget);
+    tracking_spin->setRange(-0.5, 2.0);
+    tracking_spin->setSingleStep(0.05);
+    tracking_spin->setSuffix(" em");
+    auto* leading_spin = new QDoubleSpinBox(char_widget);
+    leading_spin->setRange(0.8, 3.0);
+    leading_spin->setValue(1.25);
+    leading_spin->setSingleStep(0.05);
+    auto* save_style_btn = new QPushButton("Save Text Style...", char_widget);
+    auto* outline_btn = new QPushButton("Convert Top Text to Outlines", char_widget);
+    char_layout->addWidget(font_size_spin);
+    char_layout->addWidget(tracking_spin);
+    char_layout->addWidget(leading_spin);
+    char_layout->addWidget(save_style_btn);
+    char_layout->addWidget(outline_btn);
+    char_layout->addStretch();
+    char_dock->setWidget(char_widget);
+    addDockWidget(Qt::RightDockWidgetArea, char_dock);
+
+    auto* para_dock = new QDockWidget("Paragraph", this);
+    auto* para_widget = new QWidget(para_dock);
+    auto* para_layout = new QVBoxLayout(para_widget);
+    auto* align_combo = new QComboBox(para_widget);
+    align_combo->addItems({"Left", "Center", "Right", "Justify"});
+    auto* col_spin = new QSpinBox(para_widget);
+    col_spin->setRange(1, 6);
+    col_spin->setValue(1);
+    auto* gap_spin = new QDoubleSpinBox(para_widget);
+    gap_spin->setRange(0.0, 200.0);
+    gap_spin->setValue(16.0);
+    gap_spin->setSuffix(" px");
+    para_layout->addWidget(align_combo);
+    para_layout->addWidget(col_spin);
+    para_layout->addWidget(gap_spin);
+    para_layout->addStretch();
+    para_dock->setWidget(para_widget);
+    addDockWidget(Qt::RightDockWidgetArea, para_dock);
+
+    connect(save_style_btn, &QPushButton::clicked, this,
+            [this, font_size_spin, tracking_spin, leading_spin, align_combo, col_spin, gap_spin] {
+                bool ok = false;
+                const QString name = QInputDialog::getText(this, "Save Text Style", "Style name:",
+                                                           QLineEdit::Normal, "Body", &ok);
+                if (!ok || name.isEmpty()) return;
+                typo::TextStylePreset preset;
+                preset.name = name.toStdString();
+                preset.character.font_size_px = font_size_spin->value();
+                preset.character.tracking_em = tracking_spin->value();
+                preset.character.leading_multiplier = leading_spin->value();
+                preset.paragraph.align = static_cast<doc::TextAlign>(align_combo->currentIndex());
+                preset.paragraph.column_count = col_spin->value();
+                preset.paragraph.column_gap_px = gap_spin->value();
+                (void)settings_.save_text_style(preset.name, preset.to_json().dump(2));
+            });
+
+    connect(outline_btn, &QPushButton::clicked, this, [this] {
+        for (auto it = doc_.root_layer_ids.rbegin(); it != doc_.root_layer_ids.rend(); ++it) {
+            const auto* l = doc_.find_layer(*it);
+            if (l && l->common.kind == doc::LayerKind::Text) {
+                typo::TextShaper shaper;
+                const auto fb = typo::FontFallbackChain::system_default();
+                auto res = typo::TextLayoutEngine::convert_text_layer_to_outlines(
+                    doc_, dispatcher_, *it, shaper, fb, true);
+                if (!res) {
+                    QMessageBox::warning(this, "Convert Failed",
+                                         QString::fromStdString(res.error().message));
+                } else {
+                    refresh_panels();
+                    canvas_->update();
+                }
+                return;
+            }
+        }
+        QMessageBox::information(this, "Text", "No text layer found to convert.");
+    });
 
     auto* trace_dock = new QDockWidget("Trace", this);
     auto* trace_widget = new QWidget(trace_dock);

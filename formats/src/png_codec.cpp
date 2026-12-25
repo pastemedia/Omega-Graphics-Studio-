@@ -183,4 +183,71 @@ Result<render::RenderSurface> read_png_rgba(const std::filesystem::path& path) {
     return surface;
 }
 
+Result<render::RenderSurface> decode_png_rgba_bytes(std::span<const uint8_t> png_bytes) {
+    if (png_bytes.size() < 8) {
+        return Error{ErrorCode::ParseError, "PNG buffer too small"};
+    }
+    struct MemReadCtx {
+        const uint8_t* data = nullptr;
+        std::size_t size = 0;
+        std::size_t offset = 0;
+    };
+    auto read_cb = [](png_structp p, png_bytep out, png_size_t len) {
+        auto* ctx = static_cast<MemReadCtx*>(png_get_io_ptr(p));
+        if (ctx->offset + len > ctx->size) {
+            png_error(p, "Unexpected end of PNG memory buffer");
+        }
+        std::memcpy(out, ctx->data + ctx->offset, len);
+        ctx->offset += len;
+    };
+
+    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png_ptr) {
+        return Error{ErrorCode::WorkerFailure, "png_create_read_struct failed"};
+    }
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if (!info_ptr) {
+        png_destroy_read_struct(&png_ptr, nullptr, nullptr);
+        return Error{ErrorCode::WorkerFailure, "png_create_info_struct failed"};
+    }
+    if (setjmp(png_jmpbuf(png_ptr))) {
+        png_destroy_read_struct(&png_ptr, &info_ptr, nullptr);
+        return Error{ErrorCode::ParseError, "libpng memory decoding error"};
+    }
+
+    MemReadCtx ctx{png_bytes.data(), png_bytes.size(), 0};
+    png_set_read_fn(png_ptr, &ctx, read_cb);
+    png_read_info(png_ptr, info_ptr);
+
+    const png_uint_32 w = png_get_image_width(png_ptr, info_ptr);
+    const png_uint_32 h = png_get_image_height(png_ptr, info_ptr);
+    const png_byte color_type = png_get_color_type(png_ptr, info_ptr);
+    const png_byte bit_depth = png_get_bit_depth(png_ptr, info_ptr);
+
+    if (bit_depth == 16) png_set_strip_16(png_ptr);
+    if (color_type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png_ptr);
+    if (color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8) png_set_expand_gray_1_2_4_to_8(png_ptr);
+    if (png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png_ptr);
+    if (color_type == PNG_COLOR_TYPE_RGB || color_type == PNG_COLOR_TYPE_GRAY ||
+        color_type == PNG_COLOR_TYPE_PALETTE) {
+        png_set_filler(png_ptr, 0xFF, PNG_FILLER_AFTER);
+    }
+    if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA) {
+        png_set_gray_to_rgb(png_ptr);
+    }
+    png_read_update_info(png_ptr, info_ptr);
+
+    render::RenderSurface surface(static_cast<int32_t>(w), static_cast<int32_t>(h));
+    std::vector<png_bytep> row_ptrs(h);
+    for (png_uint_32 y = 0; y < h; ++y) {
+        row_ptrs[y] = surface.rgba8.data() + static_cast<std::size_t>(y) * w * 4U;
+    }
+    png_read_image(png_ptr, row_ptrs.data());
+    for (png_uint_32 y = 0; y < h; ++y) {
+        premultiply_row(row_ptrs[y], static_cast<int32_t>(w));
+    }
+    png_destroy_read_struct(&png_ptr, &info_ptr, nullptr);
+    return surface;
+}
+
 } // namespace omega::formats

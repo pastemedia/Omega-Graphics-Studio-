@@ -22,6 +22,7 @@ struct ViewportRenderRequest {
     RenderIntent intent = RenderIntent::InteractiveDisplay;
     bool enable_soft_proof = false;
     bool highlight_gamut_warning = false;
+    std::string proof_profile_name = "ISO Coated v2 (FOGRA39 CMYK Simulation)";
 };
 
 struct RenderSurface {

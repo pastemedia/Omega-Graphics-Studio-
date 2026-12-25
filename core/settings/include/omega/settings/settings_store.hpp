@@ -44,6 +44,11 @@ public:
     [[nodiscard]] std::vector<std::string> list_workspace_presets() const;
     Result<void> delete_workspace_preset(const std::string& name);
 
+    Result<void> save_text_style(const std::string& name, const std::string& style_json);
+    [[nodiscard]] std::optional<std::string> load_text_style(const std::string& name) const;
+    [[nodiscard]] std::vector<std::string> list_text_styles() const;
+    Result<void> delete_text_style(const std::string& name);
+
 private:
     Result<void> exec_schema();
     sqlite3* db_ = nullptr;

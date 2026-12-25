@@ -83,3 +83,21 @@ target_include_directories(test_phase3_svg_and_trace PRIVATE "${CMAKE_CURRENT_SO
 target_link_libraries(test_phase3_svg_and_trace PRIVATE omega_history omega_formats omega_tools_vector omega_workers)
 omega_apply_warnings(test_phase3_svg_and_trace)
 add_test(NAME integration.phase3_svg_and_trace COMMAND test_phase3_svg_and_trace)
+
+add_executable(test_phase4_typography golden/test_phase4_typography.cpp)
+target_include_directories(test_phase4_typography PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase4_typography PRIVATE omega_history omega_typography omega_compositor omega_render_software omega_settings omega_formats)
+omega_apply_warnings(test_phase4_typography)
+add_test(NAME golden.phase4_typography COMMAND test_phase4_typography)
+
+add_executable(test_phase4_color_management unit/test_phase4_color_management.cpp)
+target_include_directories(test_phase4_color_management PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase4_color_management PRIVATE omega_color omega_compositor omega_render_software)
+omega_apply_warnings(test_phase4_color_management)
+add_test(NAME unit.phase4_color_management COMMAND test_phase4_color_management)
+
+add_executable(test_phase4_formats integration/test_phase4_formats.cpp)
+target_include_directories(test_phase4_formats PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase4_formats PRIVATE omega_history omega_formats omega_workers)
+omega_apply_warnings(test_phase4_formats)
+add_test(NAME integration.phase4_formats COMMAND test_phase4_formats)

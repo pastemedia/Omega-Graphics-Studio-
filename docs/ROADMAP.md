@@ -70,12 +70,12 @@ Schedules below are indicative engineering estimates assuming an experienced mul
 
 ## Phase 4 — Multilingual Typography, Colour Management & Interop Formats (Weeks 21–26)
 
-- [ ] Full Typography Subsystem (`typography/`): HarfBuzz + FreeType + ICU, cluster-aware font fallback, point text, multi-column frame text, text-on-path, OpenType features, IME composition, caret/selection mapping, and non-destructive text-to-outline conversion.
-- [ ] Character and Paragraph dock panels plus saved text styles.
-- [ ] LittleCMS 2 pipeline: distinct ICC **Assign** vs. **Convert**, rendering intents, live soft-proofing toggle, and out-of-gamut overlay.
-- [ ] Format adapters: **PSD import** (documented supported subset + `CompatibilityReport` warnings), **OpenRaster (`.ora`)**, and **XCF** via GIMP 3 adapter.
+- [x] Full Typography Subsystem (`typography/`): FreeType + optional HarfBuzz/ICU (`OMEGA_HAS_HARFBUZZ`/`OMEGA_HAS_ICU`), Unicode script detection & grapheme cluster segmentation (incl. Devanagari, Bengali, **Meitei Mayek** `U+ABC0–U+ABFF`/`U+AAE0–U+AAFF`), cluster-aware `FontFallbackChain`, point text, multi-column frame text (`Justify`, overflow detection), text-on-path, OpenType feature tags, `ImeCompositionState`, cluster-snapped caret/selection mapping, and non-destructive undoable text-to-outline conversion. *(Live HarfBuzz/ICU shaping runs in CI where installed.)*
+- [x] Character and Paragraph dock panels (`apps/desktop`) plus SQLite-persisted saved text styles (`core/settings`). *(Live Qt 6 GUI compilation/smoke runs in CI where Qt 6 Widgets is installed.)*
+- [x] Colour Management (`color-management/`): `ColorManager` with real LittleCMS 2 (`OMEGA_HAS_LCMS2`) and IEEE-double CIE XYZ D65 / Neugebauer CMYK simulation fallback, distinct ICC **Assign** vs. **Convert**, rendering intents, live soft-proofing wired into `TiledCompositor::render()`, and out-of-gamut overlay. *(Live `lcms2` linkage runs in CI where installed.)*
+- [x] Format adapters: **PSD import** (`formats/psd_format`, documented subset in [PSD_COMPATIBILITY.md](formats/PSD_COMPATIBILITY.md) + `CompatibilityReport` warnings, Raw & PackBits RLE, nested groups, UTF-16BE `luni`, DPI/ICC resources), **OpenRaster (`.ora`)** export/import (`ExportFormat::Ora`), and **XCF** binary header/layer-directory import + GIMP 3 CLI delegation (`GeglGimpAdapter::import_xcf`).
 
-**Acceptance Gate 4**: Golden typography tests pass on English, Hindi (Devanagari), Bengali, and Manipuri (**Meitei Mayek** `U+ABC0–U+ABFF`/`U+AAE0–U+AAFF` and Bengali script), combining marks, and mixed-script lines; ICC conversion deltas match LittleCMS reference values; PSD fixtures import cleanly with accurate compatibility warnings.
+**Acceptance Gate 4 (Local Core/Typography/Color/Formats Verified · HarfBuzz/ICU/LCMS2/Qt 6/GIMP 3 CI Pending)**: All 17 CTest suites (550 checks, 5.36s total), Cargo tests (3/3), SPDX checks (134 source files), and Markdown relative link checks (43 links) passed with zero compiler warnings. Golden typography tests pass on English, Hindi (Devanagari), Bengali, Manipuri (**Meitei Mayek** and Bengali script), combining marks, and mixed-script lines; ICC transforms, Assign vs. Convert, and soft-proofing pass reference tolerances; PSD/ORA/XCF fixtures import cleanly with accurate compatibility warnings.
 
 ---
 

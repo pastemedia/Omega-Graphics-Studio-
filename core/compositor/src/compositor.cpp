@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/compositor/compositor.hpp"
 
+#include "omega/color/color_manager.hpp"
 #include "omega/compositor/adjustments.hpp"
 #include "omega/render/software_backend.hpp"
+#include "omega/typography/text_layout.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -118,19 +120,28 @@ Result<void> TiledCompositor::render(const doc::Document& doc,
             }
         }
         backend.end_frame();
-        return {};
+    } else {
+        // Advanced path: supports Adjustment layers, raster/vector masks, and clipping masks.
+        backend.begin_frame(target, clear_color);
+        backend.end_frame();
+
+        AlphaCache alpha_cache;
+        for (const Uuid& root_id : doc.root_layer_ids) {
+            if (const doc::Layer* layer = doc.find_layer(root_id)) {
+                render_layer(doc, *layer, request.doc_to_device, visible, zoom, backend, target,
+                             shaper, alpha_cache);
+            }
+        }
     }
 
-    // Advanced path: supports Adjustment layers, raster/vector masks, and clipping masks.
-    backend.begin_frame(target, clear_color);
-    backend.end_frame();
-
-    AlphaCache alpha_cache;
-    for (const Uuid& root_id : doc.root_layer_ids) {
-        if (const doc::Layer* layer = doc.find_layer(root_id)) {
-            render_layer(doc, *layer, request.doc_to_device, visible, zoom, backend, target,
-                         shaper, alpha_cache);
-        }
+    if (request.enable_soft_proof) {
+        color::SoftProofConfig cfg;
+        cfg.enabled = true;
+        cfg.proof_profile = color::ColorManager::profile_from_name(request.proof_profile_name);
+        cfg.gamut_warning = request.highlight_gamut_warning;
+        const color::ColorProfileId doc_profile =
+            color::ColorManager::profile_from_name(doc.icc_profile_name);
+        (void)color::ColorManager::apply_soft_proof(target, doc_profile, cfg);
     }
     return {};
 }
@@ -341,13 +352,52 @@ void TiledCompositor::render_layer_direct(const doc::Document& doc, const doc::L
     }
     case doc::LayerKind::Text: {
         if (layer.text.text_utf8.empty()) break;
-        auto shaped = shaper.shape(layer.text.text_utf8, layer.text.font_path,
-                                   layer.text.font_size_px, true);
-        if (!shaped) break;
-        const Transform2d text_xform =
+        typo::CharacterStyle ch;
+        ch.font_path = layer.text.font_path;
+        ch.font_size_px = layer.text.font_size_px;
+        ch.tracking_em = layer.text.tracking_em;
+        ch.leading_multiplier = layer.text.leading_multiplier;
+        ch.fill_color = layer.text.fill_color;
+
+        typo::ParagraphStyle para;
+        para.align = layer.text.align;
+        para.column_count = layer.text.column_count;
+        para.column_gap_px = layer.text.column_gap_px;
+
+        typo::FontFallbackChain fallback = typo::FontFallbackChain::system_default();
+        for (const auto& f : layer.text.fallback_fonts) {
+            fallback.add_font(f);
+        }
+
+        auto laid = typo::TextLayoutEngine::layout(
+            layer.text.text_utf8, ch, para, layer.text.layout_mode, layer.text.frame_width,
+            layer.text.frame_height, layer.text.guide_path ? &(*layer.text.guide_path) : nullptr,
+            layer.text.path_start_offset, shaper, fallback);
+        if (!laid) break;
+
+        const Transform2d base_xform =
             Transform2d::translate(layer.text.origin_x, layer.text.origin_y).compose(world_xform);
         doc::FillStyle fill{layer.text.fill_color, doc::FillRule::NonZero};
-        backend.draw_glyph_run(shaped.value(), fill, text_xform, layer.common.opacity);
+        for (const auto& pg : laid.value().glyphs) {
+            if (std::abs(pg.rotation_rad) > 1e-6 && !pg.glyph.outline.segments.empty()) {
+                const Transform2d gx =
+                    Transform2d::translate(pg.glyph.x_offset, -pg.glyph.y_offset)
+                        .compose(Transform2d::rotate(pg.rotation_rad))
+                        .compose(Transform2d::translate(pg.x, pg.y))
+                        .compose(base_xform);
+                backend.draw_vector_path(pg.glyph.outline, &fill, nullptr, gx,
+                                         layer.common.opacity);
+            } else {
+                typo::ShapedGlyphRun single;
+                single.font_path = pg.font_path;
+                single.font_size_px = laid.value().font_size_px;
+                single.total_advance_x = static_cast<double>(pg.glyph.x_advance);
+                single.glyphs.push_back(pg.glyph);
+                const Transform2d gx =
+                    Transform2d::translate(pg.x, pg.y).compose(base_xform);
+                backend.draw_glyph_run(single, fill, gx, layer.common.opacity);
+            }
+        }
         break;
     }
     case doc::LayerKind::Adjustment:

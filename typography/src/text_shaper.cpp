@@ -154,8 +154,25 @@ std::string TextShaper::find_default_system_font() {
     return {};
 }
 
+bool TextShaper::font_covers_codepoint(const std::string& font_path, uint32_t codepoint) {
+    if (!impl_ || !impl_->ft || font_path.empty()) {
+        return false;
+    }
+    FT_Face face = impl_->get_face(font_path);
+    if (!face) {
+        return false;
+    }
+    return FT_Get_Char_Index(face, static_cast<FT_ULong>(codepoint)) != 0;
+}
+
 Result<ShapedGlyphRun> TextShaper::shape(std::string_view utf8_text, const std::string& font_path,
                                          double font_size_px, bool extract_outlines) {
+    return shape_with_features(utf8_text, font_path, font_size_px, {}, 0.0, extract_outlines);
+}
+
+Result<ShapedGlyphRun> TextShaper::shape_with_features(
+    std::string_view utf8_text, const std::string& font_path, double font_size_px,
+    std::span<const OpenTypeFeature> features, double tracking_em, bool extract_outlines) {
     if (!impl_ || !impl_->ft) {
         return Error{ErrorCode::WorkerFailure, "FreeType library not initialized"};
     }
@@ -193,7 +210,19 @@ Result<ShapedGlyphRun> TextShaper::shape(std::string_view utf8_text, const std::
     hb_buffer_add_utf8(hb_buf, utf8_text.data(), static_cast<int>(utf8_text.size()), 0,
                        static_cast<int>(utf8_text.size()));
     hb_buffer_guess_segment_properties(hb_buf);
-    hb_shape(hb_font, hb_buf, nullptr, 0);
+
+    std::vector<hb_feature_t> hb_feats;
+    hb_feats.reserve(features.size());
+    for (const auto& f : features) {
+        hb_feature_t hf{};
+        hf.tag = HB_TAG(f.tag[0], f.tag[1], f.tag[2], f.tag[3]);
+        hf.value = f.value;
+        hf.start = 0;
+        hf.end = HB_FEATURE_GLOBAL_END;
+        hb_feats.push_back(hf);
+    }
+    hb_shape(hb_font, hb_buf, hb_feats.empty() ? nullptr : hb_feats.data(),
+             static_cast<unsigned int>(hb_feats.size()));
 
     unsigned int count = 0;
     const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(hb_buf, &count);
@@ -210,6 +239,7 @@ Result<ShapedGlyphRun> TextShaper::shape(std::string_view utf8_text, const std::
     hb_font_destroy(hb_font);
     run.used_harfbuzz = true;
 #else
+    (void)features;
     const auto cps = decode_utf8_with_clusters(utf8_text);
     FT_UInt prev_glyph = 0;
     const bool has_kerning = FT_HAS_KERNING(face) != 0;
@@ -232,6 +262,8 @@ Result<ShapedGlyphRun> TextShaper::shape(std::string_view utf8_text, const std::
     run.used_harfbuzz = false;
 #endif
 
+    const float tracking_px = static_cast<float>(tracking_em * font_size_px);
+
     for (const RawGlyph& rg : raw_glyphs) {
         if (FT_Load_Glyph(face, rg.glyph_id, FT_LOAD_DEFAULT) != 0) {
             continue;
@@ -241,7 +273,8 @@ Result<ShapedGlyphRun> TextShaper::shape(std::string_view utf8_text, const std::
         g.cluster = rg.cluster;
         g.x_offset = rg.x_offset;
         g.y_offset = rg.y_offset;
-        g.x_advance = rg.x_advance;
+        g.x_advance = (rg.x_advance > 0.0f) ? (rg.x_advance + tracking_px) : rg.x_advance;
+        if (g.x_advance < 0.0f) g.x_advance = 0.0f;
         g.y_advance = rg.y_advance;
 
         if (extract_outlines && face->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {

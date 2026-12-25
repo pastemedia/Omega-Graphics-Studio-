@@ -9,6 +9,7 @@
 #include "omega/render/software_backend.hpp"
 #include "omega/typography/text_shaper.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <map>
 
@@ -192,6 +193,20 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
             tj["fill_color"] = serialize_color(layer.text.fill_color);
             tj["origin_x"] = layer.text.origin_x;
             tj["origin_y"] = layer.text.origin_y;
+            tj["layout_mode"] = static_cast<int64_t>(layer.text.layout_mode);
+            tj["align"] = static_cast<int64_t>(layer.text.align);
+            tj["frame_width"] = layer.text.frame_width;
+            tj["frame_height"] = layer.text.frame_height;
+            tj["column_count"] = static_cast<int64_t>(layer.text.column_count);
+            tj["column_gap_px"] = layer.text.column_gap_px;
+            tj["tracking_em"] = layer.text.tracking_em;
+            tj["leading_multiplier"] = layer.text.leading_multiplier;
+            tj["path_start_offset"] = layer.text.path_start_offset;
+            JsonValue ff = JsonValue::make_array();
+            for (const auto& f : layer.text.fallback_fonts) {
+                ff.as_array().push_back(f);
+            }
+            tj["fallback_fonts"] = std::move(ff);
             const std::string entry_path = "layers/text/" + id_str + ".json";
             entries[entry_path] = str_to_bytes(tj.dump(2));
             lj["text_path"] = entry_path;
@@ -503,6 +518,28 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                             layer.text.fill_color = deserialize_color(tj.find("fill_color"), {0, 0, 0, 1});
                             if (const auto* ox = tj.find("origin_x")) layer.text.origin_x = ox->as_number(0.0);
                             if (const auto* oy = tj.find("origin_y")) layer.text.origin_y = oy->as_number(0.0);
+                            if (const auto* lm = tj.find("layout_mode")) {
+                                layer.text.layout_mode = static_cast<doc::TextLayoutMode>(
+                                    std::clamp(lm->as_int64(0), int64_t{0}, int64_t{2}));
+                            }
+                            if (const auto* al = tj.find("align")) {
+                                layer.text.align = static_cast<doc::TextAlign>(
+                                    std::clamp(al->as_int64(0), int64_t{0}, int64_t{3}));
+                            }
+                            if (const auto* fw = tj.find("frame_width")) layer.text.frame_width = fw->as_number(0.0);
+                            if (const auto* fh = tj.find("frame_height")) layer.text.frame_height = fh->as_number(0.0);
+                            if (const auto* cc = tj.find("column_count")) {
+                                layer.text.column_count = static_cast<int32_t>(std::max(int64_t{1}, cc->as_int64(1)));
+                            }
+                            if (const auto* cg = tj.find("column_gap_px")) layer.text.column_gap_px = cg->as_number(16.0);
+                            if (const auto* tr = tj.find("tracking_em")) layer.text.tracking_em = tr->as_number(0.0);
+                            if (const auto* ld = tj.find("leading_multiplier")) layer.text.leading_multiplier = ld->as_number(1.25);
+                            if (const auto* po = tj.find("path_start_offset")) layer.text.path_start_offset = po->as_number(0.0);
+                            if (const auto* ff = tj.find("fallback_fonts"); ff && ff->is_array()) {
+                                for (const auto& f : ff->as_array()) {
+                                    if (f.is_string()) layer.text.fallback_fonts.push_back(f.as_string());
+                                }
+                            }
                         }
                     }
                 }

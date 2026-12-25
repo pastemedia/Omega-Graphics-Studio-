@@ -30,7 +30,7 @@ jobs:
         run: cargo test --workspace --release
 
       - name: Configure CMake (linux-release)
-        run: cmake --preset linux-release -DOMEGA_ENABLE_QT=ON -DOMEGA_ENABLE_GEGL=ON -DOMEGA_ENABLE_HARFBUZZ=ON -DOMEGA_ENABLE_ICU=ON
+        run: cmake --preset linux-release -DOMEGA_ENABLE_QT=ON -DOMEGA_ENABLE_GEGL=ON -DOMEGA_ENABLE_HARFBUZZ=ON -DOMEGA_ENABLE_ICU=ON -DOMEGA_ENABLE_LCMS2=ON
 
       - name: Build
         run: cmake --build --preset linux-release --parallel

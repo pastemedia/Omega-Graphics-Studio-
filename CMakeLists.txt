@@ -39,21 +39,26 @@ target_include_directories(omega_document PUBLIC core/document/include)
 target_link_libraries(omega_document PUBLIC omega_foundation ZLIB::ZLIB)
 omega_apply_warnings(omega_document)
 
-# 3. Typography (FreeType + optional HarfBuzz/ICU)
-add_library(omega_typography STATIC
-    typography/src/text_shaper.cpp
+# 3. Color Management (LittleCMS 2 or CIE XYZ D65 fallback)
+add_library(omega_color STATIC
+    color-management/src/color_manager.cpp
 )
-target_include_directories(omega_typography PUBLIC typography/include)
-target_link_libraries(omega_typography PUBLIC omega_foundation omega_document Freetype::Freetype)
-if(OMEGA_HAS_HARFBUZZ)
-    target_compile_definitions(omega_typography PUBLIC OMEGA_HAS_HARFBUZZ=1)
-    target_link_libraries(omega_typography PRIVATE PkgConfig::HARFBUZZ)
+target_include_directories(omega_color
+    PUBLIC color-management/include
+    PRIVATE engines/render_api/include typography/include
+)
+target_link_libraries(omega_color PUBLIC omega_foundation omega_document)
+if(OMEGA_HAS_LCMS2)
+    target_compile_definitions(omega_color PUBLIC OMEGA_HAS_LCMS2=1)
+    if(TARGET PkgConfig::LCMS2)
+        target_link_libraries(omega_color PRIVATE PkgConfig::LCMS2)
+    elseif(TARGET lcms2::lcms2)
+        target_link_libraries(omega_color PRIVATE lcms2::lcms2)
+    else()
+        target_link_libraries(omega_color PRIVATE lcms2)
+    endif()
 endif()
-if(OMEGA_HAS_ICU)
-    target_compile_definitions(omega_typography PUBLIC OMEGA_HAS_ICU=1)
-    target_link_libraries(omega_typography PRIVATE ICU::uc)
-endif()
-omega_apply_warnings(omega_typography)
+omega_apply_warnings(omega_color)
 
 # 4. Commands & History / WAL Recovery
 add_library(omega_commands STATIC
@@ -70,6 +75,24 @@ add_library(omega_history STATIC
 target_include_directories(omega_history PUBLIC core/history/include)
 target_link_libraries(omega_history PUBLIC omega_commands)
 omega_apply_warnings(omega_history)
+
+# 4b. Typography (FreeType + optional HarfBuzz/ICU + layout & fallback)
+add_library(omega_typography STATIC
+    typography/src/text_shaper.cpp
+    typography/src/font_fallback.cpp
+    typography/src/text_layout.cpp
+)
+target_include_directories(omega_typography PUBLIC typography/include)
+target_link_libraries(omega_typography PUBLIC omega_foundation omega_document omega_commands omega_history Freetype::Freetype)
+if(OMEGA_HAS_HARFBUZZ)
+    target_compile_definitions(omega_typography PUBLIC OMEGA_HAS_HARFBUZZ=1)
+    target_link_libraries(omega_typography PRIVATE PkgConfig::HARFBUZZ)
+endif()
+if(OMEGA_HAS_ICU)
+    target_compile_definitions(omega_typography PUBLIC OMEGA_HAS_ICU=1)
+    target_link_libraries(omega_typography PRIVATE ICU::uc)
+endif()
+omega_apply_warnings(omega_typography)
 
 # 5. Canvas Viewport Controller & Snapping
 add_library(omega_canvas STATIC
@@ -163,10 +186,10 @@ add_library(omega_compositor STATIC
     core/compositor/src/compositor.cpp
 )
 target_include_directories(omega_compositor PUBLIC core/compositor/include)
-target_link_libraries(omega_compositor PUBLIC omega_document omega_canvas omega_render_api omega_render_software omega_typography)
+target_link_libraries(omega_compositor PUBLIC omega_document omega_canvas omega_color omega_render_api omega_render_software omega_typography)
 omega_apply_warnings(omega_compositor)
 
-# 8. Formats (.ogd ZIP container, PNG/BMP/TIFF codecs, SVG sanitizer, unified exporter)
+# 8. Formats (.ogd ZIP container, PNG/BMP/TIFF codecs, SVG sanitizer, PSD/ORA interop, unified exporter)
 add_library(omega_formats STATIC
     formats/src/png_codec.cpp
     formats/src/bmp_codec.cpp
@@ -174,10 +197,12 @@ add_library(omega_formats STATIC
     formats/src/zip_container.cpp
     formats/src/svg_sanitizer.cpp
     formats/src/ogd_format.cpp
+    formats/src/psd_format.cpp
+    formats/src/ora_format.cpp
     formats/src/document_exporter.cpp
 )
 target_include_directories(omega_formats PUBLIC formats/include)
-target_link_libraries(omega_formats PUBLIC omega_document omega_compositor omega_render_software PNG::PNG ZLIB::ZLIB)
+target_link_libraries(omega_formats PUBLIC omega_document omega_color omega_compositor omega_render_software PNG::PNG ZLIB::ZLIB)
 if(OMEGA_HAS_JPEG)
     target_compile_definitions(omega_formats PUBLIC OMEGA_HAS_JPEG=1)
     target_link_libraries(omega_formats PRIVATE JPEG::JPEG)

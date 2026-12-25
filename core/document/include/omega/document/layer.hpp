@@ -61,13 +61,27 @@ struct VectorPayload {
     std::string raw_svg; // optional preserved sanitized SVG source
 };
 
+enum class TextAlign : uint8_t { Left, Center, Right, Justify };
+enum class TextLayoutMode : uint8_t { Point, Frame, OnPath };
+
 struct TextPayload {
-    std::string text_utf8;
-    std::string font_path;
+    std::string text_utf8{};
+    std::string font_path{};
     double font_size_px = 36.0;
     ColorRgba fill_color{0.0f, 0.0f, 0.0f, 1.0f};
     double origin_x = 0.0;
     double origin_y = 0.0;
+    TextLayoutMode layout_mode = TextLayoutMode::Point;
+    TextAlign align = TextAlign::Left;
+    double frame_width = 0.0;
+    double frame_height = 0.0;
+    int32_t column_count = 1;
+    double column_gap_px = 16.0;
+    double tracking_em = 0.0;
+    double leading_multiplier = 1.25;
+    std::vector<std::string> fallback_fonts{};
+    std::optional<VectorPath> guide_path = std::nullopt;
+    double path_start_offset = 0.0;
 };
 
 struct GroupPayload {
