@@ -66,6 +66,22 @@ jobs:
           $env:PATH = "${{ env.Qt6_DIR }}\bin;$env:PATH"
           python sdk/python/omega_sdk.py
 
+      - name: Run omega-cli self-test & JPEG/WebP exports
+        shell: pwsh
+        run: |
+          $env:PATH = "${{ env.Qt6_DIR }}\bin;$env:PATH"
+          & "build\win-msvc-x64\bin\omega-cli.exe" --self-test
+          & "build\win-msvc-x64\bin\omega-cli.exe" export jpg "$env:TEMP\omega_ci.jpg"
+          & "build\win-msvc-x64\bin\omega-cli.exe" export webp "$env:TEMP\omega_ci.webp"
+          python -c "import os, pathlib; t=pathlib.Path(os.environ['TEMP']); j=(t/'omega_ci.jpg').read_bytes(); assert j[:3]==b'\xff\xd8\xff'; w=(t/'omega_ci.webp').read_bytes(); assert w[:4]==b'RIFF' and w[8:12]==b'WEBP'; print('JPEG/WebP CLI export OK')"
+
+      - name: Run Qt 6 offscreen desktop smoke test
+        shell: pwsh
+        run: |
+          $env:PATH = "${{ env.Qt6_DIR }}\bin;$env:PATH"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          & "build\win-msvc-x64\bin\omega-desktop.exe" --smoke-test
+
       - name: Generate CycloneDX SBOM
         run: python installer/generate_sbom.py --output build/win-msvc-x64/sbom.cdx.json
 

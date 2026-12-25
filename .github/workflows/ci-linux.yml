@@ -44,8 +44,17 @@ jobs:
           OMEGA_SDK_LIB: ${{ github.workspace }}/build/linux-release/libomega_sdk_c.so
         run: python3 sdk/python/omega_sdk.py
 
-      - name: Run omega-cli self-test
-        run: ./build/linux-release/omega-cli --self-test
+      - name: Run omega-cli self-test & JPEG/WebP exports
+        run: |
+          ./build/linux-release/omega-cli --self-test
+          ./build/linux-release/omega-cli export jpg /tmp/omega_ci.jpg
+          ./build/linux-release/omega-cli export webp /tmp/omega_ci.webp
+          python3 -c "j=open('/tmp/omega_ci.jpg','rb').read(); assert j[:3]==b'\xff\xd8\xff'; w=open('/tmp/omega_ci.webp','rb').read(); assert w[:4]==b'RIFF' and w[8:12]==b'WEBP'; print('JPEG/WebP CLI export OK')"
+
+      - name: Run Qt 6 offscreen desktop smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ./build/linux-release/omega-desktop --smoke-test
 
       - name: Generate CycloneDX SBOM
         run: python3 installer/generate_sbom.py --output build/linux-release/sbom.cdx.json

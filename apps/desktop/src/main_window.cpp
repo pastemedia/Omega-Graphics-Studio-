@@ -8,6 +8,7 @@
 #include "omega/prepress/pdf_writer.hpp"
 #include "omega/prepress/preflight.hpp"
 #include "omega/prepress/print_presets.hpp"
+#include "omega/tools/brush_engine.hpp"
 #include "omega/typography/text_layout.hpp"
 #include "omega/typography/text_shaper.hpp"
 #include "omega/workers/trace_studio.hpp"
@@ -21,6 +22,7 @@
 #include <QInputDialog>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStatusBar>
@@ -69,11 +71,14 @@ void MainWindow::build_menus_and_bars() {
     file_menu->addAction("&Save .ogd...", this, &MainWindow::on_save_ogd, QKeySequence::Save);
     file_menu->addSeparator();
     file_menu->addAction("Export &PNG...", [this] { on_export("png"); });
+    file_menu->addAction("Export &JPEG...", [this] { on_export("jpg"); });
+    file_menu->addAction("Export &WebP...", [this] { on_export("webp"); });
     file_menu->addAction("Export &BMP...", [this] { on_export("bmp"); });
     file_menu->addAction("Export &TIFF...", [this] { on_export("tiff"); });
     file_menu->addAction("Export &SVG...", [this] { on_export("svg"); });
     file_menu->addAction("Export &OpenRaster (.ora)...", [this] { on_export("ora"); });
     file_menu->addAction("Export P&DF/X-4...", [this] { on_export("pdf"); });
+    file_menu->addAction("Export PDF/X-&1a...", [this] { on_export("pdfx1a"); });
     file_menu->addSeparator();
     file_menu->addAction("E&xit", this, &QWidget::close);
 
@@ -82,6 +87,7 @@ void MainWindow::build_menus_and_bars() {
                          QKeySequence::Undo);
     edit_menu->addAction("&Redo", [this] { (void)undo_.redo(doc_); refresh_panels(); canvas_->update(); },
                          QKeySequence::Redo);
+    edit_menu->addAction("Clear &Selection", [this] { canvas_->clear_selection(); });
     edit_menu->addSeparator();
     edit_menu->addAction("Flip &Horizontal", [this] {
         if (!doc_.root_layer_ids.empty()) {
@@ -181,6 +187,9 @@ void MainWindow::build_menus_and_bars() {
     left_bar->setMovable(false);
     addToolBar(Qt::LeftToolBarArea, left_bar);
     left_bar->addAction("Move", [this] { canvas_->set_active_tool(ActiveTool::Move); });
+    left_bar->addAction("Brush", [this] { canvas_->set_active_tool(ActiveTool::Brush); });
+    left_bar->addAction("Eraser", [this] { canvas_->set_active_tool(ActiveTool::Eraser); });
+    left_bar->addAction("Select", [this] { canvas_->set_active_tool(ActiveTool::SelectRect); });
     left_bar->addAction("Crop", [this] { canvas_->set_active_tool(ActiveTool::Crop); });
     left_bar->addAction("Vector", [this] { canvas_->set_active_tool(ActiveTool::Vector); });
     left_bar->addAction("Text", [this] { canvas_->set_active_tool(ActiveTool::Text); });
@@ -196,6 +205,11 @@ void MainWindow::build_docks() {
     layers_list_ = new QListWidget(layers_dock);
     layers_dock->setWidget(layers_list_);
     addDockWidget(Qt::RightDockWidgetArea, layers_dock);
+    connect(layers_list_, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0 && static_cast<std::size_t>(row) < doc_.root_layer_ids.size()) {
+            canvas_->set_selected_layer(doc_.root_layer_ids[static_cast<std::size_t>(row)]);
+        }
+    });
 
     auto* props_dock = new QDockWidget("Properties", this);
     properties_label_ = new QLabel(props_dock);
@@ -245,8 +259,10 @@ void MainWindow::build_docks() {
         refresh_panels();
         canvas_->update();
     });
-    connect(soft_proof_cb, &QCheckBox::toggled, this, [this](bool) { canvas_->update(); });
-    connect(gamut_cb, &QCheckBox::toggled, this, [this](bool) { canvas_->update(); });
+    connect(soft_proof_cb, &QCheckBox::toggled, this,
+            [this](bool on) { canvas_->set_soft_proof(on); });
+    connect(gamut_cb, &QCheckBox::toggled, this,
+            [this](bool on) { canvas_->set_gamut_warning(on); });
 
     auto* char_dock = new QDockWidget("Character", this);
     auto* char_widget = new QWidget(char_dock);
@@ -494,13 +510,54 @@ void MainWindow::on_export(const std::string& ext) {
     formats::ExportOptions opts;
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
     else if (ext == "tiff") opts.format = formats::ExportFormat::Tiff;
+    else if (ext == "jpg" || ext == "jpeg") opts.format = formats::ExportFormat::Jpeg;
+    else if (ext == "webp") opts.format = formats::ExportFormat::Webp;
     else if (ext == "svg") opts.format = formats::ExportFormat::Svg;
     else if (ext == "ora") opts.format = formats::ExportFormat::Ora;
     else if (ext == "pdf") opts.format = formats::ExportFormat::Pdf;
+    else if (ext == "pdfx1a") opts.format = formats::ExportFormat::PdfX1a;
     else opts.format = formats::ExportFormat::Png;
     if (auto r = formats::export_document(doc_, file.toStdString(), opts); !r) {
         QMessageBox::warning(this, "Export Failed", QString::fromStdString(r.error().message));
     }
+}
+
+bool MainWindow::run_smoke_test() {
+    doc::Layer raster;
+    raster.common.name = "SmokeRaster";
+    raster.common.kind = doc::LayerKind::Raster;
+    raster.raster.tiles.fill_rect(20, 20, 80, 60, doc::Rgba8{30, 110, 220, 255});
+    const Uuid lid = raster.common.id;
+    if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(raster)))) {
+        return false;
+    }
+
+    tools::BrushEngine brush;
+    tools::BrushSettings bs;
+    bs.kind = tools::BrushKind::SoftBrush;
+    bs.size_px = 14.0;
+    bs.color = doc::ColorRgba{0.9f, 0.2f, 0.1f, 1.0f};
+    if (!brush.begin_stroke(doc_, lid, bs)) return false;
+    if (!brush.add_sample(doc_, tools::PointerSample{{30.0, 30.0}, 1.0f, 0.0})) return false;
+    if (!brush.add_sample(doc_, tools::PointerSample{{70.0, 60.0}, 1.0f, 16.0})) return false;
+    if (!brush.end_stroke(doc_, dispatcher_)) return false;
+
+    const std::size_t undos_after_stroke = undo_.undo_count();
+    if (undos_after_stroke < 2) return false;
+    if (!undo_.undo(doc_)) return false;
+    if (!undo_.redo(doc_)) return false;
+
+    apply_theme(settings::ThemeKind::Light);
+    apply_theme(settings::ThemeKind::Dark);
+    canvas_->set_soft_proof(true);
+    canvas_->set_soft_proof(false);
+    refresh_panels();
+
+    const auto pf = prepress::PreflightEngine::run(doc_);
+    (void)pf;
+
+    const QPixmap shot = canvas_->grab();
+    return !shot.isNull() && shot.width() > 0 && shot.height() > 0;
 }
 
 } // namespace omega::ui

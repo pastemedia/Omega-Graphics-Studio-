@@ -123,6 +123,8 @@ int main(int argc, char** argv) {
         if (fmt == "png") opts.format = omega::formats::ExportFormat::Png;
         else if (fmt == "bmp") opts.format = omega::formats::ExportFormat::Bmp;
         else if (fmt == "tiff") opts.format = omega::formats::ExportFormat::Tiff;
+        else if (fmt == "jpg" || fmt == "jpeg") opts.format = omega::formats::ExportFormat::Jpeg;
+        else if (fmt == "webp") opts.format = omega::formats::ExportFormat::Webp;
         else if (fmt == "svg") opts.format = omega::formats::ExportFormat::Svg;
         else if (fmt == "ogd") opts.format = omega::formats::ExportFormat::Ogd;
         else if (fmt == "ora") opts.format = omega::formats::ExportFormat::Ora;
@@ -158,6 +160,6 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|svg|ogd|ora|pdf|pdfx1a> <out> | preflight | benchmark]\n";
+    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|jpg|jpeg|webp|svg|ogd|ora|pdf|pdfx1a> <out> | preflight | benchmark]\n";
     return 0;
 }

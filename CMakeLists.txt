@@ -221,6 +221,7 @@ add_library(omega_formats STATIC
     formats/src/png_codec.cpp
     formats/src/bmp_codec.cpp
     formats/src/tiff_codec.cpp
+    formats/src/jpeg_webp_codec.cpp
     formats/src/zip_container.cpp
     formats/src/svg_sanitizer.cpp
     formats/src/ogd_format.cpp
@@ -352,6 +353,9 @@ if(OMEGA_HAS_QT6_WIDGETS)
         omega_formats
         omega_workers
         omega_tools_transform
+        omega_tools_raster
+        omega_tools_selection
+        omega_tools_vector
         omega_settings
         omega_recovery
     )

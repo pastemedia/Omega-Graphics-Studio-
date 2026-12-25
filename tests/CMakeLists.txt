@@ -131,3 +131,9 @@ target_include_directories(test_phase6_stress_benchmarks PRIVATE "${CMAKE_CURREN
 target_link_libraries(test_phase6_stress_benchmarks PRIVATE omega_history omega_compositor omega_render_software omega_prepress omega_formats)
 omega_apply_warnings(test_phase6_stress_benchmarks)
 add_test(NAME perf.phase6_stress_benchmarks COMMAND test_phase6_stress_benchmarks)
+
+add_executable(test_codecs_jpeg_webp unit/test_codecs_jpeg_webp.cpp)
+target_include_directories(test_codecs_jpeg_webp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_codecs_jpeg_webp PRIVATE omega_formats omega_document omega_history)
+omega_apply_warnings(test_codecs_jpeg_webp)
+add_test(NAME unit.codecs_jpeg_webp COMMAND test_codecs_jpeg_webp)

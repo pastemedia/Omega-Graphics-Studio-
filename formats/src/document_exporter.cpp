@@ -3,6 +3,7 @@
 
 #include "omega/compositor/compositor.hpp"
 #include "omega/formats/bmp_codec.hpp"
+#include "omega/formats/jpeg_webp_codec.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include "omega/formats/ora_format.hpp"
 #include "omega/formats/png_codec.hpp"
@@ -188,24 +189,6 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
                       sanitized.sanitized_svg.size()));
     }
 
-    if (options.format == ExportFormat::Jpeg) {
-#ifndef OMEGA_HAS_JPEG
-        return Error{ErrorCode::Unsupported,
-                     "JPEG export requires libjpeg (enable via vcpkg/apt in CI builds)"};
-#else
-        return Error{ErrorCode::Unsupported, "JPEG encoder wiring scheduled in codec follow-up"};
-#endif
-    }
-
-    if (options.format == ExportFormat::Webp) {
-#ifndef OMEGA_HAS_WEBP
-        return Error{ErrorCode::Unsupported,
-                     "WebP export requires libwebp (enable via vcpkg/apt in CI builds)"};
-#else
-        return Error{ErrorCode::Unsupported, "WebP encoder wiring scheduled in codec follow-up"};
-#endif
-    }
-
     const int32_t w = static_cast<int32_t>(std::max<int64_t>(1, doc.pixel_dimensions.width));
     const int32_t h = static_cast<int32_t>(std::max<int64_t>(1, doc.pixel_dimensions.height));
     render::RenderSurface surface(w, h);
@@ -225,6 +208,10 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
         return write_bmp_rgba(path, surface);
     case ExportFormat::Tiff:
         return write_tiff_rgba(path, surface, doc.dpi_x, doc.dpi_y);
+    case ExportFormat::Jpeg:
+        return write_jpeg_rgba(path, surface, options.quality);
+    case ExportFormat::Webp:
+        return write_webp_rgba(path, surface, options.quality);
     default:
         return Error{ErrorCode::Unsupported, "Unsupported export format"};
     }

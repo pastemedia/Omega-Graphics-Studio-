@@ -20,6 +20,9 @@ public:
                recovery::SessionRecoveryManager& recovery, QWidget* parent = nullptr);
     ~MainWindow() override;
 
+    // Exercises layer creation, brush stroke undo/redo, theme switch, preflight, and canvas grab.
+    bool run_smoke_test();
+
 private:
     void build_menus_and_bars();
     void build_docks();
