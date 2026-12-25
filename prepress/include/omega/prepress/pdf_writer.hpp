@@ -15,7 +15,7 @@
 
 namespace omega::prepress {
 
-enum class PdfStandard : uint8_t { Pdf16, PdfX4 };
+enum class PdfStandard : uint8_t { Pdf16, PdfX4, PdfX1a };
 
 struct PdfExportOptions {
     PdfStandard standard = PdfStandard::PdfX4;
@@ -49,6 +49,8 @@ struct PdfValidationReport {
     bool has_trim_box = false;
     bool has_output_intent = false;
     bool has_xmp_pdfx4 = false;
+    bool has_pdfx1a = false;
+    bool has_cmyk_only = false;
     bool has_preserved_vectors = false;
     bool has_fonts_or_outlines = false;
     std::size_t object_count = 0;

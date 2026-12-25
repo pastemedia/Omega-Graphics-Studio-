@@ -97,6 +97,17 @@ struct FillPayload {
     ColorRgba solid_color{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
+struct SmartObjectPayload {
+    bool is_linked = false;
+    std::string source_path{};
+    std::string mime_type{};
+    std::string source_sha256{};
+    std::vector<uint8_t> embedded_bytes{};
+    int32_t natural_width = 0;
+    int32_t natural_height = 0;
+    SparseTileBuffer cached_proxy_tiles{};
+};
+
 struct RasterMask {
     SparseTileBuffer alpha_tiles;
     bool enabled = true;
@@ -117,12 +128,14 @@ struct Layer {
     GroupPayload group;
     AdjustmentPayload adjustment;
     FillPayload fill;
+    SmartObjectPayload smart_object{};
     std::optional<RasterMask> raster_mask;
     std::optional<VectorMask> vector_mask;
 
     [[nodiscard]] Layer snapshot() const {
         Layer copy = *this;
         copy.raster.tiles = raster.tiles.snapshot();
+        copy.smart_object.cached_proxy_tiles = smart_object.cached_proxy_tiles.snapshot();
         if (raster_mask.has_value()) {
             copy.raster_mask->alpha_tiles = raster_mask->alpha_tiles.snapshot();
         }

@@ -10,6 +10,7 @@ project(OmegaGraphicsStudio
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(OMEGA_BUILD_TESTS "Build Omega Graphics Studio unit, integration, and benchmark tests" ON)
@@ -107,6 +108,7 @@ omega_apply_warnings(omega_canvas)
 add_library(omega_tools_transform STATIC
     tools/transform/src/transform_tool.cpp
     tools/transform/src/crop_tool.cpp
+    tools/transform/src/smart_object_and_warp.cpp
 )
 target_include_directories(omega_tools_transform PUBLIC tools/transform/include)
 target_link_libraries(omega_tools_transform PUBLIC omega_document omega_commands omega_history omega_canvas)
@@ -122,6 +124,7 @@ omega_apply_warnings(omega_tools_selection)
 
 add_library(omega_tools_raster STATIC
     tools/raster/src/brush_engine.cpp
+    tools/raster/src/retouch_engine.cpp
 )
 target_include_directories(omega_tools_raster PUBLIC tools/raster/include)
 target_link_libraries(omega_tools_raster PUBLIC omega_document omega_commands omega_history omega_tools_selection)
@@ -193,6 +196,7 @@ omega_apply_warnings(omega_compositor)
 add_library(omega_prepress STATIC
     prepress/src/print_presets.cpp
     prepress/src/preflight.cpp
+    prepress/src/cmyk_separations.cpp
     prepress/src/pdf_writer.cpp
 )
 target_include_directories(omega_prepress PUBLIC prepress/include)
@@ -260,6 +264,42 @@ if(OMEGA_HAS_GEGL)
     target_link_libraries(omega_workers PRIVATE PkgConfig::GEGL)
 endif()
 omega_apply_warnings(omega_workers)
+
+# 9b. Isolated Plugin Host & Optional Offline AI Model Manager
+add_library(omega_plugins STATIC
+    plugins/src/plugin_host.cpp
+)
+target_include_directories(omega_plugins PUBLIC plugins/include)
+target_link_libraries(omega_plugins PUBLIC omega_foundation omega_document omega_workers)
+omega_apply_warnings(omega_plugins)
+
+add_library(omega_ai STATIC
+    ai/src/model_manager.cpp
+)
+target_include_directories(omega_ai PUBLIC ai/include)
+target_link_libraries(omega_ai PUBLIC omega_foundation omega_document)
+omega_apply_warnings(omega_ai)
+
+# 9c. Omega Graphics SDK (Stabilized C99 Shared Library + C++20 RAII Facade)
+add_library(omega_sdk_c SHARED
+    sdk/c_api/src/omega_c.cpp
+)
+target_include_directories(omega_sdk_c PUBLIC sdk/c_api/include)
+target_compile_definitions(omega_sdk_c PRIVATE OMEGA_SDK_BUILD_SHARED=1)
+target_link_libraries(omega_sdk_c PRIVATE
+    omega_foundation
+    omega_document
+    omega_commands
+    omega_history
+    omega_compositor
+    omega_prepress
+    omega_formats
+)
+omega_apply_warnings(omega_sdk_c)
+
+add_library(omega_sdk_cpp INTERFACE)
+target_include_directories(omega_sdk_cpp INTERFACE sdk/cpp/include)
+target_link_libraries(omega_sdk_cpp INTERFACE omega_sdk_c)
 
 # 10. Headless CLI
 add_executable(omega-cli sdk/cli/main.cpp)

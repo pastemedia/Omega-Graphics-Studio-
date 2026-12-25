@@ -400,8 +400,26 @@ void TiledCompositor::render_layer_direct(const doc::Document& doc, const doc::L
         }
         break;
     }
+    case doc::LayerKind::SmartObject: {
+        for (const TileKey& key : layer.smart_object.cached_proxy_tiles.tile_keys()) {
+            const Rect2d tile_doc_rect{static_cast<double>(key.tx * doc::TileData::kSize),
+                                       static_cast<double>(key.ty * doc::TileData::kSize),
+                                       static_cast<double>(doc::TileData::kSize),
+                                       static_cast<double>(doc::TileData::kSize)};
+            if (!layer.common.transform.map_rect(tile_doc_rect).intersects(visible_doc_rect)) {
+                continue;
+            }
+            auto tile_ptr = layer.smart_object.cached_proxy_tiles.get_tile(key);
+            if (!tile_ptr) continue;
+            render::TileImageView view{tile_ptr->pixels.data(), doc::TileData::kSize,
+                                       doc::TileData::kSize, key.tx * doc::TileData::kSize,
+                                       key.ty * doc::TileData::kSize};
+            backend.draw_raster_tile(view, world_xform, layer.common.opacity,
+                                     layer.common.blend_mode);
+        }
+        break;
+    }
     case doc::LayerKind::Adjustment:
-    case doc::LayerKind::SmartObject:
     case doc::LayerKind::Reference:
         break;
     }

@@ -160,6 +160,13 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
         if (!r) return r.error();
         return {};
     }
+    if (options.format == ExportFormat::PdfX1a) {
+        prepress::PdfExportOptions popts;
+        popts.standard = prepress::PdfStandard::PdfX1a;
+        auto r = prepress::PdfXWriter::export_pdf(doc, path, popts);
+        if (!r) return r.error();
+        return {};
+    }
 
     if (options.format == ExportFormat::Svg) {
         typo::TextShaper shaper;

@@ -221,6 +221,39 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
         } else if (layer.common.kind == doc::LayerKind::Adjustment) {
             lj["filter_id"] = layer.adjustment.filter_id;
             lj["parameters"] = layer.adjustment.parameters;
+        } else if (layer.common.kind == doc::LayerKind::SmartObject) {
+            JsonValue so = JsonValue::make_object();
+            so["is_linked"] = layer.smart_object.is_linked;
+            so["source_path"] = layer.smart_object.source_path;
+            so["mime_type"] = layer.smart_object.mime_type;
+            so["natural_width"] = static_cast<int64_t>(layer.smart_object.natural_width);
+            so["natural_height"] = static_cast<int64_t>(layer.smart_object.natural_height);
+            std::string digest = layer.smart_object.source_sha256;
+            if (!layer.smart_object.embedded_bytes.empty()) {
+                if (digest.empty()) {
+                    digest = sha256_hex(layer.smart_object.embedded_bytes);
+                }
+                const std::string ap = "assets/" + digest;
+                entries[ap] = layer.smart_object.embedded_bytes;
+                so["asset_path"] = ap;
+            }
+            so["source_sha256"] = digest;
+            JsonValue ptiles = JsonValue::make_array();
+            for (const TileKey& key : layer.smart_object.cached_proxy_tiles.tile_keys()) {
+                auto tile = layer.smart_object.cached_proxy_tiles.get_tile(key);
+                if (!tile) continue;
+                const std::string tp = "layers/raster/" + id_str + "/so_" +
+                                       std::to_string(key.tx) + "_" + std::to_string(key.ty) +
+                                       ".tile";
+                entries[tp] = tile->pixels;
+                JsonValue tj = JsonValue::make_object();
+                tj["tx"] = static_cast<int64_t>(key.tx);
+                tj["ty"] = static_cast<int64_t>(key.ty);
+                tj["path"] = tp;
+                ptiles.as_array().push_back(std::move(tj));
+            }
+            so["proxy_tiles"] = std::move(ptiles);
+            lj["smart_object"] = std::move(so);
         }
 
         if (layer.raster_mask.has_value()) {
@@ -561,6 +594,40 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                 }
                 if (const auto* p = lj.find("parameters"); p && p->is_object()) {
                     layer.adjustment.parameters = *p;
+                }
+            } else if (layer.common.kind == doc::LayerKind::SmartObject) {
+                if (const auto* so = lj.find("smart_object"); so && so->is_object()) {
+                    if (const auto* il = so->find("is_linked")) layer.smart_object.is_linked = il->as_bool(false);
+                    if (const auto* sp = so->find("source_path"); sp && sp->is_string()) layer.smart_object.source_path = sp->as_string();
+                    if (const auto* mt = so->find("mime_type"); mt && mt->is_string()) layer.smart_object.mime_type = mt->as_string();
+                    if (const auto* sh = so->find("source_sha256"); sh && sh->is_string()) layer.smart_object.source_sha256 = sh->as_string();
+                    if (const auto* nw = so->find("natural_width")) layer.smart_object.natural_width = static_cast<int32_t>(nw->as_int64(0));
+                    if (const auto* nh = so->find("natural_height")) layer.smart_object.natural_height = static_cast<int32_t>(nh->as_int64(0));
+                    if (const auto* ap = so->find("asset_path"); ap && ap->is_string()) {
+                        if (auto fit = files.find(ap->as_string()); fit != files.end()) {
+                            if (!layer.smart_object.source_sha256.empty() &&
+                                sha256_hex(fit->second) != layer.smart_object.source_sha256) {
+                                return Error{ErrorCode::IntegrityError,
+                                             "SmartObject asset SHA-256 mismatch"};
+                            }
+                            layer.smart_object.embedded_bytes = fit->second;
+                        }
+                    }
+                    if (const auto* pt = so->find("proxy_tiles"); pt && pt->is_array()) {
+                        for (const auto& tj : pt->as_array()) {
+                            const auto* txv = tj.find("tx");
+                            const auto* tyv = tj.find("ty");
+                            const auto* pv = tj.find("path");
+                            if (!txv || !tyv || !pv || !pv->is_string()) continue;
+                            auto fit = files.find(pv->as_string());
+                            if (fit != files.end() && fit->second.size() == doc::TileData::kByteSize) {
+                                layer.smart_object.cached_proxy_tiles.set_tile(
+                                    TileKey{static_cast<int32_t>(txv->as_int64()),
+                                            static_cast<int32_t>(tyv->as_int64())},
+                                    std::make_shared<doc::TileData>(fit->second));
+                            }
+                        }
+                    }
                 }
             }
 

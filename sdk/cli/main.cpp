@@ -127,6 +127,7 @@ int main(int argc, char** argv) {
         else if (fmt == "ogd") opts.format = omega::formats::ExportFormat::Ogd;
         else if (fmt == "ora") opts.format = omega::formats::ExportFormat::Ora;
         else if (fmt == "pdf") opts.format = omega::formats::ExportFormat::Pdf;
+        else if (fmt == "pdfx1a") opts.format = omega::formats::ExportFormat::PdfX1a;
         else {
             std::cerr << "Unknown export format: " << fmt << "\n";
             return 1;
@@ -157,6 +158,6 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|svg|ogd|ora|pdf> <out> | preflight | benchmark]\n";
+    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|svg|ogd|ora|pdf|pdfx1a> <out> | preflight | benchmark]\n";
     return 0;
 }

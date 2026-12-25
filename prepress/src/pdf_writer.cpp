@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/prepress/pdf_writer.hpp"
 
+#include "omega/color/color_manager.hpp"
 #include "omega/typography/font_fallback.hpp"
 #include "omega/typography/text_layout.hpp"
 #include "omega/typography/text_shaper.hpp"
@@ -124,7 +125,7 @@ std::vector<uint8_t> build_minimal_icc_profile(bool is_cmyk) {
     return icc;
 }
 
-std::string build_xmp_metadata(const std::string& title, bool is_pdfx4) {
+std::string build_xmp_metadata(const std::string& title, PdfStandard std_kind) {
     std::ostringstream x;
     x << "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
       << "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
@@ -136,8 +137,10 @@ std::string build_xmp_metadata(const std::string& title, bool is_pdfx4) {
       << "   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" << title
       << "</rdf:li></rdf:Alt></dc:title>\n"
       << "   <xmp:CreatorTool>Omega Graphics Studio</xmp:CreatorTool>\n";
-    if (is_pdfx4) {
+    if (std_kind == PdfStandard::PdfX4) {
         x << "   <pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>\n";
+    } else if (std_kind == PdfStandard::PdfX1a) {
+        x << "   <pdfxid:GTS_PDFXVersion>PDF/X-1a:2001</pdfxid:GTS_PDFXVersion>\n";
     }
     x << "  </rdf:Description>\n"
       << " </rdf:RDF>\n"
@@ -209,7 +212,8 @@ struct PdfObjBuilder {
 
 void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
                       const Transform2d& world_xform, const PageBoxesPt& boxes,
-                      double dpi_x, double dpi_y, bool raw_pdf_coords = false) {
+                      double dpi_x, double dpi_y, bool raw_pdf_coords = false,
+                      bool cmyk_mode = false) {
     if (vp.segments.empty()) return;
 
     auto to_pdf = [&](double x, double y) -> std::pair<double, double> {
@@ -221,12 +225,24 @@ void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
 
     cs << "q\n";
     if (vp.fill) {
-        cs << fmt_num(vp.fill->color.r) << " " << fmt_num(vp.fill->color.g) << " "
-           << fmt_num(vp.fill->color.b) << " rg\n";
+        if (cmyk_mode) {
+            const auto ck = color::ColorManager::rgb_to_cmyk(vp.fill->color);
+            cs << fmt_num(ck.c) << " " << fmt_num(ck.m) << " " << fmt_num(ck.y) << " "
+               << fmt_num(ck.k) << " k\n";
+        } else {
+            cs << fmt_num(vp.fill->color.r) << " " << fmt_num(vp.fill->color.g) << " "
+               << fmt_num(vp.fill->color.b) << " rg\n";
+        }
     }
     if (vp.stroke) {
-        cs << fmt_num(vp.stroke->color.r) << " " << fmt_num(vp.stroke->color.g) << " "
-           << fmt_num(vp.stroke->color.b) << " RG\n";
+        if (cmyk_mode) {
+            const auto ck = color::ColorManager::rgb_to_cmyk(vp.stroke->color);
+            cs << fmt_num(ck.c) << " " << fmt_num(ck.m) << " " << fmt_num(ck.y) << " "
+               << fmt_num(ck.k) << " K\n";
+        } else {
+            cs << fmt_num(vp.stroke->color.r) << " " << fmt_num(vp.stroke->color.g) << " "
+               << fmt_num(vp.stroke->color.b) << " RG\n";
+        }
         const double sw_pt = raw_pdf_coords ? vp.stroke->width : px_to_pt(vp.stroke->width, dpi_x);
         cs << fmt_num(std::max(0.1, sw_pt)) << " w\n";
         const int cap = (vp.stroke->cap == doc::LineCap::Round)
@@ -311,8 +327,12 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
     const double dpi_y = doc.dpi_y > 0.0 ? doc.dpi_y : 72.0;
     const PageBoxesPt boxes = compute_page_boxes_pt(doc, options.bleed, options.safe, options.marks);
 
+    const bool is_pdfx1a = (options.standard == PdfStandard::PdfX1a);
+    const bool is_pdfx4 = (options.standard == PdfStandard::PdfX4);
+
     PdfObjBuilder pdf;
-    const std::string header = "%PDF-1.6\n%\xE2\xE3\xCF\xD3\n";
+    const std::string header =
+        is_pdfx1a ? "%PDF-1.3\n%\xE2\xE3\xCF\xD3\n" : "%PDF-1.6\n%\xE2\xE3\xCF\xD3\n";
     pdf.buf.insert(pdf.buf.end(), header.begin(), header.end());
 
     PdfExportSummary summary;
@@ -374,10 +394,16 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         }
 
         if (layer.common.kind == doc::LayerKind::Fill) {
-            cs << "q\n"
-               << fmt_num(layer.fill.solid_color.r) << " " << fmt_num(layer.fill.solid_color.g)
-               << " " << fmt_num(layer.fill.solid_color.b) << " rg\n"
-               << fmt_num(boxes.trim_box.x) << " " << fmt_num(boxes.trim_box.y) << " "
+            cs << "q\n";
+            if (is_pdfx1a) {
+                const auto ck = color::ColorManager::rgb_to_cmyk(layer.fill.solid_color);
+                cs << fmt_num(ck.c) << " " << fmt_num(ck.m) << " " << fmt_num(ck.y) << " "
+                   << fmt_num(ck.k) << " k\n";
+            } else {
+                cs << fmt_num(layer.fill.solid_color.r) << " " << fmt_num(layer.fill.solid_color.g)
+                   << " " << fmt_num(layer.fill.solid_color.b) << " rg\n";
+            }
+            cs << fmt_num(boxes.trim_box.x) << " " << fmt_num(boxes.trim_box.y) << " "
                << fmt_num(boxes.trim_box.w) << " " << fmt_num(boxes.trim_box.h) << " re f\nQ\n";
             ++summary.vector_paths_emitted;
             return;
@@ -386,7 +412,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         if (layer.common.kind == doc::LayerKind::Vector ||
             layer.common.kind == doc::LayerKind::Shape) {
             for (const auto& vp : layer.vector.paths) {
-                emit_vector_path(cs, vp, world_xform, boxes, dpi_x, dpi_y, false);
+                emit_vector_path(cs, vp, world_xform, boxes, dpi_x, dpi_y, false, is_pdfx1a);
                 ++summary.vector_paths_emitted;
             }
             return;
@@ -432,7 +458,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                         gx = gx.compose(Transform2d::rotate(pg.rotation_rad));
                     }
                     gx = gx.compose(Transform2d::translate(pg.x, pg.y)).compose(text_base);
-                    emit_vector_path(cs, vp, gx, boxes, dpi_x, dpi_y, false);
+                    emit_vector_path(cs, vp, gx, boxes, dpi_x, dpi_y, false, is_pdfx1a);
                     ++summary.vector_paths_emitted;
                 }
             }
@@ -461,49 +487,80 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
             const int32_t rh = max_y - min_y;
             if (rw <= 0 || rh <= 0) return;
 
-            std::vector<uint8_t> rgb(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh) * 3U, 0);
-            std::vector<uint8_t> alpha(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh), 255);
-            bool has_alpha = false;
-            for (int32_t y = 0; y < rh; ++y) {
-                for (int32_t x = 0; x < rw; ++x) {
-                    const doc::Rgba8 p = layer.raster.tiles.get_pixel(min_x + x, min_y + y);
-                    const std::size_t pi =
-                        static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) +
-                        static_cast<std::size_t>(x);
-                    alpha[pi] = p.a;
-                    if (p.a < 255) has_alpha = true;
-                    if (p.a == 0) {
-                        rgb[pi * 3U + 0] = 255;
-                        rgb[pi * 3U + 1] = 255;
-                        rgb[pi * 3U + 2] = 255;
-                    } else if (p.a == 255) {
-                        rgb[pi * 3U + 0] = p.r;
-                        rgb[pi * 3U + 1] = p.g;
-                        rgb[pi * 3U + 2] = p.b;
-                    } else {
-                        const float inv = 255.0f / static_cast<float>(p.a);
-                        rgb[pi * 3U + 0] =
-                            static_cast<uint8_t>(std::clamp(std::lround(p.r * inv), 0L, 255L));
-                        rgb[pi * 3U + 1] =
-                            static_cast<uint8_t>(std::clamp(std::lround(p.g * inv), 0L, 255L));
-                        rgb[pi * 3U + 2] =
-                            static_cast<uint8_t>(std::clamp(std::lround(p.b * inv), 0L, 255L));
+            int img_id = 0;
+            if (is_pdfx1a) {
+                // PDF/X-1a requires flattened DeviceCMYK images with zero live transparency (/SMask).
+                std::vector<uint8_t> cmyk(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh) * 4U, 0);
+                for (int32_t y = 0; y < rh; ++y) {
+                    for (int32_t x = 0; x < rw; ++x) {
+                        const doc::Rgba8 p = layer.raster.tiles.get_pixel(min_x + x, min_y + y);
+                        const std::size_t pi =
+                            static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) +
+                            static_cast<std::size_t>(x);
+                        // Flatten premultiplied pixel over opaque white
+                        const float a = static_cast<float>(p.a) / 255.0f;
+                        const doc::ColorRgba flat{
+                            static_cast<float>(p.r) / 255.0f + (1.0f - a),
+                            static_cast<float>(p.g) / 255.0f + (1.0f - a),
+                            static_cast<float>(p.b) / 255.0f + (1.0f - a),
+                            1.0f,
+                        };
+                        const auto ck = color::ColorManager::rgb_to_cmyk(flat);
+                        cmyk[pi * 4U + 0] = static_cast<uint8_t>(std::clamp(std::lround(ck.c * 255.0), 0L, 255L));
+                        cmyk[pi * 4U + 1] = static_cast<uint8_t>(std::clamp(std::lround(ck.m * 255.0), 0L, 255L));
+                        cmyk[pi * 4U + 2] = static_cast<uint8_t>(std::clamp(std::lround(ck.y * 255.0), 0L, 255L));
+                        cmyk[pi * 4U + 3] = static_cast<uint8_t>(std::clamp(std::lround(ck.k * 255.0), 0L, 255L));
                     }
                 }
-            }
-
-            std::string smask_ref;
-            if (has_alpha) {
-                const int smask_id = pdf.add_stream_object(
+                img_id = pdf.add_stream_object(
                     "/Type /XObject /Subtype /Image /Width " + std::to_string(rw) + " /Height " +
-                        std::to_string(rh) + " /ColorSpace /DeviceGray /BitsPerComponent 8",
-                    alpha, options.compress_streams);
-                smask_ref = " /SMask " + std::to_string(smask_id) + " 0 R";
+                        std::to_string(rh) + " /ColorSpace /DeviceCMYK /BitsPerComponent 8",
+                    cmyk, options.compress_streams);
+            } else {
+                std::vector<uint8_t> rgb(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh) * 3U, 0);
+                std::vector<uint8_t> alpha(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh), 255);
+                bool has_alpha = false;
+                for (int32_t y = 0; y < rh; ++y) {
+                    for (int32_t x = 0; x < rw; ++x) {
+                        const doc::Rgba8 p = layer.raster.tiles.get_pixel(min_x + x, min_y + y);
+                        const std::size_t pi =
+                            static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) +
+                            static_cast<std::size_t>(x);
+                        alpha[pi] = p.a;
+                        if (p.a < 255) has_alpha = true;
+                        if (p.a == 0) {
+                            rgb[pi * 3U + 0] = 255;
+                            rgb[pi * 3U + 1] = 255;
+                            rgb[pi * 3U + 2] = 255;
+                        } else if (p.a == 255) {
+                            rgb[pi * 3U + 0] = p.r;
+                            rgb[pi * 3U + 1] = p.g;
+                            rgb[pi * 3U + 2] = p.b;
+                        } else {
+                            const float inv = 255.0f / static_cast<float>(p.a);
+                            rgb[pi * 3U + 0] =
+                                static_cast<uint8_t>(std::clamp(std::lround(p.r * inv), 0L, 255L));
+                            rgb[pi * 3U + 1] =
+                                static_cast<uint8_t>(std::clamp(std::lround(p.g * inv), 0L, 255L));
+                            rgb[pi * 3U + 2] =
+                                static_cast<uint8_t>(std::clamp(std::lround(p.b * inv), 0L, 255L));
+                        }
+                    }
+                }
+
+                std::string smask_ref;
+                if (has_alpha) {
+                    const int smask_id = pdf.add_stream_object(
+                        "/Type /XObject /Subtype /Image /Width " + std::to_string(rw) + " /Height " +
+                            std::to_string(rh) + " /ColorSpace /DeviceGray /BitsPerComponent 8",
+                        alpha, options.compress_streams);
+                    smask_ref = " /SMask " + std::to_string(smask_id) + " 0 R";
+                }
+                img_id = pdf.add_stream_object(
+                    "/Type /XObject /Subtype /Image /Width " + std::to_string(rw) + " /Height " +
+                        std::to_string(rh) + " /ColorSpace /DeviceRGB /BitsPerComponent 8" + smask_ref,
+                    rgb, options.compress_streams);
             }
-            const int img_id = pdf.add_stream_object(
-                "/Type /XObject /Subtype /Image /Width " + std::to_string(rw) + " /Height " +
-                    std::to_string(rh) + " /ColorSpace /DeviceRGB /BitsPerComponent 8" + smask_ref,
-                rgb, options.compress_streams);
             const std::string rname = "Im" + std::to_string(xobj_refs.size() + 1);
             xobj_refs.emplace_back(rname, img_id);
 
@@ -528,7 +585,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
     // Print marks in PDF point coordinates outside TrimBox
     const auto marks = generate_print_marks_paths(boxes, options.marks);
     for (const auto& mp : marks) {
-        emit_vector_path(cs, mp, Transform2d::identity(), boxes, dpi_x, dpi_y, true);
+        emit_vector_path(cs, mp, Transform2d::identity(), boxes, dpi_x, dpi_y, true, is_pdfx1a);
     }
 
     const std::string content_str = cs.str();
@@ -569,14 +626,14 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         pdf.add_object("<< /Type /Pages /Kids [" + std::to_string(page_id) + " 0 R] /Count 1 >>");
 
     const std::string doc_title = options.title.empty() ? doc.title : options.title;
-    const bool is_pdfx4 = (options.standard == PdfStandard::PdfX4);
-    const std::string xmp = build_xmp_metadata(doc_title, is_pdfx4);
+    const std::string xmp = build_xmp_metadata(doc_title, options.standard);
     const int meta_id = pdf.add_stream_object(
         "/Type /Metadata /Subtype /XML",
         std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(xmp.data()), xmp.size()), false);
 
     // OutputIntent ICC profile
     const bool is_cmyk_intent =
+        is_pdfx1a ||
         options.output_intent_id.find("FOGRA") != std::string::npos ||
         options.output_intent_id.find("SWOP") != std::string::npos ||
         options.output_intent_id.find("CMYK") != std::string::npos;
@@ -606,6 +663,8 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
          << " /Trapped /False";
     if (is_pdfx4) {
         info << " /GTS_PDFXVersion (PDF/X-4)";
+    } else if (is_pdfx1a) {
+        info << " /GTS_PDFXVersion (PDF/X-1a:2001) /GTS_PDFXConformance (PDF/X-1a:2001)";
     }
     info << " >>";
     const int info_id = pdf.add_object(info.str());
@@ -707,7 +766,15 @@ PdfValidationReport PdfXWriter::validate_pdf_bytes(std::span<const uint8_t> pdf_
     if (!rep.has_output_intent) rep.errors.push_back("Missing PDF/X /OutputIntents.");
 
     rep.has_xmp_pdfx4 = contains_bytes(text, "PDF/X-4");
-    if (!rep.has_xmp_pdfx4) rep.errors.push_back("Missing XMP PDF/X-4 identifier.");
+    rep.has_pdfx1a = contains_bytes(text, "PDF/X-1a:2001");
+    if (!rep.has_xmp_pdfx4 && !rep.has_pdfx1a) {
+        rep.errors.push_back("Missing XMP PDF/X-4 or PDF/X-1a:2001 identifier.");
+    }
+
+    rep.has_cmyk_only = !contains_bytes(text, "/DeviceRGB") && !contains_bytes(text, "/SMask");
+    if (rep.has_pdfx1a && !rep.has_cmyk_only) {
+        rep.errors.push_back("PDF/X-1a must not contain DeviceRGB images or /SMask transparency.");
+    }
 
     rep.has_fonts_or_outlines = contains_bytes(text, "/FontFile2");
 
@@ -743,7 +810,8 @@ PdfValidationReport PdfXWriter::validate_pdf_bytes(std::span<const uint8_t> pdf_
 
     rep.valid = rep.has_pdf_header && rep.has_xref_and_eof && rep.xref_offsets_valid &&
                 rep.has_media_box && rep.has_bleed_box && rep.has_trim_box &&
-                rep.has_output_intent && rep.has_xmp_pdfx4 && rep.has_preserved_vectors &&
+                rep.has_output_intent && (rep.has_xmp_pdfx4 || rep.has_pdfx1a) &&
+                (!rep.has_pdfx1a || rep.has_cmyk_only) && rep.has_preserved_vectors &&
                 rep.errors.empty();
     return rep;
 }
