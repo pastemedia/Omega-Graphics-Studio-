@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "omega_vtracer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "omega_vtracer"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "omega-vtracer-worker"
+path = "src/main.rs"

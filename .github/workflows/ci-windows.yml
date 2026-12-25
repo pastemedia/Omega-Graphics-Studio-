@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI Windows x64 (MSVC 2022)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: "b2cb0da531c2f1f740045bfe7c4dac59f0b2b69c"
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --release
+
+      - name: Configure CMake (win-msvc-x64)
+        run: cmake --preset win-msvc-x64
+
+      - name: Build Release
+        run: cmake --build --preset win-msvc-x64 --config Release
+
+      - name: Run CTest
+        run: ctest --preset win-msvc-x64 -C Release --output-on-failure

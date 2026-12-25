@@ -1,0 +1,26 @@
+{
+  "name": "omega-graphics-studio",
+  "version": "0.1.0",
+  "description": "Offline-first desktop raster-vector graphics editor",
+  "homepage": "https://github.com/pastemedia/Omega-Graphics-Studio-",
+  "license": "GPL-3.0-or-later",
+  "dependencies": [
+    "freetype",
+    "harfbuzz",
+    "icu",
+    "lcms",
+    "libpng",
+    "zlib",
+    "sqlite3",
+    "expat",
+    "qtbase"
+  ],
+  "features": {
+    "skia": {
+      "description": "Enable optional Skia GPU/CPU rendering backend",
+      "dependencies": [
+        "skia"
+      ]
+    }
+  }
+}

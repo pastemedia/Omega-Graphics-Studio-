@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.25)
+
+project(OmegaGraphicsStudio
+    VERSION 0.1.0
+    DESCRIPTION "Offline-first desktop raster-vector graphics editor"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(OMEGA_BUILD_TESTS "Build Omega Graphics Studio unit, integration, and benchmark tests" ON)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+include(CompilerWarnings)
+include(Dependencies)
+include(RustBridge)
+
+# 1. Foundation (zero GUI dependencies)
+add_library(omega_foundation STATIC
+    core/foundation/src/uuid.cpp
+    core/foundation/src/geometry.cpp
+    core/foundation/src/hash.cpp
+    core/foundation/src/json.cpp
+)
+target_include_directories(omega_foundation PUBLIC core/foundation/include)
+omega_apply_warnings(omega_foundation)
+
+# 2. Document Core
+add_library(omega_document STATIC
+    core/document/src/tile_buffer.cpp
+    core/document/src/document.cpp
+)
+target_include_directories(omega_document PUBLIC core/document/include)
+target_link_libraries(omega_document PUBLIC omega_foundation)
+omega_apply_warnings(omega_document)
+
+# 3. Typography (FreeType + optional HarfBuzz/ICU)
+add_library(omega_typography STATIC
+    typography/src/text_shaper.cpp
+)
+target_include_directories(omega_typography PUBLIC typography/include)
+target_link_libraries(omega_typography PUBLIC omega_foundation omega_document Freetype::Freetype)
+if(OMEGA_HAS_HARFBUZZ)
+    target_compile_definitions(omega_typography PUBLIC OMEGA_HAS_HARFBUZZ=1)
+    target_link_libraries(omega_typography PRIVATE PkgConfig::HARFBUZZ)
+endif()
+if(OMEGA_HAS_ICU)
+    target_compile_definitions(omega_typography PUBLIC OMEGA_HAS_ICU=1)
+    target_link_libraries(omega_typography PRIVATE ICU::uc)
+endif()
+omega_apply_warnings(omega_typography)
+
+# 4. Commands & History / WAL Recovery
+add_library(omega_commands STATIC
+    core/commands/src/commands.cpp
+)
+target_include_directories(omega_commands PUBLIC core/commands/include)
+target_link_libraries(omega_commands PUBLIC omega_document)
+omega_apply_warnings(omega_commands)
+
+add_library(omega_history STATIC
+    core/history/src/undo_stack.cpp
+    core/history/src/recovery_journal.cpp
+)
+target_include_directories(omega_history PUBLIC core/history/include)
+target_link_libraries(omega_history PUBLIC omega_commands)
+omega_apply_warnings(omega_history)
+
+# 5. Canvas Viewport Controller
+add_library(omega_canvas STATIC
+    core/canvas/src/viewport.cpp
+)
+target_include_directories(omega_canvas PUBLIC core/canvas/include)
+target_link_libraries(omega_canvas PUBLIC omega_document)
+omega_apply_warnings(omega_canvas)
+
+# 6. Render Abstraction & Backends
+add_library(omega_render_api INTERFACE)
+target_include_directories(omega_render_api INTERFACE engines/render_api/include)
+target_link_libraries(omega_render_api INTERFACE omega_document omega_typography)
+
+add_library(omega_render_software STATIC
+    engines/software/src/software_backend.cpp
+)
+target_include_directories(omega_render_software PUBLIC engines/software/include)
+target_link_libraries(omega_render_software PUBLIC omega_render_api)
+omega_apply_warnings(omega_render_software)
+
+if(OMEGA_HAS_QT6_GUI)
+    add_library(omega_render_qpainter STATIC
+        engines/qpainter/src/qpainter_backend.cpp
+    )
+    target_include_directories(omega_render_qpainter PUBLIC engines/qpainter/include)
+    target_link_libraries(omega_render_qpainter PUBLIC omega_render_api Qt6::Gui)
+    omega_apply_warnings(omega_render_qpainter)
+endif()
+
+if(OMEGA_HAS_SKIA)
+    add_library(omega_render_skia STATIC
+        engines/skia/src/skia_backend.cpp
+    )
+    target_include_directories(omega_render_skia PUBLIC engines/skia/include)
+    if(TARGET unofficial::skia::skia)
+        target_link_libraries(omega_render_skia PUBLIC omega_render_api unofficial::skia::skia)
+    else()
+        target_link_libraries(omega_render_skia PUBLIC omega_render_api skia)
+    endif()
+    omega_apply_warnings(omega_render_skia)
+endif()
+
+# 7. Tiled Compositor
+add_library(omega_compositor STATIC
+    core/compositor/src/compositor.cpp
+)
+target_include_directories(omega_compositor PUBLIC core/compositor/include)
+target_link_libraries(omega_compositor PUBLIC omega_document omega_canvas omega_render_api omega_typography)
+omega_apply_warnings(omega_compositor)
+
+# 8. Formats (.ogd ZIP container, PNG codec, SVG sanitizer)
+add_library(omega_formats STATIC
+    formats/src/png_codec.cpp
+    formats/src/zip_container.cpp
+    formats/src/svg_sanitizer.cpp
+    formats/src/ogd_format.cpp
+)
+target_include_directories(omega_formats PUBLIC formats/include)
+target_link_libraries(omega_formats PUBLIC omega_document omega_compositor omega_render_software PNG::PNG ZLIB::ZLIB)
+omega_apply_warnings(omega_formats)
+
+# 9. Worker Protocol & Engine Adapters
+add_library(omega_workers STATIC
+    engines/protocol/src/worker_protocol.cpp
+    engines/protocol/src/process_runner.cpp
+    engines/vtracer/src/vtracer_adapter.cpp
+    engines/gegl/src/gegl_gimp_adapter.cpp
+    engines/inkscape/src/inkscape_adapter.cpp
+)
+target_include_directories(omega_workers PUBLIC
+    engines/protocol/include
+    engines/vtracer/include
+    engines/gegl/include
+    engines/inkscape/include
+)
+target_link_libraries(omega_workers PUBLIC
+    omega_foundation
+    omega_document
+    omega_commands
+    omega_history
+    omega_formats
+    omega_vtracer_rs
+)
+if(OMEGA_HAS_GEGL)
+    target_compile_definitions(omega_workers PUBLIC OMEGA_HAS_GEGL=1)
+    target_link_libraries(omega_workers PRIVATE PkgConfig::GEGL)
+endif()
+omega_apply_warnings(omega_workers)
+
+# 10. Headless CLI
+add_executable(omega-cli sdk/cli/main.cpp)
+target_link_libraries(omega-cli PRIVATE
+    omega_history
+    omega_compositor
+    omega_render_software
+    omega_formats
+    omega_workers
+)
+omega_apply_warnings(omega-cli)
+
+# 11. Desktop Shell (Qt 6 Widgets, built when available)
+if(OMEGA_HAS_QT6_WIDGETS)
+    set(CMAKE_AUTOMOC ON)
+    add_executable(omega-desktop apps/desktop/main.cpp)
+    target_link_libraries(omega-desktop PRIVATE
+        Qt6::Widgets
+        omega_render_qpainter
+        omega_history
+        omega_compositor
+        omega_formats
+        omega_workers
+    )
+    omega_apply_warnings(omega-desktop)
+endif()
+
+# Tests
+if(OMEGA_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

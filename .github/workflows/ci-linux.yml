@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI Linux (Ubuntu 24.04)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config g++ \
+            qt6-base-dev libfreetype-dev libharfbuzz-dev libicu-dev \
+            liblcms2-dev libpng-dev zlib1g-dev libgegl-dev \
+            gimp inkscape
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --release
+
+      - name: Configure CMake (linux-release)
+        run: cmake --preset linux-release -DOMEGA_ENABLE_QT=ON -DOMEGA_ENABLE_GEGL=ON -DOMEGA_ENABLE_HARFBUZZ=ON -DOMEGA_ENABLE_ICU=ON
+
+      - name: Build
+        run: cmake --build --preset linux-release --parallel
+
+      - name: Run CTest
+        run: ctest --preset linux-release --output-on-failure

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "omega/document/tile_buffer.hpp"
+#include "omega/document/vector_path.hpp"
+#include "omega/foundation/geometry.hpp"
+#include "omega/foundation/json.hpp"
+#include "omega/foundation/uuid.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace omega::doc {
+
+using Revision = uint64_t;
+
+enum class LayerKind : uint8_t {
+    Raster,
+    Vector,
+    Text,
+    Shape,
+    Adjustment,
+    Group,
+    SmartObject,
+    Fill,
+    Reference
+};
+
+enum class BlendMode : uint8_t { Normal, Multiply, Screen, Overlay };
+
+enum LockFlags : uint32_t {
+    LockNone = 0,
+    LockPosition = 1U << 0U,
+    LockPixels = 1U << 1U,
+    LockTransparency = 1U << 2U,
+    LockAll = 0xFFFFFFFFU
+};
+
+struct LayerCommon {
+    Uuid id = generate_uuid_v4();
+    std::string name;
+    LayerKind kind = LayerKind::Raster;
+    bool visible = true;
+    uint32_t lock_flags = LockNone;
+    float opacity = 1.0f;
+    BlendMode blend_mode = BlendMode::Normal;
+    Transform2d transform = Transform2d::identity();
+    std::optional<Uuid> clipping_base_id;
+    Revision revision = 0;
+    JsonValue extra_metadata = JsonValue::make_object();
+};
+
+struct RasterPayload {
+    SparseTileBuffer tiles;
+};
+
+struct VectorPayload {
+    std::vector<VectorPath> paths;
+    std::string raw_svg; // optional preserved sanitized SVG source
+};
+
+struct TextPayload {
+    std::string text_utf8;
+    std::string font_path;
+    double font_size_px = 36.0;
+    ColorRgba fill_color{0.0f, 0.0f, 0.0f, 1.0f};
+    double origin_x = 0.0;
+    double origin_y = 0.0;
+};
+
+struct GroupPayload {
+    std::vector<Uuid> child_ids;
+};
+
+struct AdjustmentPayload {
+    std::string filter_id;
+    JsonValue parameters = JsonValue::make_object();
+};
+
+struct FillPayload {
+    ColorRgba solid_color{1.0f, 1.0f, 1.0f, 1.0f};
+};
+
+struct Layer {
+    LayerCommon common;
+    RasterPayload raster;
+    VectorPayload vector;
+    TextPayload text;
+    GroupPayload group;
+    AdjustmentPayload adjustment;
+    FillPayload fill;
+
+    [[nodiscard]] Layer snapshot() const {
+        Layer copy = *this;
+        copy.raster.tiles = raster.tiles.snapshot();
+        return copy;
+    }
+};
+
+std::string_view layer_kind_to_string(LayerKind kind) noexcept;
+std::optional<LayerKind> layer_kind_from_string(std::string_view s) noexcept;
+std::string_view blend_mode_to_string(BlendMode mode) noexcept;
+std::optional<BlendMode> blend_mode_from_string(std::string_view s) noexcept;
+
+} // namespace omega::doc

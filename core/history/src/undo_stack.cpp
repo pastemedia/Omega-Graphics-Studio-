@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/history/undo_stack.hpp"
+
+namespace omega::history {
+
+void UndoStack::push_executed(std::unique_ptr<cmd::ICommand> command, bool allow_coalesce) {
+    redo_stack_.clear();
+    if (allow_coalesce && !undo_stack_.empty() &&
+        command->can_coalesce_with(*undo_stack_.back())) {
+        undo_stack_.back()->coalesce_from(*command);
+        return;
+    }
+    undo_stack_.push_back(std::move(command));
+    if (undo_stack_.size() > max_entries_) {
+        undo_stack_.erase(undo_stack_.begin());
+    }
+}
+
+Result<void> UndoStack::undo(doc::Document& doc) {
+    if (undo_stack_.empty()) {
+        return Error{ErrorCode::NotFound, "Nothing to undo"};
+    }
+    auto cmd_ptr = std::move(undo_stack_.back());
+    undo_stack_.pop_back();
+    cmd_ptr->undo(doc);
+    ++doc.revision;
+    redo_stack_.push_back(std::move(cmd_ptr));
+    return {};
+}
+
+Result<void> UndoStack::redo(doc::Document& doc) {
+    if (redo_stack_.empty()) {
+        return Error{ErrorCode::NotFound, "Nothing to redo"};
+    }
+    auto cmd_ptr = std::move(redo_stack_.back());
+    redo_stack_.pop_back();
+    cmd_ptr->execute(doc);
+    ++doc.revision;
+    undo_stack_.push_back(std::move(cmd_ptr));
+    return {};
+}
+
+std::size_t UndoStack::estimated_memory_bytes() const noexcept {
+    std::size_t total = 0;
+    for (const auto& c : undo_stack_) {
+        total += c->estimated_memory_bytes();
+    }
+    for (const auto& c : redo_stack_) {
+        total += c->estimated_memory_bytes();
+    }
+    return total;
+}
+
+Result<void> CommandDispatcher::dispatch(doc::Document& doc,
+                                         std::unique_ptr<cmd::ICommand> command,
+                                         bool allow_coalesce) {
+    if (!command) {
+        return Error{ErrorCode::InvalidArgument, "Null command"};
+    }
+    if (const auto expected = command->expected_revision();
+        expected.has_value() && *expected != doc.revision) {
+        return Error{ErrorCode::StaleRevision, "Document revision mismatch"};
+    }
+    if (auto r = command->validate(doc); !r) {
+        return r;
+    }
+    const std::string cmd_name = command->name();
+    command->execute(doc);
+    ++doc.revision;
+    if (auto inv = doc.validate_invariants(); !inv) {
+        command->undo(doc);
+        --doc.revision;
+        return inv;
+    }
+    history_.push_executed(std::move(command), allow_coalesce);
+    if (journal_) {
+        (void)journal_->append(WalRecord{doc.revision, cmd_name, "{}"});
+    }
+    return {};
+}
+
+} // namespace omega::history

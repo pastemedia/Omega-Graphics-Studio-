@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "omega/document/vector_path.hpp"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace omega::formats {
+
+struct SanitizationReport {
+    std::string sanitized_svg;
+    std::vector<std::string> removed_items;
+    [[nodiscard]] bool had_threats() const noexcept { return !removed_items.empty(); }
+};
+
+SanitizationReport sanitize_svg(std::string_view raw_svg);
+
+std::vector<doc::VectorPath> parse_svg_paths(std::string_view sanitized_svg);
+
+std::string serialize_paths_to_svg(const std::vector<doc::VectorPath>& paths,
+                                   double width, double height);
+
+} // namespace omega::formats

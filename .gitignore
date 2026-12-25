@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+target/
+vcpkg_installed/
+.cache/
+out/
+
+# IDE & OS
+.vscode/
+.vs/
+*.user
+*.suo
+*.swp
+.DS_Store
+Thumbs.db
+
+# Runtime scratch / temp files
+*.ogd.tmp.*
+*.tmp.*
+*.wal
+*.png.out
+*.ogd.out

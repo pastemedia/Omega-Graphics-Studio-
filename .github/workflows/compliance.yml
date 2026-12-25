@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Compliance & Quality Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  compliance:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify GPL-3.0 LICENSE and SPDX headers
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          lic = pathlib.Path("LICENSE").read_text(encoding="utf-8")
+          assert lic.startswith("                    GNU GENERAL PUBLIC LICENSE"), "Unexpected LICENSE header"
+          exts = {".hpp", ".cpp", ".h", ".rs", ".cmake"}
+          missing = []
+          for p in sorted(pathlib.Path(".").rglob("*")):
+              if any(part in {"build", "target", ".git", "vcpkg_installed"} for part in p.parts):
+                  continue
+              if p.is_file() and p.suffix in exts:
+                  head = "\n".join(p.read_text(encoding="utf-8").splitlines()[:3])
+                  if "SPDX-License-Identifier: GPL-3.0-or-later" not in head:
+                      missing.append(str(p))
+          if missing:
+              print("Missing SPDX headers:", missing)
+              sys.exit(1)
+          print("SPDX check passed.")
+          PY
+
+      - name: Validate Markdown links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          link_re = re.compile(r'\[[^\]]*\]\(([^)]+)\)')
+          errors = []
+          for f in sorted(pathlib.Path(".").rglob("*.md")):
+              if any(part in {"build", "target", ".git"} for part in f.parts):
+                  continue
+              for target in link_re.findall(f.read_text(encoding="utf-8")):
+                  if target.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  clean = target.split("#", 1)[0]
+                  if clean and not (f.parent / clean).resolve().exists():
+                      errors.append(f"{f}: broken link -> {target}")
+          if errors:
+              print("\n".join(errors))
+              sys.exit(1)
+          print("Markdown link check passed.")
+          PY
+
+      - name: Rust clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings

@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/formats/ogd_format.hpp"
+
+#include "omega/compositor/compositor.hpp"
+#include "omega/formats/png_codec.hpp"
+#include "omega/formats/svg_sanitizer.hpp"
+#include "omega/foundation/hash.hpp"
+#include "omega/foundation/json.hpp"
+#include "omega/render/software_backend.hpp"
+#include "omega/typography/text_shaper.hpp"
+
+#include <fstream>
+#include <map>
+
+namespace omega::formats {
+
+namespace {
+
+std::vector<uint8_t> str_to_bytes(std::string_view s) {
+    return std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(s.data()),
+                                reinterpret_cast<const uint8_t*>(s.data()) + s.size());
+}
+
+std::string bytes_to_str(const std::vector<uint8_t>& b) {
+    return std::string(reinterpret_cast<const char*>(b.data()), b.size());
+}
+
+JsonValue serialize_color(doc::ColorRgba c) {
+    JsonValue arr = JsonValue::make_array();
+    arr.as_array().push_back(static_cast<double>(c.r));
+    arr.as_array().push_back(static_cast<double>(c.g));
+    arr.as_array().push_back(static_cast<double>(c.b));
+    arr.as_array().push_back(static_cast<double>(c.a));
+    return arr;
+}
+
+doc::ColorRgba deserialize_color(const JsonValue* v, doc::ColorRgba fallback = {}) {
+    if (!v || !v->is_array() || v->as_array().size() < 4) {
+        return fallback;
+    }
+    const auto& a = v->as_array();
+    return doc::ColorRgba{static_cast<float>(a[0].as_number()),
+                          static_cast<float>(a[1].as_number()),
+                          static_cast<float>(a[2].as_number()),
+                          static_cast<float>(a[3].as_number())};
+}
+
+JsonValue serialize_transform(const Transform2d& t) {
+    JsonValue arr = JsonValue::make_array();
+    arr.as_array() = {t.a, t.b, t.c, t.d, t.tx, t.ty};
+    return arr;
+}
+
+Transform2d deserialize_transform(const JsonValue* v) {
+    if (!v || !v->is_array() || v->as_array().size() < 6) {
+        return Transform2d::identity();
+    }
+    const auto& a = v->as_array();
+    return Transform2d{a[0].as_number(1.0), a[1].as_number(0.0), a[2].as_number(0.0),
+                       a[3].as_number(1.0), a[4].as_number(0.0), a[5].as_number(0.0)};
+}
+
+} // namespace
+
+Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path) {
+    if (auto inv = doc.validate_invariants(); !inv) {
+        return inv;
+    }
+
+    std::map<std::string, std::vector<uint8_t>> entries;
+
+    JsonValue doc_json = JsonValue::make_object();
+    doc_json["id"] = uuid_to_string(doc.id);
+    doc_json["schema_version"] = static_cast<uint64_t>(doc.schema_version);
+    doc_json["revision"] = doc.revision;
+    doc_json["title"] = doc.title;
+    doc_json["width_px"] = doc.pixel_dimensions.width;
+    doc_json["height_px"] = doc.pixel_dimensions.height;
+    doc_json["dpi_x"] = doc.dpi_x;
+    doc_json["dpi_y"] = doc.dpi_y;
+    doc_json["icc_profile_name"] = doc.icc_profile_name;
+    doc_json["extra_metadata"] = doc.extra_metadata;
+
+    JsonValue roots = JsonValue::make_array();
+    for (const auto& rid : doc.root_layer_ids) {
+        roots.as_array().push_back(uuid_to_string(rid));
+    }
+    doc_json["root_layer_ids"] = std::move(roots);
+
+    JsonValue layers_arr = JsonValue::make_array();
+    for (const auto& [lid, layer] : doc.layers) {
+        const std::string id_str = uuid_to_string(lid);
+        JsonValue lj = JsonValue::make_object();
+        lj["id"] = id_str;
+        lj["name"] = layer.common.name;
+        lj["kind"] = std::string(doc::layer_kind_to_string(layer.common.kind));
+        lj["visible"] = layer.common.visible;
+        lj["lock_flags"] = static_cast<uint64_t>(layer.common.lock_flags);
+        lj["opacity"] = static_cast<double>(layer.common.opacity);
+        lj["blend_mode"] = std::string(doc::blend_mode_to_string(layer.common.blend_mode));
+        lj["transform"] = serialize_transform(layer.common.transform);
+        lj["revision"] = layer.common.revision;
+        lj["extra_metadata"] = layer.common.extra_metadata;
+        if (layer.common.clipping_base_id) {
+            lj["clipping_base_id"] = uuid_to_string(*layer.common.clipping_base_id);
+        }
+
+        if (layer.common.kind == doc::LayerKind::Raster) {
+            JsonValue tile_list = JsonValue::make_array();
+            for (const TileKey& key : layer.raster.tiles.tile_keys()) {
+                auto tile = layer.raster.tiles.get_tile(key);
+                if (!tile) continue;
+                const std::string entry_path = "layers/raster/" + id_str + "/" +
+                                               std::to_string(key.tx) + "_" +
+                                               std::to_string(key.ty) + ".tile";
+                entries[entry_path] = tile->pixels;
+                JsonValue tj = JsonValue::make_object();
+                tj["tx"] = static_cast<int64_t>(key.tx);
+                tj["ty"] = static_cast<int64_t>(key.ty);
+                tj["path"] = entry_path;
+                tile_list.as_array().push_back(std::move(tj));
+            }
+            lj["tiles"] = std::move(tile_list);
+        } else if (layer.common.kind == doc::LayerKind::Vector ||
+                   layer.common.kind == doc::LayerKind::Shape) {
+            const std::string svg =
+                layer.vector.raw_svg.empty()
+                    ? serialize_paths_to_svg(layer.vector.paths,
+                                             static_cast<double>(doc.pixel_dimensions.width),
+                                             static_cast<double>(doc.pixel_dimensions.height))
+                    : layer.vector.raw_svg;
+            const std::string entry_path = "layers/vector/" + id_str + ".svg";
+            entries[entry_path] = str_to_bytes(svg);
+            lj["svg_path"] = entry_path;
+        } else if (layer.common.kind == doc::LayerKind::Text) {
+            JsonValue tj = JsonValue::make_object();
+            tj["text_utf8"] = layer.text.text_utf8;
+            tj["font_path"] = layer.text.font_path;
+            tj["font_size_px"] = layer.text.font_size_px;
+            tj["fill_color"] = serialize_color(layer.text.fill_color);
+            tj["origin_x"] = layer.text.origin_x;
+            tj["origin_y"] = layer.text.origin_y;
+            const std::string entry_path = "layers/text/" + id_str + ".json";
+            entries[entry_path] = str_to_bytes(tj.dump(2));
+            lj["text_path"] = entry_path;
+        } else if (layer.common.kind == doc::LayerKind::Group) {
+            JsonValue kids = JsonValue::make_array();
+            for (const auto& cid : layer.group.child_ids) {
+                kids.as_array().push_back(uuid_to_string(cid));
+            }
+            lj["child_ids"] = std::move(kids);
+        } else if (layer.common.kind == doc::LayerKind::Fill) {
+            lj["solid_color"] = serialize_color(layer.fill.solid_color);
+        } else if (layer.common.kind == doc::LayerKind::Adjustment) {
+            lj["filter_id"] = layer.adjustment.filter_id;
+            lj["parameters"] = layer.adjustment.parameters;
+        }
+
+        layers_arr.as_array().push_back(std::move(lj));
+    }
+    doc_json["layers"] = std::move(layers_arr);
+    entries["document.json"] = str_to_bytes(doc_json.dump(2));
+
+    // Render compact preview.png (capped at 256px max side)
+    const int32_t max_side = 256;
+    const double src_w = std::max(1.0, static_cast<double>(doc.pixel_dimensions.width));
+    const double src_h = std::max(1.0, static_cast<double>(doc.pixel_dimensions.height));
+    const double scale = std::min(1.0, static_cast<double>(max_side) / std::max(src_w, src_h));
+    const int32_t pw = std::max(1, static_cast<int32_t>(src_w * scale));
+    const int32_t ph = std::max(1, static_cast<int32_t>(src_h * scale));
+    render::RenderSurface preview(pw, ph);
+    render::SoftwareRenderBackend backend;
+    typo::TextShaper shaper;
+    compositor::TiledCompositor comp;
+    render::ViewportRenderRequest req;
+    req.doc_to_device = Transform2d::scale(scale, scale);
+    req.visible_doc_rect = Rect2d{0.0, 0.0, src_w, src_h};
+    if (comp.render(doc, req, backend, preview, shaper)) {
+        if (auto png = encode_png_rgba(preview)) {
+            entries["preview.png"] = std::move(png.value());
+        }
+    }
+
+    // Build manifest.json with SHA-256 checksums for every non-manifest entry
+    JsonValue manifest = JsonValue::make_object();
+    manifest["format"] = "omega-ogd";
+    manifest["schema_version"] = static_cast<uint64_t>(doc.schema_version);
+    manifest["app_version"] = "0.1.0";
+    JsonValue files_obj = JsonValue::make_object();
+    for (const auto& [name, data] : entries) {
+        JsonValue info = JsonValue::make_object();
+        info["size"] = static_cast<uint64_t>(data.size());
+        info["sha256"] = sha256_hex(data);
+        files_obj[name] = std::move(info);
+    }
+    manifest["files"] = std::move(files_obj);
+    entries["manifest.json"] = str_to_bytes(manifest.dump(2));
+
+    auto zip_bytes = build_zip_bytes(entries);
+    if (!zip_bytes) {
+        return zip_bytes.error();
+    }
+    return atomic_write_file(path, zip_bytes.value());
+}
+
+Result<doc::Document> load_ogd(const std::filesystem::path& path,
+                               const ZipSecurityLimits& limits) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) {
+        return Error{ErrorCode::IoError, "Failed to open .ogd archive: " + path.string()};
+    }
+    const auto sz = in.tellg();
+    if (sz <= 0) {
+        return Error{ErrorCode::ParseError, ".ogd archive is empty"};
+    }
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> archive(static_cast<std::size_t>(sz));
+    if (!in.read(reinterpret_cast<char*>(archive.data()), sz)) {
+        return Error{ErrorCode::IoError, "Failed to read .ogd archive bytes"};
+    }
+
+    auto extracted = extract_zip_bytes(archive, limits);
+    if (!extracted) {
+        return extracted.error();
+    }
+    const auto& files = extracted.value();
+
+    auto man_it = files.find("manifest.json");
+    if (man_it == files.end()) {
+        return Error{ErrorCode::IntegrityError, "Missing manifest.json in .ogd archive"};
+    }
+    auto man_parsed = JsonValue::parse(bytes_to_str(man_it->second));
+    if (!man_parsed || !man_parsed.value().is_object()) {
+        return Error{ErrorCode::ParseError, "Invalid manifest.json"};
+    }
+    const JsonValue* files_meta = man_parsed.value().find("files");
+    if (!files_meta || !files_meta->is_object()) {
+        return Error{ErrorCode::IntegrityError, "manifest.json missing files map"};
+    }
+    for (const auto& [name, meta] : files_meta->as_object()) {
+        auto it = files.find(name);
+        if (it == files.end()) {
+            return Error{ErrorCode::IntegrityError, "Manifest references missing file: " + name};
+        }
+        const JsonValue* sz_v = meta.find("size");
+        const JsonValue* hash_v = meta.find("sha256");
+        if (!sz_v || !hash_v || !hash_v->is_string()) {
+            return Error{ErrorCode::IntegrityError, "Incomplete manifest entry for: " + name};
+        }
+        if (it->second.size() != sz_v->as_uint64()) {
+            return Error{ErrorCode::IntegrityError, "Size mismatch for entry: " + name};
+        }
+        if (sha256_hex(it->second) != hash_v->as_string()) {
+            return Error{ErrorCode::IntegrityError, "SHA-256 checksum mismatch for: " + name};
+        }
+    }
+
+    auto doc_it = files.find("document.json");
+    if (doc_it == files.end()) {
+        return Error{ErrorCode::IntegrityError, "Missing document.json in .ogd archive"};
+    }
+    auto doc_parsed = JsonValue::parse(bytes_to_str(doc_it->second));
+    if (!doc_parsed || !doc_parsed.value().is_object()) {
+        return Error{ErrorCode::ParseError, "Invalid document.json"};
+    }
+    const JsonValue& dj = doc_parsed.value();
+
+    doc::Document doc;
+    if (const auto* id_v = dj.find("id"); id_v && id_v->is_string()) {
+        if (auto parsed_id = uuid_from_string(id_v->as_string())) {
+            doc.id = *parsed_id;
+        }
+    }
+    if (const auto* sv = dj.find("schema_version")) doc.schema_version = static_cast<uint32_t>(sv->as_uint64(1));
+    if (const auto* rv = dj.find("revision")) doc.revision = rv->as_uint64(0);
+    if (const auto* tv = dj.find("title"); tv && tv->is_string()) doc.title = tv->as_string();
+    if (const auto* wv = dj.find("width_px")) doc.pixel_dimensions.width = wv->as_int64(512);
+    if (const auto* hv = dj.find("height_px")) doc.pixel_dimensions.height = hv->as_int64(512);
+    if (const auto* dx = dj.find("dpi_x")) doc.dpi_x = dx->as_number(300.0);
+    if (const auto* dy = dj.find("dpi_y")) doc.dpi_y = dy->as_number(300.0);
+    if (const auto* icc = dj.find("icc_profile_name"); icc && icc->is_string()) {
+        doc.icc_profile_name = icc->as_string();
+    }
+    if (const auto* em = dj.find("extra_metadata"); em && em->is_object()) {
+        doc.extra_metadata = *em;
+    }
+    // Preserve any unknown top-level fields for forward compatibility (ADR-006)
+    for (const auto& [k, v] : dj.as_object()) {
+        if (k != "id" && k != "schema_version" && k != "revision" && k != "title" &&
+            k != "width_px" && k != "height_px" && k != "dpi_x" && k != "dpi_y" &&
+            k != "icc_profile_name" && k != "extra_metadata" && k != "root_layer_ids" &&
+            k != "layers") {
+            doc.extra_metadata[k] = v;
+        }
+    }
+
+    if (const auto* roots = dj.find("root_layer_ids"); roots && roots->is_array()) {
+        for (const auto& rv : roots->as_array()) {
+            if (rv.is_string()) {
+                if (auto uid = uuid_from_string(rv.as_string())) {
+                    doc.root_layer_ids.push_back(*uid);
+                }
+            }
+        }
+    }
+
+    if (const auto* layers_v = dj.find("layers"); layers_v && layers_v->is_array()) {
+        for (const auto& lj : layers_v->as_array()) {
+            if (!lj.is_object()) continue;
+            doc::Layer layer;
+            if (const auto* id_v = lj.find("id"); id_v && id_v->is_string()) {
+                if (auto uid = uuid_from_string(id_v->as_string())) {
+                    layer.common.id = *uid;
+                }
+            }
+            if (const auto* n = lj.find("name"); n && n->is_string()) layer.common.name = n->as_string();
+            if (const auto* k = lj.find("kind"); k && k->is_string()) {
+                if (auto kind = doc::layer_kind_from_string(k->as_string())) {
+                    layer.common.kind = *kind;
+                }
+            }
+            if (const auto* v = lj.find("visible")) layer.common.visible = v->as_bool(true);
+            if (const auto* lf = lj.find("lock_flags")) layer.common.lock_flags = static_cast<uint32_t>(lf->as_uint64(0));
+            if (const auto* op = lj.find("opacity")) layer.common.opacity = static_cast<float>(op->as_number(1.0));
+            if (const auto* bm = lj.find("blend_mode"); bm && bm->is_string()) {
+                if (auto m = doc::blend_mode_from_string(bm->as_string())) {
+                    layer.common.blend_mode = *m;
+                }
+            }
+            layer.common.transform = deserialize_transform(lj.find("transform"));
+            if (const auto* rv = lj.find("revision")) layer.common.revision = rv->as_uint64(0);
+            if (const auto* em = lj.find("extra_metadata"); em && em->is_object()) {
+                layer.common.extra_metadata = *em;
+            }
+            if (const auto* cb = lj.find("clipping_base_id"); cb && cb->is_string()) {
+                layer.common.clipping_base_id = uuid_from_string(cb->as_string());
+            }
+
+            if (layer.common.kind == doc::LayerKind::Raster) {
+                if (const auto* tiles_v = lj.find("tiles"); tiles_v && tiles_v->is_array()) {
+                    for (const auto& tj : tiles_v->as_array()) {
+                        const auto* txv = tj.find("tx");
+                        const auto* tyv = tj.find("ty");
+                        const auto* pv = tj.find("path");
+                        if (!txv || !tyv || !pv || !pv->is_string()) continue;
+                        auto fit = files.find(pv->as_string());
+                        if (fit == files.end() || fit->second.size() != doc::TileData::kByteSize) {
+                            return Error{ErrorCode::IntegrityError, "Invalid raster tile payload"};
+                        }
+                        layer.raster.tiles.set_tile(
+                            TileKey{static_cast<int32_t>(txv->as_int64()),
+                                    static_cast<int32_t>(tyv->as_int64())},
+                            std::make_shared<doc::TileData>(fit->second));
+                    }
+                }
+            } else if (layer.common.kind == doc::LayerKind::Vector ||
+                       layer.common.kind == doc::LayerKind::Shape) {
+                if (const auto* sp = lj.find("svg_path"); sp && sp->is_string()) {
+                    if (auto fit = files.find(sp->as_string()); fit != files.end()) {
+                        const auto san = sanitize_svg(bytes_to_str(fit->second));
+                        layer.vector.raw_svg = san.sanitized_svg;
+                        layer.vector.paths = parse_svg_paths(san.sanitized_svg);
+                    }
+                }
+            } else if (layer.common.kind == doc::LayerKind::Text) {
+                if (const auto* tp = lj.find("text_path"); tp && tp->is_string()) {
+                    if (auto fit = files.find(tp->as_string()); fit != files.end()) {
+                        if (auto parsed = JsonValue::parse(bytes_to_str(fit->second));
+                            parsed && parsed.value().is_object()) {
+                            const auto& tj = parsed.value();
+                            if (const auto* s = tj.find("text_utf8"); s && s->is_string()) layer.text.text_utf8 = s->as_string();
+                            if (const auto* fp = tj.find("font_path"); fp && fp->is_string()) layer.text.font_path = fp->as_string();
+                            if (const auto* fs = tj.find("font_size_px")) layer.text.font_size_px = fs->as_number(36.0);
+                            layer.text.fill_color = deserialize_color(tj.find("fill_color"), {0, 0, 0, 1});
+                            if (const auto* ox = tj.find("origin_x")) layer.text.origin_x = ox->as_number(0.0);
+                            if (const auto* oy = tj.find("origin_y")) layer.text.origin_y = oy->as_number(0.0);
+                        }
+                    }
+                }
+            } else if (layer.common.kind == doc::LayerKind::Group) {
+                if (const auto* kids = lj.find("child_ids"); kids && kids->is_array()) {
+                    for (const auto& kv : kids->as_array()) {
+                        if (kv.is_string()) {
+                            if (auto uid = uuid_from_string(kv.as_string())) {
+                                layer.group.child_ids.push_back(*uid);
+                            }
+                        }
+                    }
+                }
+            } else if (layer.common.kind == doc::LayerKind::Fill) {
+                layer.fill.solid_color = deserialize_color(lj.find("solid_color"), {1, 1, 1, 1});
+            } else if (layer.common.kind == doc::LayerKind::Adjustment) {
+                if (const auto* fid = lj.find("filter_id"); fid && fid->is_string()) {
+                    layer.adjustment.filter_id = fid->as_string();
+                }
+                if (const auto* p = lj.find("parameters"); p && p->is_object()) {
+                    layer.adjustment.parameters = *p;
+                }
+            }
+
+            doc.layers.emplace(layer.common.id, std::move(layer));
+        }
+    }
+
+    if (auto inv = doc.validate_invariants(); !inv) {
+        return inv.error();
+    }
+    return doc;
+}
+
+} // namespace omega::formats

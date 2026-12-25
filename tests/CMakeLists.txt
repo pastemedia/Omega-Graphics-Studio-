@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+add_executable(test_foundation unit/test_foundation.cpp)
+target_include_directories(test_foundation PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_foundation PRIVATE omega_foundation)
+omega_apply_warnings(test_foundation)
+add_test(NAME unit.foundation COMMAND test_foundation)
+
+add_executable(test_document_commands unit/test_document_commands.cpp)
+target_include_directories(test_document_commands PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_document_commands PRIVATE omega_document omega_commands omega_history omega_canvas)
+omega_apply_warnings(test_document_commands)
+add_test(NAME unit.document_commands COMMAND test_document_commands)
+
+add_executable(test_mixed_canvas integration/test_mixed_canvas.cpp)
+target_include_directories(test_mixed_canvas PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_mixed_canvas PRIVATE omega_history omega_compositor omega_render_software omega_formats)
+omega_apply_warnings(test_mixed_canvas)
+add_test(NAME integration.mixed_canvas COMMAND test_mixed_canvas)
+
+add_executable(test_ogd_container integration/test_ogd_container.cpp)
+target_include_directories(test_ogd_container PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_ogd_container PRIVATE omega_history omega_formats)
+omega_apply_warnings(test_ogd_container)
+add_test(NAME integration.ogd_container COMMAND test_ogd_container)
+
+add_executable(test_worker_spikes integration/test_worker_spikes.cpp)
+target_include_directories(test_worker_spikes PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_worker_spikes PRIVATE omega_history omega_workers omega_formats)
+omega_apply_warnings(test_worker_spikes)
+add_test(NAME integration.worker_spikes COMMAND test_worker_spikes)
+
+add_executable(test_benchmarks performance/test_benchmarks.cpp)
+target_include_directories(test_benchmarks PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_benchmarks PRIVATE omega_history omega_compositor omega_render_software omega_formats omega_workers)
+omega_apply_warnings(test_benchmarks)
+add_test(NAME perf.benchmarks COMMAND test_benchmarks)
