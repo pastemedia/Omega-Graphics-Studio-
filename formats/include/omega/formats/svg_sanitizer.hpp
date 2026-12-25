@@ -15,7 +15,16 @@ struct SanitizationReport {
     [[nodiscard]] bool had_threats() const noexcept { return !removed_items.empty(); }
 };
 
+struct SvgImportResult {
+    std::vector<doc::VectorPath> paths;
+    std::string preserved_raw_svg;
+    std::vector<std::string> unsupported_features;
+    SanitizationReport sanitization;
+};
+
 SanitizationReport sanitize_svg(std::string_view raw_svg);
+
+SvgImportResult import_svg(std::string_view raw_svg);
 
 std::vector<doc::VectorPath> parse_svg_paths(std::string_view sanitized_svg);
 

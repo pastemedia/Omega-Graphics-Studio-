@@ -88,6 +88,139 @@ std::vector<std::vector<PointF>> flatten_path(const doc::VectorPath& path,
     return subpaths;
 }
 
+doc::ColorRgba sample_stops(const std::vector<doc::GradientStop>& stops, double t,
+                            doc::ColorRgba fallback) {
+    if (stops.empty()) {
+        return fallback;
+    }
+    const double clamped = std::clamp(t, 0.0, 1.0);
+    if (clamped <= stops.front().offset || stops.size() == 1) {
+        return stops.front().color;
+    }
+    if (clamped >= stops.back().offset) {
+        return stops.back().color;
+    }
+    for (std::size_t i = 0; i + 1 < stops.size(); ++i) {
+        const auto& a = stops[i];
+        const auto& b = stops[i + 1];
+        if (clamped >= a.offset && clamped <= b.offset) {
+            const double span = b.offset - a.offset;
+            const float f = (span > 1e-9) ? static_cast<float>((clamped - a.offset) / span) : 0.0f;
+            return doc::ColorRgba{a.color.r + (b.color.r - a.color.r) * f,
+                                  a.color.g + (b.color.g - a.color.g) * f,
+                                  a.color.b + (b.color.b - a.color.b) * f,
+                                  a.color.a + (b.color.a - a.color.a) * f};
+        }
+    }
+    return stops.back().color;
+}
+
+doc::ColorRgba sample_fill(const doc::FillStyle& fill, const Transform2d& xform,
+                           double px, double py) {
+    if (fill.kind == doc::PaintKind::LinearGradient && fill.linear_gradient.has_value()) {
+        const auto& lg = *fill.linear_gradient;
+        const DocumentCoord p1 = xform.map_point(lg.x1, lg.y1);
+        const DocumentCoord p2 = xform.map_point(lg.x2, lg.y2);
+        const double dx = p2.x - p1.x;
+        const double dy = p2.y - p1.y;
+        const double len2 = dx * dx + dy * dy;
+        const double t = (len2 > 1e-9) ? ((px - p1.x) * dx + (py - p1.y) * dy) / len2 : 0.0;
+        return sample_stops(lg.stops, t, fill.color);
+    }
+    if (fill.kind == doc::PaintKind::RadialGradient && fill.radial_gradient.has_value()) {
+        const auto& rg = *fill.radial_gradient;
+        const DocumentCoord c = xform.map_point(rg.cx, rg.cy);
+        const DocumentCoord edge = xform.map_point(rg.cx + rg.r, rg.cy);
+        const double rx = edge.x - c.x;
+        const double ry = edge.y - c.y;
+        const double r = std::max(1e-6, std::sqrt(rx * rx + ry * ry));
+        const double dx = px - c.x;
+        const double dy = py - c.y;
+        const double t = std::sqrt(dx * dx + dy * dy) / r;
+        return sample_stops(rg.stops, t, fill.color);
+    }
+    return fill.color;
+}
+
+std::vector<std::pair<PointF, PointF>> apply_dash_pattern(
+    const std::vector<std::vector<PointF>>& subpaths, const std::vector<double>& dash_array,
+    double dash_offset) {
+    std::vector<std::pair<PointF, PointF>> out;
+    if (dash_array.empty()) {
+        for (const auto& sp : subpaths) {
+            for (std::size_t i = 0; i + 1 < sp.size(); ++i) {
+                out.emplace_back(sp[i], sp[i + 1]);
+            }
+        }
+        return out;
+    }
+
+    std::vector<double> pattern;
+    pattern.reserve(dash_array.size() * 2U);
+    for (double v : dash_array) {
+        if (v > 0.0) {
+            pattern.push_back(v);
+        }
+    }
+    if (pattern.empty()) {
+        return out;
+    }
+    if (pattern.size() % 2U == 1U) {
+        const std::size_t n = pattern.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            pattern.push_back(pattern[i]);
+        }
+    }
+    double total_pat = 0.0;
+    for (double v : pattern) total_pat += v;
+    if (total_pat <= 1e-6) return out;
+
+    double start_pos = std::fmod(dash_offset, total_pat);
+    if (start_pos < 0.0) start_pos += total_pat;
+
+    for (const auto& sp : subpaths) {
+        std::size_t pat_idx = 0;
+        double pat_rem = pattern[0];
+        bool drawing = true;
+        double skip = start_pos;
+        while (skip >= pat_rem) {
+            skip -= pat_rem;
+            pat_idx = (pat_idx + 1U) % pattern.size();
+            drawing = !drawing;
+            pat_rem = pattern[pat_idx];
+        }
+        pat_rem -= skip;
+
+        for (std::size_t i = 0; i + 1 < sp.size(); ++i) {
+            PointF a = sp[i];
+            const PointF b = sp[i + 1];
+            const double dx = b.x - a.x;
+            const double dy = b.y - a.y;
+            double seg_len = std::sqrt(dx * dx + dy * dy);
+            if (seg_len <= 1e-9) continue;
+            const double ux = dx / seg_len;
+            const double uy = dy / seg_len;
+
+            while (seg_len > 1e-9) {
+                const double take = std::min(seg_len, pat_rem);
+                const PointF next{a.x + ux * take, a.y + uy * take};
+                if (drawing) {
+                    out.emplace_back(a, next);
+                }
+                a = next;
+                seg_len -= take;
+                pat_rem -= take;
+                if (pat_rem <= 1e-9) {
+                    pat_idx = (pat_idx + 1U) % pattern.size();
+                    drawing = !drawing;
+                    pat_rem = pattern[pat_idx];
+                }
+            }
+        }
+    }
+    return out;
+}
+
 float blend_channel(float s, float d, float sa, float da, doc::BlendMode mode) {
     switch (mode) {
     case doc::BlendMode::Normal:
@@ -222,72 +355,92 @@ void SoftwareRenderBackend::draw_vector_path(const doc::VectorPath& path,
         const int32_t sy0 = std::max(0, static_cast<int32_t>(std::floor(min_y)));
         const int32_t sy1 =
             std::min(target_->height - 1, static_cast<int32_t>(std::ceil(max_y)));
-        const float sa = std::clamp(fill->color.a * eff_op, 0.0f, 1.0f);
-        const float sr = fill->color.r * sa;
-        const float sg = fill->color.g * sa;
-        const float sb = fill->color.b * sa;
 
-        std::vector<double> xs;
+        struct Crossing {
+            double x = 0.0;
+            int dir = 0; // +1 upward, -1 downward
+        };
+        std::vector<Crossing> crossings;
         for (int32_t y = sy0; y <= sy1; ++y) {
             const double scan_y = static_cast<double>(y) + 0.5;
-            xs.clear();
+            crossings.clear();
             for (const auto& sp : subpaths) {
-                if (sp.size() < 2) {
-                    continue;
-                }
+                if (sp.size() < 2) continue;
                 for (std::size_t i = 0; i < sp.size() - 1; ++i) {
                     const PointF a = sp[i];
                     const PointF b = sp[i + 1];
                     if ((a.y <= scan_y && b.y > scan_y) || (b.y <= scan_y && a.y > scan_y)) {
                         const double t = (scan_y - a.y) / (b.y - a.y);
-                        xs.push_back(a.x + t * (b.x - a.x));
+                        const int dir = (b.y > a.y) ? 1 : -1;
+                        crossings.push_back(Crossing{a.x + t * (b.x - a.x), dir});
                     }
                 }
             }
-            std::sort(xs.begin(), xs.end());
-            for (std::size_t i = 0; i + 1 < xs.size(); i += 2) {
-                const int32_t x0 = std::max(0, static_cast<int32_t>(std::floor(xs[i])));
+            std::sort(crossings.begin(), crossings.end(),
+                      [](const Crossing& l, const Crossing& r) { return l.x < r.x; });
+
+            auto fill_span = [&](double lx, double rx) {
+                const int32_t x0 = std::max(0, static_cast<int32_t>(std::floor(lx)));
                 const int32_t x1 =
-                    std::min(target_->width - 1, static_cast<int32_t>(std::ceil(xs[i + 1])));
+                    std::min(target_->width - 1, static_cast<int32_t>(std::ceil(rx)));
                 for (int32_t x = x0; x <= x1; ++x) {
-                    blend_pixel(x, y, sr, sg, sb, sa, state_stack_.back().mode);
+                    const doc::ColorRgba c =
+                        sample_fill(*fill, xform, static_cast<double>(x) + 0.5, scan_y);
+                    const float sa = std::clamp(c.a * eff_op, 0.0f, 1.0f);
+                    blend_pixel(x, y, c.r * sa, c.g * sa, c.b * sa, sa, state_stack_.back().mode);
+                }
+            };
+
+            if (fill->rule == doc::FillRule::EvenOdd) {
+                for (std::size_t i = 0; i + 1 < crossings.size(); i += 2) {
+                    fill_span(crossings[i].x, crossings[i + 1].x);
+                }
+            } else {
+                int winding = 0;
+                double span_start = 0.0;
+                for (const Crossing& cr : crossings) {
+                    const int prev = winding;
+                    winding += cr.dir;
+                    if (prev == 0 && winding != 0) {
+                        span_start = cr.x;
+                    } else if (prev != 0 && winding == 0) {
+                        fill_span(span_start, cr.x);
+                    }
                 }
             }
         }
     }
 
     if (stroke && stroke->width > 0.0) {
+        const auto segments =
+            apply_dash_pattern(subpaths, stroke->dash_array, stroke->dash_offset);
         const double half_w = stroke->width * 0.5;
         const float sa = std::clamp(stroke->color.a * eff_op, 0.0f, 1.0f);
         const float sr = stroke->color.r * sa;
         const float sg = stroke->color.g * sa;
         const float sb = stroke->color.b * sa;
-        for (const auto& sp : subpaths) {
-            for (std::size_t i = 0; i + 1 < sp.size(); ++i) {
-                const PointF a = sp[i];
-                const PointF b = sp[i + 1];
-                const int32_t x0 =
-                    std::max(0, static_cast<int32_t>(std::floor(std::min(a.x, b.x) - half_w)));
-                const int32_t x1 = std::min(
-                    target_->width - 1, static_cast<int32_t>(std::ceil(std::max(a.x, b.x) + half_w)));
-                const int32_t y0 =
-                    std::max(0, static_cast<int32_t>(std::floor(std::min(a.y, b.y) - half_w)));
-                const int32_t y1 = std::min(
-                    target_->height - 1, static_cast<int32_t>(std::ceil(std::max(a.y, b.y) + half_w)));
-                const double vx = b.x - a.x;
-                const double vy = b.y - a.y;
-                const double len2 = vx * vx + vy * vy;
-                for (int32_t y = y0; y <= y1; ++y) {
-                    for (int32_t x = x0; x <= x1; ++x) {
-                        const double px = static_cast<double>(x) + 0.5 - a.x;
-                        const double py = static_cast<double>(y) + 0.5 - a.y;
-                        const double t =
-                            len2 > 1e-6 ? std::clamp((px * vx + py * vy) / len2, 0.0, 1.0) : 0.0;
-                        const double cx = px - t * vx;
-                        const double cy = py - t * vy;
-                        if (cx * cx + cy * cy <= half_w * half_w) {
-                            blend_pixel(x, y, sr, sg, sb, sa, state_stack_.back().mode);
-                        }
+        for (const auto& [a, b] : segments) {
+            const int32_t x0 =
+                std::max(0, static_cast<int32_t>(std::floor(std::min(a.x, b.x) - half_w)));
+            const int32_t x1 = std::min(
+                target_->width - 1, static_cast<int32_t>(std::ceil(std::max(a.x, b.x) + half_w)));
+            const int32_t y0 =
+                std::max(0, static_cast<int32_t>(std::floor(std::min(a.y, b.y) - half_w)));
+            const int32_t y1 = std::min(
+                target_->height - 1, static_cast<int32_t>(std::ceil(std::max(a.y, b.y) + half_w)));
+            const double vx = b.x - a.x;
+            const double vy = b.y - a.y;
+            const double len2 = vx * vx + vy * vy;
+            for (int32_t y = y0; y <= y1; ++y) {
+                for (int32_t x = x0; x <= x1; ++x) {
+                    const double px = static_cast<double>(x) + 0.5 - a.x;
+                    const double py = static_cast<double>(y) + 0.5 - a.y;
+                    const double t =
+                        len2 > 1e-6 ? std::clamp((px * vx + py * vy) / len2, 0.0, 1.0) : 0.0;
+                    const double cx = px - t * vx;
+                    const double cy = py - t * vy;
+                    if (cx * cx + cy * cy <= half_w * half_w) {
+                        blend_pixel(x, y, sr, sg, sb, sa, state_stack_.back().mode);
                     }
                 }
             }
@@ -315,9 +468,7 @@ void SoftwareRenderBackend::draw_glyph_run(const typo::ShapedGlyphRun& run,
                 const uint8_t mask =
                     g.alpha_mask[static_cast<std::size_t>(row) * static_cast<std::size_t>(g.width) +
                                  static_cast<std::size_t>(col)];
-                if (mask == 0) {
-                    continue;
-                }
+                if (mask == 0) continue;
                 const float sa = (static_cast<float>(mask) / 255.0f) * eff_op;
                 blend_pixel(ox + col, oy + row, fill.color.r * sa, fill.color.g * sa,
                             fill.color.b * sa, sa, state_stack_.back().mode);

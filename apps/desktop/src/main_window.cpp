@@ -5,13 +5,16 @@
 #include "omega/formats/document_exporter.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include "omega/typography/text_shaper.hpp"
+#include "omega/workers/trace_studio.hpp"
 
 #include <QAction>
+#include <QComboBox>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QStatusBar>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -203,6 +206,45 @@ void MainWindow::build_docks() {
     auto* colour_dock = new QDockWidget("Colour", this);
     colour_dock->setWidget(new QLabel("sRGB / LittleCMS 2 (Phase 4)", colour_dock));
     addDockWidget(Qt::RightDockWidgetArea, colour_dock);
+
+    auto* trace_dock = new QDockWidget("Trace", this);
+    auto* trace_widget = new QWidget(trace_dock);
+    auto* trace_layout = new QVBoxLayout(trace_widget);
+    auto* preset_combo = new QComboBox(trace_widget);
+    preset_combo->addItems({"Logo", "Line Art", "Flat Illustration", "Photo Stylization"});
+    auto* trace_btn = new QPushButton("Trace Top Raster Layer", trace_widget);
+    trace_layout->addWidget(preset_combo);
+    trace_layout->addWidget(trace_btn);
+    trace_layout->addStretch();
+    trace_dock->setWidget(trace_widget);
+    addDockWidget(Qt::RightDockWidgetArea, trace_dock);
+    connect(trace_btn, &QPushButton::clicked, this, [this, preset_combo] {
+        for (auto it = doc_.root_layer_ids.rbegin(); it != doc_.root_layer_ids.rend(); ++it) {
+            const auto* l = doc_.find_layer(*it);
+            if (l && l->common.kind == doc::LayerKind::Raster) {
+                const auto preset = static_cast<workers::VTracerPreset>(preset_combo->currentIndex());
+                const auto settings = workers::TraceStudioSettings::for_preset(preset);
+                auto res = workers::TraceStudioController::commit_full_resolution_trace(
+                    doc_, dispatcher_, *it, settings);
+                if (!res) {
+                    QMessageBox::warning(this, "Trace Failed",
+                                         QString::fromStdString(res.error().message));
+                } else {
+                    QString msg = QString("Created %1 paths (%2 nodes)")
+                                      .arg(res.value().path_count)
+                                      .arg(res.value().node_count);
+                    if (res.value().complexity_warning) {
+                        msg += "\nWarning: High node count.";
+                    }
+                    QMessageBox::information(this, "Trace Complete", msg);
+                    refresh_panels();
+                    canvas_->update();
+                }
+                return;
+            }
+        }
+        QMessageBox::information(this, "Trace", "No raster layer found to trace.");
+    });
 }
 
 void MainWindow::refresh_panels() {

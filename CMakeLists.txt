@@ -104,6 +104,16 @@ target_include_directories(omega_tools_raster PUBLIC tools/raster/include)
 target_link_libraries(omega_tools_raster PUBLIC omega_document omega_commands omega_history omega_tools_selection)
 omega_apply_warnings(omega_tools_raster)
 
+add_library(omega_tools_vector STATIC
+    tools/vector/src/vector_shapes.cpp
+    tools/vector/src/pen_node_editor.cpp
+    tools/vector/src/vector_arrange.cpp
+    tools/vector/src/boolean_ops.cpp
+)
+target_include_directories(omega_tools_vector PUBLIC tools/vector/include)
+target_link_libraries(omega_tools_vector PUBLIC omega_document omega_commands omega_history)
+omega_apply_warnings(omega_tools_vector)
+
 # 5c. SQLite Settings Store
 add_library(omega_settings STATIC
     core/settings/src/settings_store.cpp
@@ -191,6 +201,7 @@ add_library(omega_workers STATIC
     engines/protocol/src/worker_protocol.cpp
     engines/protocol/src/process_runner.cpp
     engines/vtracer/src/vtracer_adapter.cpp
+    engines/vtracer/src/trace_studio.cpp
     engines/gegl/src/gegl_gimp_adapter.cpp
     engines/inkscape/src/inkscape_adapter.cpp
 )
@@ -206,6 +217,7 @@ target_link_libraries(omega_workers PUBLIC
     omega_commands
     omega_history
     omega_formats
+    omega_tools_vector
     omega_vtracer_rs
 )
 if(OMEGA_HAS_GEGL)

@@ -15,6 +15,29 @@ struct ColorRgba {
 };
 
 enum class FillRule : uint8_t { NonZero, EvenOdd };
+enum class LineCap : uint8_t { Butt, Round, Square };
+enum class LineJoin : uint8_t { Miter, Round, Bevel };
+enum class PaintKind : uint8_t { Solid, LinearGradient, RadialGradient };
+
+struct GradientStop {
+    double offset = 0.0;
+    ColorRgba color{};
+};
+
+struct LinearGradient {
+    double x1 = 0.0;
+    double y1 = 0.0;
+    double x2 = 100.0;
+    double y2 = 0.0;
+    std::vector<GradientStop> stops{};
+};
+
+struct RadialGradient {
+    double cx = 50.0;
+    double cy = 50.0;
+    double r = 50.0;
+    std::vector<GradientStop> stops{};
+};
 
 enum class PathCmd : uint8_t { MoveTo, LineTo, CubicTo, Close };
 
@@ -31,11 +54,19 @@ struct PathSegment {
 struct FillStyle {
     ColorRgba color{};
     FillRule rule = FillRule::NonZero;
+    PaintKind kind = PaintKind::Solid;
+    std::optional<LinearGradient> linear_gradient = std::nullopt;
+    std::optional<RadialGradient> radial_gradient = std::nullopt;
 };
 
 struct StrokeStyle {
     ColorRgba color{};
     double width = 1.0;
+    LineCap cap = LineCap::Butt;
+    LineJoin join = LineJoin::Miter;
+    double miter_limit = 4.0;
+    std::vector<double> dash_array{};
+    double dash_offset = 0.0;
 };
 
 struct VectorPath {

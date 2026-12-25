@@ -71,3 +71,15 @@ target_include_directories(test_phase2_large_canvas PRIVATE "${CMAKE_CURRENT_SOU
 target_link_libraries(test_phase2_large_canvas PRIVATE omega_compositor omega_render_software)
 omega_apply_warnings(test_phase2_large_canvas)
 add_test(NAME perf.phase2_large_canvas COMMAND test_phase2_large_canvas)
+
+add_executable(test_phase3_vector_core unit/test_phase3_vector_core.cpp)
+target_include_directories(test_phase3_vector_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase3_vector_core PRIVATE omega_history omega_render_software omega_tools_vector)
+omega_apply_warnings(test_phase3_vector_core)
+add_test(NAME unit.phase3_vector_core COMMAND test_phase3_vector_core)
+
+add_executable(test_phase3_svg_and_trace integration/test_phase3_svg_and_trace.cpp)
+target_include_directories(test_phase3_svg_and_trace PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase3_svg_and_trace PRIVATE omega_history omega_formats omega_tools_vector omega_workers)
+omega_apply_warnings(test_phase3_svg_and_trace)
+add_test(NAME integration.phase3_svg_and_trace COMMAND test_phase3_svg_and_trace)

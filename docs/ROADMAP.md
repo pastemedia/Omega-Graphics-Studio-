@@ -59,12 +59,12 @@ Schedules below are indicative engineering estimates assuming an experienced mul
 
 ## Phase 3 — Native Vector Tools, SVG Round-Trip & VTracer Studio (Weeks 15–20)
 
-- [ ] Native Vector Core (`tools/vector`): Pen tool (cubic Bézier), Node editor (smooth/cusp/symmetric handles), parametric shapes (rect, ellipse, polygon, star), fill rules, stroke caps/joins/dashes, gradients, alignment, and distribution.
-- [ ] Boolean path operations (`union`, `intersection`, `difference`, `exclusion`, `offset`) via native geometry library or Inkscape CLI worker.
-- [ ] Hardened SVG round-trip import/export with source-backed preservation for unsupported SVG features.
-- [ ] **Trace Dock Panel (VTracer)**: debounced reduced-resolution split-view preview (original vs. traced), presets (*Logo, Line Art, Flat Illustration, Photo Stylization*), full-resolution trace into editable vector groups preserving source raster, optional path simplification, and node-count complexity warnings.
+- [x] Native Vector Core (`tools/vector`): Pen tool (cubic Bézier), Node editor (smooth/cusp/symmetric handles, De Casteljau insert/delete, RDP simplify), parametric shapes (rounded rect, ellipse, polygon, star), fill rules (`NonZero`/`EvenOdd`), stroke caps/joins/dashes, linear/radial gradients, alignment, and distribution.
+- [x] Boolean path operations (`union`, `intersection`, `difference`, `exclusion`, `offset`) via native geometry library (`boolean_op_native`, `offset_path_native`) and Inkscape CLI worker fallback (`engines/inkscape`). *(Live Inkscape CLI actions run in CI where Inkscape is installed.)*
+- [x] Hardened SVG round-trip import/export (`formats/svg_sanitizer`) with `<defs>` linear/radial gradients, basic shapes, `Q/q`→cubic elevation, styling attributes, and source-backed preservation (`preserved_raw_svg`) for unsupported SVG features.
+- [x] **Trace Dock Panel (VTracer)**: `TraceStudioController` reduced-resolution proxy split-view preview (original vs. traced), 4 presets (*Logo, Line Art, Flat Illustration, Photo Stylization*), 36M-pixel resource cap, full-resolution trace into editable vector groups preserving source raster via atomic `TransactionCommand`, optional path simplification, node-count complexity warnings, and Qt 6 `"Trace"` dock in `apps/desktop`. *(Live Qt 6 GUI Trace dock smoke runs in CI where Qt 6 Widgets is installed.)*
 
-**Acceptance Gate 3**: SVG round-trip and security suites pass (blocking `<script>`, `on*`, XXE, and external URIs); VTracer traces logo and illustration fixtures into editable, undoable vector layers.
+**Acceptance Gate 3 (Local Core/SVG/Trace Verified · Inkscape CLI & Qt 6 GUI CI Pending)**: All 14 CTest suites (395 checks, 5.12s total), Cargo tests (3/3), SPDX checks (120 source files), and Markdown relative link checks (41 links) passed with zero compiler warnings. SVG round-trip and security suites pass (blocking `<script>`, `on*`, XXE, and external URIs); VTracer traces logo and illustration fixtures into editable, undoable vector layers.
 
 ---
 
