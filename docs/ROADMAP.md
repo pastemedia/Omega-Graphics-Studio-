@@ -1,0 +1,128 @@
+# Omega Graphics Studio — Multi-Phase Roadmap & Acceptance Gates
+
+**Status:** Approved Baseline (pre–Phase 0) · **Related:** [ARCHITECTURE.md](architecture/ARCHITECTURE.md) · [ADR-001](adr/ADR-001-licensing-gplv3.md)
+
+Schedules below are indicative engineering estimates assuming an experienced multidisciplinary team, not fixed commitments. Full Photoshop parity is a multi-year direction, not an MVP acceptance condition. Complete **Phase 0** spikes before estimating a fixed budget.
+
+---
+
+## Release Priorities & Scope Boundaries
+
+- **P0 (MVP)**: Documents, mixed raster/vector/text layers, selections, transforms, brushes, VTracer SVG tracing, undo/redo, native `.ogd` save/reopen, and PNG/JPEG/TIFF/WebP/BMP/SVG export.
+- **P1**: Masks, adjustment layers, advanced multilingual typography, PSD import subset (with compatibility report), OpenRaster/XCF adapters, PDF export, LittleCMS 2 colour-managed soft-proofing, and print presets.
+- **P2**: Native CMYK storage/compositing, spot channels, independently validated PDF/X-4 & PDF/X-1a output, smart objects, advanced retouching (clone/heal), and optional offline AI.
+- **Explicit Non-Goals**: Native Adobe `.ai` authoring, guaranteed lossless PSD round trips, mandatory cloud dependency, or copying Adobe branding/assets.
+
+---
+
+## Phase 0 — Foundation, Toolchain Spikes & Architecture Verification (Weeks 1–3)
+
+### First Sprint Backlog
+
+- [ ] **1. Project & CI Initialization**: Add `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json`, `Cargo.toml`, `.clang-format`, `.editorconfig`, `.github/workflows/ci-linux.yml` (Ubuntu 24.04), `.github/workflows/ci-windows.yml` (Windows x64 MSVC 2022), and `.github/workflows/compliance.yml` (SPDX/format/clippy). Pin dependency versions.
+- [ ] **2. Minimal Core Schema & Commands**: Implement `core/foundation`, `core/document`, `core/commands`, and `core/history` (document model, explicit coordinate spaces, layer tree with cycle rejection, CoW `SparseTileBuffer`, `ICommand`, undo/redo) with GoogleTest unit tests.
+- [ ] **3. Mixed Canvas Proof**: Implement `IRenderBackend` (`engines/render_api`), working `QPainterBackend` (`engines/qpainter`), and CMake-optional `SkiaBackend` (`-DOMEGA_ENABLE_SKIA=ON`). Render a raster tile, SVG vector path, and HarfBuzz/FreeType shaped text run on one canvas.
+- [ ] **4. GIMP / GEGL Spike**: Demonstrate a GEGL filter and GIMP batch filter round trip with alpha and ICC profile validation and runtime version/PDB discovery.
+- [ ] **5. Inkscape Spike**: Demonstrate runtime `--action-list` discovery, boolean union operation, SVG return, and mandatory SVG sanitizer test blocking `<script>`/XXE/external URIs.
+- [ ] **6. VTracer Spike**: Compile `engines/vtracer` Rust crate, run a colour trace on a test PNG, and import the result as editable native vector paths.
+- [ ] **7. Persistence & Undo Round Trip**: Save and reopen a mixed document in minimal `.ogd` ZIP format with SHA-256 manifest verification; undo and redo each operation cleanly.
+- [ ] **8. Benchmarks & ADRs**: Build initial latency/memory benchmark harness (`tests/performance/`) and update ADRs with measured spike findings.
+- [ ] **9. Licensing Inventory & SBOM**: Validate pinned transitive dependencies (`vcpkg`, Cargo, Linux) and generate initial automated SBOM matching [NOTICE.md](../NOTICE.md).
+
+**Acceptance Gate 0**: Green Linux and Windows x64 MSVC CI; all three engine spikes (GIMP/GEGL, Inkscape, VTracer) pass automated round-trip integration tests; mixed document renders, undoes, saves to `.ogd`, and reopens cleanly with intact metadata and layers.
+
+---
+
+## Phase 1 — Core Desktop MVP & Authoritative Document Workflow (Weeks 4–8)
+
+- [ ] Qt 6 dockable workspace (`apps/desktop`): menus, options bar, left grouped toolbar, central tabbed canvas, dock panels (*Layers, Properties, History, Navigator, Colour*), status bar, Dark/Light themes, HiDPI scaling, customizable shortcuts, and SQLite settings catalog.
+- [ ] Full document lifecycle: physical units + DPI, artboards, rulers, draggable guides, snapping, pan/zoom/rotate viewport.
+- [ ] Transform and crop tools (move, scale, rotate, flip, crop) with coalesced undo transactions.
+- [ ] Complete `.ogd` container with Zip-Slip/zip-bomb guards, atomic save-and-swap (`ReplaceFileW` / `rename`), unknown-field preservation, and separate WAL crash-recovery journal with startup recovery prompt.
+- [ ] MVP Export: PNG, JPEG, TIFF, WebP, BMP, and sanitized SVG.
+
+**Acceptance Gate 1**: Create a multi-layer mixed document in the GUI, transform/reorder/group/undo/redo, simulate a crash mid-session and recover cleanly, export PNG/SVG, and save/reopen `.ogd` with zero data loss.
+
+---
+
+## Phase 2 — High-Performance Raster Engine, Brushes, Selections & Filters (Weeks 9–14)
+
+- [ ] `TiledCompositor`: 256/512px CoW tiles, dirty-region invalidation, mipmap pyramid, viewport culling, LRU memory budget, and LZ4/Zstd disk spill cache.
+- [ ] Full `SkiaBackend` GPU path (Direct3D 12 / Vulkan / OpenGL) with CPU fallback and GPU device-loss recovery tests.
+- [ ] Native Brush Engine (`tools/raster`): tablet/pointer pressure sampling, dab interpolation, spacing, hardness, opacity, flow, blend modes, pencil/eraser, single-transaction strokes.
+- [ ] Selection Engine (`tools/selection`): marquee, lasso, selection brush, flood fill/magic wand (native/OpenCV), feather, expand, contract, invert, boolean combine, anti-aliased masks.
+- [ ] Raster/vector layer masks, clipping masks, non-destructive GEGL Adjustment Layers, and async GIMP 3 batch filters.
+
+**Acceptance Gate 2**: Golden-image tests pass for blend modes, masks, brushes, and GEGL/GIMP filters (including `QPainter`/`Skia` parity tolerances); 24 MP photo pan/zoom hits 30–60 fps target on reference hardware with bounded RAM and no full-canvas GPU allocation.
+
+---
+
+## Phase 3 — Native Vector Tools, SVG Round-Trip & VTracer Studio (Weeks 15–20)
+
+- [ ] Native Vector Core (`tools/vector`): Pen tool (cubic Bézier), Node editor (smooth/cusp/symmetric handles), parametric shapes (rect, ellipse, polygon, star), fill rules, stroke caps/joins/dashes, gradients, alignment, and distribution.
+- [ ] Boolean path operations (`union`, `intersection`, `difference`, `exclusion`, `offset`) via native geometry library or Inkscape CLI worker.
+- [ ] Hardened SVG round-trip import/export with source-backed preservation for unsupported SVG features.
+- [ ] **Trace Dock Panel (VTracer)**: debounced reduced-resolution split-view preview (original vs. traced), presets (*Logo, Line Art, Flat Illustration, Photo Stylization*), full-resolution trace into editable vector groups preserving source raster, optional path simplification, and node-count complexity warnings.
+
+**Acceptance Gate 3**: SVG round-trip and security suites pass (blocking `<script>`, `on*`, XXE, and external URIs); VTracer traces logo and illustration fixtures into editable, undoable vector layers.
+
+---
+
+## Phase 4 — Multilingual Typography, Colour Management & Interop Formats (Weeks 21–26)
+
+- [ ] Full Typography Subsystem (`typography/`): HarfBuzz + FreeType + ICU, cluster-aware font fallback, point text, multi-column frame text, text-on-path, OpenType features, IME composition, caret/selection mapping, and non-destructive text-to-outline conversion.
+- [ ] Character and Paragraph dock panels plus saved text styles.
+- [ ] LittleCMS 2 pipeline: distinct ICC **Assign** vs. **Convert**, rendering intents, live soft-proofing toggle, and out-of-gamut overlay.
+- [ ] Format adapters: **PSD import** (documented supported subset + `CompatibilityReport` warnings), **OpenRaster (`.ora`)**, and **XCF** via GIMP 3 adapter.
+
+**Acceptance Gate 4**: Golden typography tests pass on English, Hindi (Devanagari), Bengali, and Manipuri (**Meitei Mayek** `U+ABC0–U+ABFF`/`U+AAE0–U+AAFF` and Bengali script), combining marks, and mixed-script lines; ICC conversion deltas match LittleCMS reference values; PSD fixtures import cleanly with accurate compatibility warnings.
+
+---
+
+## Phase 5 — Prepress, Print Workflows, PDF/X & Offline Windows Installer (Weeks 27–34)
+
+- [ ] Print and packaging presets (offset, digital, UV, flex, sticker/die-cut, DTF, sublimation, signage, packaging) with physical units, bleed, safe margins, trim/crop/registration marks, and effective DPI checks.
+- [ ] PDF writer spike (comparing Skia `SkPDF`, PoDoFo, and custom PDF/X-4 stream writer) and implementation preserving vectors, eligible embedded/subsetted fonts, ICC output intents, and page boxes (`MediaBox`, `BleedBox`, `TrimBox`).
+- [ ] **Preflight Dock Panel**: missing fonts/assets, low effective DPI, bleed/page size mismatches, colour profile issues, unsupported effects, overprint/spot checks.
+- [ ] **Inno Setup (`installer/`)**: signed offline Windows x64 installer, clean install/uninstall verification, SBOM and license notices, verified zero-network offline operation.
+
+**Acceptance Gate 5**: Exported PDFs pass automated structural and preflight validation (boxes, fonts, preserved vectors, output intents); clean offline Windows VM install, launch, edit, export, and uninstall verified.
+
+---
+
+## Phase 6 — Native CMYK/Spot, SDK, Optional Offline AI & 1.0 Release (Weeks 35–44)
+
+- [ ] Native CMYK planar storage/compositing, spot channels, separation preview, cut-contour export, and independently validated PDF/X-4 & PDF/X-1a output.
+- [ ] Smart Objects (embedded/linked source preservation), advanced retouching (clone/heal), perspective/warp transforms.
+- [ ] **Omega Graphics SDK**: stabilized `omega_c.h` C99 ABI, C++20 facade, Python bindings, `omega-cli`, and capability-manifest isolated plugin host.
+- [ ] **Optional Offline AI (`ai/`)**: opt-in Model Manager (checksums, licenses, hardware RAM/VRAM gates) with isolated ONNX Runtime workers (background removal, segmentation, upscaling, inpainting, OCR).
+- [ ] Cross-tier performance benchmarking (4 GB basic mode, 8 GB, 16–32 GB), 100-layer mixed document and 10 ft banner stress tests, and final release gate audit.
+
+**Acceptance Gate 6**: Zero known critical data-loss or security defects; published percentile timings and hardware specs; documented compatibility matrix; signed 1.0 release artifact plus complete SBOM and `GPL-3.0-or-later` source archive.
+
+---
+
+## Risk Register & Mitigations
+
+| Risk | Mitigation |
+|---|---|
+| GIMP/Inkscape startup latency | Native interactive tools & in-process GEGL; bounded asynchronous batch jobs |
+| GPL/LGPL/AGPL compliance | Early `GPL-3.0-or-later` baseline ([ADR-001](adr/ADR-001-licensing-gplv3.md)), SBOM in CI, no default Ghostscript bundling |
+| PSD import/export fidelity | Explicitly documented subset, fixture tests, and structured `CompatibilityReport` warnings |
+| CMYK & print colour accuracy | Dedicated P2 CMYK pipeline, LittleCMS 2 transforms, and physical print-sample proofing |
+| Large-format memory exhaustion | Sparse CoW tiles, mipmaps, viewport culling, and LZ4/Zstd scratch-disk spill |
+| Complex-script shaping errors | Real Unicode fixtures (Meitei Mayek, Bengali, Devanagari) and native-speaker review |
+| SVG security exploits | Mandatory sanitization removing `<script>`, `on*`, external URIs, and XXE entities |
+| Worker crash / stale overwrites | Immutable snapshots, `base_revision` guards, Windows `JobObject` cleanup, and WAL recovery |
+| Scope creep | Strict phase acceptance gates and MVP-first delivery |
+
+---
+
+## Provisional Test & Performance Targets
+
+*Targets are provisional design goals, not measured benchmarks. Actual percentile timings and hardware specifications will be published after Phase 0–6 benchmarking.*
+
+- **System Tiers**: 4 GB RAM (basic editing mode), 8 GB RAM (standard), 16–32 GB RAM + SSD + supported GPU (recommended production).
+- **Workloads**: 1080p and 4K HiDPI displays, 24 MP photograph, 100-layer mixed raster/vector/text document, and 10 ft banner at practical output DPI.
+- **Responsiveness**: Aim for 30–60 fps interactive pan/zoom on reference hardware, immediate native brush stroke feedback, and bounded GPU/RAM budgets with graceful disk spill.
+- **Release Gate**: Zero critical data-loss or security defects; documented compatibility matrix; clean Windows install/uninstall; verified offline operation; physical print sample sign-off for prepress releases.
