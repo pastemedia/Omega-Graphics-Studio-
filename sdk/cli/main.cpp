@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/compositor/compositor.hpp"
 #include "omega/document/document.hpp"
+#include "omega/formats/document_exporter.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include "omega/formats/png_codec.hpp"
 #include "omega/history/undo_stack.hpp"
@@ -112,6 +113,28 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (cmd == "export" && argc >= 4) {
+        const std::string_view fmt = argv[2];
+        const std::filesystem::path out_path = argv[3];
+        auto doc = build_demo_document();
+        omega::formats::ExportOptions opts;
+        if (fmt == "png") opts.format = omega::formats::ExportFormat::Png;
+        else if (fmt == "bmp") opts.format = omega::formats::ExportFormat::Bmp;
+        else if (fmt == "tiff") opts.format = omega::formats::ExportFormat::Tiff;
+        else if (fmt == "svg") opts.format = omega::formats::ExportFormat::Svg;
+        else if (fmt == "ogd") opts.format = omega::formats::ExportFormat::Ogd;
+        else {
+            std::cerr << "Unknown export format: " << fmt << "\n";
+            return 1;
+        }
+        if (auto r = omega::formats::export_document(doc, out_path, opts); !r) {
+            std::cerr << "Export failed: " << r.error().message << "\n";
+            return 1;
+        }
+        std::cout << "Exported " << fmt << " -> " << out_path.string() << "\n";
+        return 0;
+    }
+
     if (cmd == "benchmark") {
         const auto t0 = std::chrono::steady_clock::now();
         auto doc = build_demo_document();
@@ -123,6 +146,6 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | benchmark]\n";
+    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|svg|ogd> <out> | benchmark]\n";
     return 0;
 }

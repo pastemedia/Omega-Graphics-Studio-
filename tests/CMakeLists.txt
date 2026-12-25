@@ -35,3 +35,21 @@ target_include_directories(test_benchmarks PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
 target_link_libraries(test_benchmarks PRIVATE omega_history omega_compositor omega_render_software omega_formats omega_workers)
 omega_apply_warnings(test_benchmarks)
 add_test(NAME perf.benchmarks COMMAND test_benchmarks)
+
+add_executable(test_phase1_workflow unit/test_phase1_workflow.cpp)
+target_include_directories(test_phase1_workflow PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase1_workflow PRIVATE omega_document omega_commands omega_history omega_canvas omega_tools_transform)
+omega_apply_warnings(test_phase1_workflow)
+add_test(NAME unit.phase1_workflow COMMAND test_phase1_workflow)
+
+add_executable(test_recovery_and_settings integration/test_recovery_and_settings.cpp)
+target_include_directories(test_recovery_and_settings PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_recovery_and_settings PRIVATE omega_history omega_formats omega_settings omega_recovery)
+omega_apply_warnings(test_recovery_and_settings)
+add_test(NAME integration.recovery_settings COMMAND test_recovery_and_settings)
+
+add_executable(test_mvp_exports integration/test_mvp_exports.cpp)
+target_include_directories(test_mvp_exports PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_mvp_exports PRIVATE omega_history omega_formats)
+omega_apply_warnings(test_mvp_exports)
+add_test(NAME integration.mvp_exports COMMAND test_mvp_exports)

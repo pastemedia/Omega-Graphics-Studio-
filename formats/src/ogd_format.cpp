@@ -60,6 +60,23 @@ Transform2d deserialize_transform(const JsonValue* v) {
                        a[3].as_number(1.0), a[4].as_number(0.0), a[5].as_number(0.0)};
 }
 
+std::string unit_to_string(PhysicalUnit u) {
+    switch (u) {
+    case PhysicalUnit::Millimeters: return "mm";
+    case PhysicalUnit::Inches: return "in";
+    case PhysicalUnit::Points: return "pt";
+    case PhysicalUnit::Pixels: return "px";
+    }
+    return "mm";
+}
+
+PhysicalUnit unit_from_string(std::string_view s) {
+    if (s == "in") return PhysicalUnit::Inches;
+    if (s == "pt") return PhysicalUnit::Points;
+    if (s == "px") return PhysicalUnit::Pixels;
+    return PhysicalUnit::Millimeters;
+}
+
 } // namespace
 
 Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path) {
@@ -80,6 +97,41 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
     doc_json["dpi_y"] = doc.dpi_y;
     doc_json["icc_profile_name"] = doc.icc_profile_name;
     doc_json["extra_metadata"] = doc.extra_metadata;
+
+    JsonValue phys = JsonValue::make_object();
+    phys["width"] = doc.physical_size.width;
+    phys["height"] = doc.physical_size.height;
+    phys["unit"] = unit_to_string(doc.physical_size.unit);
+    doc_json["physical_size"] = std::move(phys);
+
+    JsonValue ab_arr = JsonValue::make_array();
+    for (const auto& ab : doc.artboards) {
+        JsonValue abj = JsonValue::make_object();
+        abj["id"] = uuid_to_string(ab.id);
+        abj["name"] = ab.name;
+        JsonValue b = JsonValue::make_object();
+        b["x"] = ab.bounds.x;
+        b["y"] = ab.bounds.y;
+        b["w"] = ab.bounds.w;
+        b["h"] = ab.bounds.h;
+        abj["bounds"] = std::move(b);
+        abj["background"] = serialize_color(ab.background);
+        ab_arr.as_array().push_back(std::move(abj));
+    }
+    doc_json["artboards"] = std::move(ab_arr);
+
+    JsonValue g_arr = JsonValue::make_array();
+    for (const auto& g : doc.guides) {
+        JsonValue gj = JsonValue::make_object();
+        gj["id"] = uuid_to_string(g.id);
+        gj["orientation"] = (g.orientation == doc::GuideOrientation::Horizontal)
+                                ? "horizontal"
+                                : "vertical";
+        gj["position"] = g.position;
+        gj["locked"] = g.locked;
+        g_arr.as_array().push_back(std::move(gj));
+    }
+    doc_json["guides"] = std::move(g_arr);
 
     JsonValue roots = JsonValue::make_array();
     for (const auto& rid : doc.root_layer_ids) {
@@ -284,12 +336,54 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
     if (const auto* em = dj.find("extra_metadata"); em && em->is_object()) {
         doc.extra_metadata = *em;
     }
+    if (const auto* phys = dj.find("physical_size"); phys && phys->is_object()) {
+        if (const auto* pw = phys->find("width")) doc.physical_size.width = pw->as_number(210.0);
+        if (const auto* ph = phys->find("height")) doc.physical_size.height = ph->as_number(297.0);
+        if (const auto* pu = phys->find("unit"); pu && pu->is_string()) {
+            doc.physical_size.unit = unit_from_string(pu->as_string());
+        }
+    }
+    if (const auto* abs_v = dj.find("artboards"); abs_v && abs_v->is_array()) {
+        for (const auto& abj : abs_v->as_array()) {
+            if (!abj.is_object()) continue;
+            doc::Artboard ab;
+            if (const auto* id_v = abj.find("id"); id_v && id_v->is_string()) {
+                if (auto uid = uuid_from_string(id_v->as_string())) ab.id = *uid;
+            }
+            if (const auto* n = abj.find("name"); n && n->is_string()) ab.name = n->as_string();
+            if (const auto* b = abj.find("bounds"); b && b->is_object()) {
+                ab.bounds.x = b->find("x") ? b->find("x")->as_number(0.0) : 0.0;
+                ab.bounds.y = b->find("y") ? b->find("y")->as_number(0.0) : 0.0;
+                ab.bounds.w = b->find("w") ? b->find("w")->as_number(512.0) : 512.0;
+                ab.bounds.h = b->find("h") ? b->find("h")->as_number(512.0) : 512.0;
+            }
+            ab.background = deserialize_color(abj.find("background"), {1, 1, 1, 1});
+            doc.artboards.push_back(std::move(ab));
+        }
+    }
+    if (const auto* gs_v = dj.find("guides"); gs_v && gs_v->is_array()) {
+        for (const auto& gj : gs_v->as_array()) {
+            if (!gj.is_object()) continue;
+            doc::Guide g;
+            if (const auto* id_v = gj.find("id"); id_v && id_v->is_string()) {
+                if (auto uid = uuid_from_string(id_v->as_string())) g.id = *uid;
+            }
+            if (const auto* ov = gj.find("orientation"); ov && ov->is_string()) {
+                g.orientation = (ov->as_string() == "horizontal")
+                                    ? doc::GuideOrientation::Horizontal
+                                    : doc::GuideOrientation::Vertical;
+            }
+            if (const auto* pv = gj.find("position")) g.position = pv->as_number(0.0);
+            if (const auto* lv = gj.find("locked")) g.locked = lv->as_bool(false);
+            doc.guides.push_back(std::move(g));
+        }
+    }
     // Preserve any unknown top-level fields for forward compatibility (ADR-006)
     for (const auto& [k, v] : dj.as_object()) {
         if (k != "id" && k != "schema_version" && k != "revision" && k != "title" &&
             k != "width_px" && k != "height_px" && k != "dpi_x" && k != "dpi_y" &&
             k != "icc_profile_name" && k != "extra_metadata" && k != "root_layer_ids" &&
-            k != "layers") {
+            k != "layers" && k != "physical_size" && k != "artboards" && k != "guides") {
             doc.extra_metadata[k] = v;
         }
     }

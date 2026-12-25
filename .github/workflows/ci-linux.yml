@@ -20,7 +20,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build pkg-config g++ \
             qt6-base-dev libfreetype-dev libharfbuzz-dev libicu-dev \
-            liblcms2-dev libpng-dev zlib1g-dev libgegl-dev \
+            liblcms2-dev libpng-dev libjpeg-turbo8-dev libwebp-dev libsqlite3-dev zlib1g-dev libgegl-dev \
             gimp inkscape
 
       - name: Install Rust toolchain

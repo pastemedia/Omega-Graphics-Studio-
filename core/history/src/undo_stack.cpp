@@ -65,6 +65,7 @@ Result<void> CommandDispatcher::dispatch(doc::Document& doc,
         return r;
     }
     const std::string cmd_name = command->name();
+    const std::string wal_payload = journal_ ? command->serialize_wal_payload().dump() : std::string{};
     command->execute(doc);
     ++doc.revision;
     if (auto inv = doc.validate_invariants(); !inv) {
@@ -74,7 +75,7 @@ Result<void> CommandDispatcher::dispatch(doc::Document& doc,
     }
     history_.push_executed(std::move(command), allow_coalesce);
     if (journal_) {
-        (void)journal_->append(WalRecord{doc.revision, cmd_name, "{}"});
+        (void)journal_->append(WalRecord{doc.revision, cmd_name, wal_payload});
     }
     return {};
 }

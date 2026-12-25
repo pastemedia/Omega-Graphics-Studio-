@@ -10,6 +10,8 @@
     "icu",
     "lcms",
     "libpng",
+    "libjpeg-turbo",
+    "libwebp",
     "zlib",
     "sqlite3",
     "expat",

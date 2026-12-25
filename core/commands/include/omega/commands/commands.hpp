@@ -24,6 +24,9 @@ public:
     [[nodiscard]] virtual bool can_coalesce_with(const ICommand&) const noexcept { return false; }
     virtual void coalesce_from(const ICommand&) {}
     [[nodiscard]] virtual std::size_t estimated_memory_bytes() const noexcept { return 128; }
+    [[nodiscard]] virtual JsonValue serialize_wal_payload() const {
+        return JsonValue::make_object();
+    }
 };
 
 class AddLayerCommand final : public ICommand {
@@ -35,6 +38,7 @@ public:
     Result<void> validate(const doc::Document& doc) const override;
     void execute(doc::Document& doc) override;
     void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
     const Uuid& layer_id() const noexcept { return layer_.common.id; }
 
 private:
@@ -52,6 +56,7 @@ public:
     Result<void> validate(const doc::Document& doc) const override;
     void execute(doc::Document& doc) override;
     void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
 
 private:
     Uuid layer_id_;
@@ -70,6 +75,7 @@ public:
     void undo(doc::Document& doc) override;
     bool can_coalesce_with(const ICommand& prev) const noexcept override;
     void coalesce_from(const ICommand& newer) override;
+    JsonValue serialize_wal_payload() const override;
 
 private:
     Uuid layer_id_;
@@ -87,12 +93,140 @@ public:
     void undo(doc::Document& doc) override;
     bool can_coalesce_with(const ICommand& prev) const noexcept override;
     void coalesce_from(const ICommand& newer) override;
+    JsonValue serialize_wal_payload() const override;
 
 private:
     Uuid layer_id_;
     float prev_opacity_ = 1.0f;
     float next_opacity_ = 1.0f;
     bool has_prev_ = false;
+};
+
+class ReorderLayerCommand final : public ICommand {
+public:
+    ReorderLayerCommand(Uuid layer_id, std::size_t new_index);
+    std::string name() const override { return "Reorder Layer"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    Uuid layer_id_;
+    std::size_t new_index_ = 0;
+    std::optional<Uuid> parent_id_;
+    std::size_t old_index_ = 0;
+};
+
+class FlipLayerCommand final : public ICommand {
+public:
+    FlipLayerCommand(Uuid layer_id, bool horizontal, double pivot_x, double pivot_y);
+    std::string name() const override { return horizontal_ ? "Flip Horizontal" : "Flip Vertical"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    Uuid layer_id_;
+    bool horizontal_ = true;
+    double pivot_x_ = 0.0;
+    double pivot_y_ = 0.0;
+    Transform2d prev_transform_{};
+    bool has_prev_ = false;
+};
+
+class AddArtboardCommand final : public ICommand {
+public:
+    explicit AddArtboardCommand(doc::Artboard artboard);
+    std::string name() const override { return "Add Artboard"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    doc::Artboard artboard_;
+};
+
+class RemoveArtboardCommand final : public ICommand {
+public:
+    explicit RemoveArtboardCommand(Uuid artboard_id);
+    std::string name() const override { return "Remove Artboard"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    Uuid artboard_id_;
+    std::optional<doc::Artboard> saved_artboard_;
+    std::size_t saved_index_ = 0;
+};
+
+class AddGuideCommand final : public ICommand {
+public:
+    explicit AddGuideCommand(doc::Guide guide);
+    std::string name() const override { return "Add Guide"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    doc::Guide guide_;
+};
+
+class MoveGuideCommand final : public ICommand {
+public:
+    MoveGuideCommand(Uuid guide_id, double next_position);
+    std::string name() const override { return "Move Guide"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    bool can_coalesce_with(const ICommand& prev) const noexcept override;
+    void coalesce_from(const ICommand& newer) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    Uuid guide_id_;
+    double prev_position_ = 0.0;
+    double next_position_ = 0.0;
+    bool has_prev_ = false;
+};
+
+class RemoveGuideCommand final : public ICommand {
+public:
+    explicit RemoveGuideCommand(Uuid guide_id);
+    std::string name() const override { return "Remove Guide"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    Uuid guide_id_;
+    std::optional<doc::Guide> saved_guide_;
+    std::size_t saved_index_ = 0;
+};
+
+class CropDocumentCommand final : public ICommand {
+public:
+    explicit CropDocumentCommand(Rect2d crop_rect);
+    std::string name() const override { return "Crop Document"; }
+    Result<void> validate(const doc::Document& doc) const override;
+    void execute(doc::Document& doc) override;
+    void undo(doc::Document& doc) override;
+    JsonValue serialize_wal_payload() const override;
+
+private:
+    Rect2d crop_rect_;
+    PixelSize prev_pixels_{};
+    PhysicalSize prev_physical_{};
+    std::vector<doc::Artboard> prev_artboards_;
+    std::vector<doc::Guide> prev_guides_;
+    std::vector<std::pair<Uuid, Transform2d>> prev_root_transforms_;
+    bool captured_ = false;
 };
 
 struct TileDelta {

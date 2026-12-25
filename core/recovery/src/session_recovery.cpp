@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/recovery/session_recovery.hpp"
+
+#include "omega/commands/commands.hpp"
+#include "omega/formats/ogd_format.hpp"
+#include "omega/formats/zip_container.hpp"
+#include "omega/foundation/json.hpp"
+
+#include <fstream>
+#include <sstream>
+
+namespace omega::recovery {
+
+namespace {
+
+Transform2d parse_transform(const JsonValue* v) {
+    if (!v || !v->is_array() || v->as_array().size() < 6) {
+        return Transform2d::identity();
+    }
+    const auto& a = v->as_array();
+    return Transform2d{a[0].as_number(1.0), a[1].as_number(0.0), a[2].as_number(0.0),
+                       a[3].as_number(1.0), a[4].as_number(0.0), a[5].as_number(0.0)};
+}
+
+Rect2d parse_rect(const JsonValue* v) {
+    if (!v || !v->is_object()) {
+        return Rect2d{};
+    }
+    return Rect2d{v->find("x") ? v->find("x")->as_number(0.0) : 0.0,
+                  v->find("y") ? v->find("y")->as_number(0.0) : 0.0,
+                  v->find("w") ? v->find("w")->as_number(0.0) : 0.0,
+                  v->find("h") ? v->find("h")->as_number(0.0) : 0.0};
+}
+
+doc::ColorRgba parse_color(const JsonValue* v) {
+    if (!v || !v->is_array() || v->as_array().size() < 4) {
+        return doc::ColorRgba{1.0f, 1.0f, 1.0f, 1.0f};
+    }
+    const auto& a = v->as_array();
+    return doc::ColorRgba{static_cast<float>(a[0].as_number(1.0)),
+                          static_cast<float>(a[1].as_number(1.0)),
+                          static_cast<float>(a[2].as_number(1.0)),
+                          static_cast<float>(a[3].as_number(1.0))};
+}
+
+void replay_wal_record(doc::Document& doc, const history::WalRecord& rec) {
+    auto parsed = JsonValue::parse(rec.payload_json);
+    if (!parsed || !parsed.value().is_object()) {
+        return;
+    }
+    const JsonValue& p = parsed.value();
+    const JsonValue* op_v = p.find("op");
+    if (!op_v || !op_v->is_string()) {
+        return;
+    }
+    const std::string& op = op_v->as_string();
+
+    if (op == "set_transform") {
+        const auto* id_v = p.find("id");
+        if (id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                cmd::SetLayerTransformCommand c(*uid, parse_transform(p.find("transform")));
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    } else if (op == "set_opacity") {
+        const auto* id_v = p.find("id");
+        const auto* op_val = p.find("opacity");
+        if (id_v && id_v->is_string() && op_val) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                cmd::SetLayerOpacityCommand c(*uid, static_cast<float>(op_val->as_number(1.0)));
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    } else if (op == "reorder_layer") {
+        const auto* id_v = p.find("id");
+        const auto* idx_v = p.find("new_index");
+        if (id_v && id_v->is_string() && idx_v) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                cmd::ReorderLayerCommand c(*uid, static_cast<std::size_t>(idx_v->as_uint64(0)));
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    } else if (op == "flip_layer") {
+        const auto* id_v = p.find("id");
+        if (id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                const bool h = p.find("horizontal") ? p.find("horizontal")->as_bool(true) : true;
+                const double px = p.find("pivot_x") ? p.find("pivot_x")->as_number(0.0) : 0.0;
+                const double py = p.find("pivot_y") ? p.find("pivot_y")->as_number(0.0) : 0.0;
+                cmd::FlipLayerCommand c(*uid, h, px, py);
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    } else if (op == "add_artboard") {
+        doc::Artboard ab;
+        if (const auto* id_v = p.find("id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) ab.id = *uid;
+        }
+        if (const auto* n = p.find("name"); n && n->is_string()) ab.name = n->as_string();
+        ab.bounds = parse_rect(p.find("bounds"));
+        ab.background = parse_color(p.find("background"));
+        cmd::AddArtboardCommand c(std::move(ab));
+        if (c.validate(doc)) {
+            c.execute(doc);
+        }
+    } else if (op == "remove_artboard") {
+        if (const auto* id_v = p.find("id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                cmd::RemoveArtboardCommand c(*uid);
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    } else if (op == "add_guide") {
+        doc::Guide g;
+        if (const auto* id_v = p.find("id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) g.id = *uid;
+        }
+        if (const auto* ov = p.find("orientation"); ov && ov->is_string()) {
+            g.orientation = (ov->as_string() == "horizontal") ? doc::GuideOrientation::Horizontal
+                                                              : doc::GuideOrientation::Vertical;
+        }
+        if (const auto* pos = p.find("position")) g.position = pos->as_number(0.0);
+        if (const auto* lk = p.find("locked")) g.locked = lk->as_bool(false);
+        cmd::AddGuideCommand c(std::move(g));
+        if (c.validate(doc)) {
+            c.execute(doc);
+        }
+    } else if (op == "move_guide") {
+        if (const auto* id_v = p.find("id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                const double pos = p.find("position") ? p.find("position")->as_number(0.0) : 0.0;
+                cmd::MoveGuideCommand c(*uid, pos);
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    } else if (op == "remove_guide") {
+        if (const auto* id_v = p.find("id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                cmd::RemoveGuideCommand c(*uid);
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    } else if (op == "crop_document") {
+        cmd::CropDocumentCommand c(parse_rect(p.find("rect")));
+        if (c.validate(doc)) {
+            c.execute(doc);
+        }
+    } else if (op == "add_layer") {
+        doc::Layer l;
+        if (const auto* id_v = p.find("id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) l.common.id = *uid;
+        }
+        if (const auto* n = p.find("name"); n && n->is_string()) l.common.name = n->as_string();
+        if (const auto* k = p.find("kind"); k && k->is_string()) {
+            if (auto kind = doc::layer_kind_from_string(k->as_string())) l.common.kind = *kind;
+        }
+        if (const auto* opv = p.find("opacity")) l.common.opacity = static_cast<float>(opv->as_number(1.0));
+        if (const auto* vis = p.find("visible")) l.common.visible = vis->as_bool(true);
+        l.common.transform = parse_transform(p.find("transform"));
+        std::optional<Uuid> parent;
+        if (const auto* pid = p.find("parent_group_id"); pid && pid->is_string()) {
+            parent = uuid_from_string(pid->as_string());
+        }
+        cmd::AddLayerCommand c(std::move(l), parent);
+        if (c.validate(doc)) {
+            c.execute(doc);
+        }
+    } else if (op == "remove_layer") {
+        if (const auto* id_v = p.find("id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) {
+                cmd::RemoveLayerCommand c(*uid);
+                if (c.validate(doc)) {
+                    c.execute(doc);
+                }
+            }
+        }
+    }
+
+    if (rec.revision > doc.revision) {
+        doc.revision = rec.revision;
+    }
+}
+
+} // namespace
+
+SessionRecoveryManager::SessionRecoveryManager(std::filesystem::path recovery_root_dir)
+    : root_dir_(std::move(recovery_root_dir)) {}
+
+std::filesystem::path SessionRecoveryManager::session_dir_for(const Uuid& doc_id) const {
+    return root_dir_ / uuid_to_string(doc_id);
+}
+
+history::RecoveryJournal SessionRecoveryManager::journal_for(const Uuid& doc_id) const {
+    return history::RecoveryJournal(session_dir_for(doc_id) / "session.wal");
+}
+
+Result<std::filesystem::path> SessionRecoveryManager::begin_session(
+    const doc::Document& doc, const std::filesystem::path& original_ogd_path) {
+    const auto dir = session_dir_for(doc.id);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        return Error{ErrorCode::IoError, "Failed to create recovery dir: " + ec.message()};
+    }
+
+    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd"); !r) {
+        return r.error();
+    }
+
+    JsonValue meta = JsonValue::make_object();
+    meta["document_id"] = uuid_to_string(doc.id);
+    meta["title"] = doc.title;
+    meta["original_ogd_path"] = original_ogd_path.string();
+    meta["checkpoint_revision"] = doc.revision;
+    const std::string meta_str = meta.dump(2);
+    if (auto r = formats::atomic_write_file(
+            dir / "session.json",
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(meta_str.data()),
+                                     meta_str.size()));
+        !r) {
+        return r.error();
+    }
+
+    (void)journal_for(doc.id).checkpoint_and_truncate();
+    return dir / "session.wal";
+}
+
+Result<void> SessionRecoveryManager::checkpoint(const doc::Document& doc) {
+    const auto dir = session_dir_for(doc.id);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd"); !r) {
+        return r;
+    }
+    return journal_for(doc.id).checkpoint_and_truncate();
+}
+
+Result<void> SessionRecoveryManager::end_session_clean(const Uuid& doc_id) {
+    const auto dir = session_dir_for(doc_id);
+    std::error_code ec;
+    if (std::filesystem::exists(dir, ec)) {
+        std::filesystem::remove_all(dir, ec);
+    }
+    return {};
+}
+
+std::vector<RecoveredSessionInfo> SessionRecoveryManager::scan_incomplete_sessions() const {
+    std::vector<RecoveredSessionInfo> out;
+    std::error_code ec;
+    if (!std::filesystem::exists(root_dir_, ec)) {
+        return out;
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(root_dir_, ec)) {
+        if (!entry.is_directory()) continue;
+        const auto cp = entry.path() / "checkpoint.ogd";
+        const auto sj = entry.path() / "session.json";
+        if (!std::filesystem::exists(cp, ec) || !std::filesystem::exists(sj, ec)) {
+            continue;
+        }
+        std::ifstream in(sj);
+        std::ostringstream oss;
+        oss << in.rdbuf();
+        auto parsed = JsonValue::parse(oss.str());
+        if (!parsed || !parsed.value().is_object()) continue;
+
+        RecoveredSessionInfo info;
+        info.session_dir = entry.path();
+        info.checkpoint_path = cp;
+        info.wal_path = entry.path() / "session.wal";
+        if (const auto* id_v = parsed.value().find("document_id"); id_v && id_v->is_string()) {
+            if (auto uid = uuid_from_string(id_v->as_string())) info.document_id = *uid;
+        }
+        if (const auto* t = parsed.value().find("title"); t && t->is_string()) {
+            info.title = t->as_string();
+        }
+        if (const auto* orig = parsed.value().find("original_ogd_path"); orig && orig->is_string()) {
+            info.original_ogd_path = orig->as_string();
+        }
+        if (const auto* rev = parsed.value().find("checkpoint_revision")) {
+            info.checkpoint_revision = rev->as_uint64(0);
+        }
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+Result<doc::Document> SessionRecoveryManager::recover_session(
+    const RecoveredSessionInfo& info) const {
+    auto loaded = formats::load_ogd(info.checkpoint_path);
+    if (!loaded) {
+        return loaded.error();
+    }
+    doc::Document doc = std::move(loaded.value());
+
+    history::RecoveryJournal wal(info.wal_path);
+    auto records = wal.read_valid_records();
+    if (records) {
+        for (const auto& rec : records.value()) {
+            if (rec.revision > doc.revision) {
+                replay_wal_record(doc, rec);
+            }
+        }
+    }
+
+    if (auto inv = doc.validate_invariants(); !inv) {
+        return inv.error();
+    }
+    return doc;
+}
+
+} // namespace omega::recovery

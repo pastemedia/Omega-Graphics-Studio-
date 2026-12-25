@@ -70,13 +70,31 @@ target_include_directories(omega_history PUBLIC core/history/include)
 target_link_libraries(omega_history PUBLIC omega_commands)
 omega_apply_warnings(omega_history)
 
-# 5. Canvas Viewport Controller
+# 5. Canvas Viewport Controller & Snapping
 add_library(omega_canvas STATIC
     core/canvas/src/viewport.cpp
+    core/canvas/src/snapping.cpp
 )
 target_include_directories(omega_canvas PUBLIC core/canvas/include)
 target_link_libraries(omega_canvas PUBLIC omega_document)
 omega_apply_warnings(omega_canvas)
+
+# 5b. Transform & Crop Tools
+add_library(omega_tools_transform STATIC
+    tools/transform/src/transform_tool.cpp
+    tools/transform/src/crop_tool.cpp
+)
+target_include_directories(omega_tools_transform PUBLIC tools/transform/include)
+target_link_libraries(omega_tools_transform PUBLIC omega_document omega_commands omega_history omega_canvas)
+omega_apply_warnings(omega_tools_transform)
+
+# 5c. SQLite Settings Store
+add_library(omega_settings STATIC
+    core/settings/src/settings_store.cpp
+)
+target_include_directories(omega_settings PUBLIC core/settings/include)
+target_link_libraries(omega_settings PUBLIC omega_foundation SQLite::SQLite3)
+omega_apply_warnings(omega_settings)
 
 # 6. Render Abstraction & Backends
 add_library(omega_render_api INTERFACE)
@@ -120,16 +138,35 @@ target_include_directories(omega_compositor PUBLIC core/compositor/include)
 target_link_libraries(omega_compositor PUBLIC omega_document omega_canvas omega_render_api omega_typography)
 omega_apply_warnings(omega_compositor)
 
-# 8. Formats (.ogd ZIP container, PNG codec, SVG sanitizer)
+# 8. Formats (.ogd ZIP container, PNG/BMP/TIFF codecs, SVG sanitizer, unified exporter)
 add_library(omega_formats STATIC
     formats/src/png_codec.cpp
+    formats/src/bmp_codec.cpp
+    formats/src/tiff_codec.cpp
     formats/src/zip_container.cpp
     formats/src/svg_sanitizer.cpp
     formats/src/ogd_format.cpp
+    formats/src/document_exporter.cpp
 )
 target_include_directories(omega_formats PUBLIC formats/include)
 target_link_libraries(omega_formats PUBLIC omega_document omega_compositor omega_render_software PNG::PNG ZLIB::ZLIB)
+if(OMEGA_HAS_JPEG)
+    target_compile_definitions(omega_formats PUBLIC OMEGA_HAS_JPEG=1)
+    target_link_libraries(omega_formats PRIVATE JPEG::JPEG)
+endif()
+if(OMEGA_HAS_WEBP)
+    target_compile_definitions(omega_formats PUBLIC OMEGA_HAS_WEBP=1)
+    target_link_libraries(omega_formats PRIVATE PkgConfig::WEBP)
+endif()
 omega_apply_warnings(omega_formats)
+
+# 8b. Session Recovery Manager (WAL + checkpoint .ogd)
+add_library(omega_recovery STATIC
+    core/recovery/src/session_recovery.cpp
+)
+target_include_directories(omega_recovery PUBLIC core/recovery/include)
+target_link_libraries(omega_recovery PUBLIC omega_history omega_formats)
+omega_apply_warnings(omega_recovery)
 
 # 9. Worker Protocol & Engine Adapters
 add_library(omega_workers STATIC
@@ -167,13 +204,22 @@ target_link_libraries(omega-cli PRIVATE
     omega_render_software
     omega_formats
     omega_workers
+    omega_tools_transform
+    omega_settings
+    omega_recovery
 )
 omega_apply_warnings(omega-cli)
 
 # 11. Desktop Shell (Qt 6 Widgets, built when available)
 if(OMEGA_HAS_QT6_WIDGETS)
     set(CMAKE_AUTOMOC ON)
-    add_executable(omega-desktop apps/desktop/main.cpp)
+    add_executable(omega-desktop
+        apps/desktop/main.cpp
+        apps/desktop/src/theme_manager.cpp
+        apps/desktop/src/canvas_viewport_widget.cpp
+        apps/desktop/src/main_window.cpp
+    )
+    target_include_directories(omega-desktop PRIVATE apps/desktop/src)
     target_link_libraries(omega-desktop PRIVATE
         Qt6::Widgets
         omega_render_qpainter
@@ -181,6 +227,9 @@ if(OMEGA_HAS_QT6_WIDGETS)
         omega_compositor
         omega_formats
         omega_workers
+        omega_tools_transform
+        omega_settings
+        omega_recovery
     )
     omega_apply_warnings(omega-desktop)
 endif()
