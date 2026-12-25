@@ -9,7 +9,7 @@
 
 namespace omega::formats {
 
-enum class ExportFormat : uint8_t { Png, Bmp, Tiff, Svg, Jpeg, Webp, Ogd, Ora };
+enum class ExportFormat : uint8_t { Png, Bmp, Tiff, Svg, Jpeg, Webp, Ogd, Ora, Pdf };
 
 struct ExportOptions {
     ExportFormat format = ExportFormat::Png;

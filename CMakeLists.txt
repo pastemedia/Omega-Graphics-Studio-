@@ -189,6 +189,16 @@ target_include_directories(omega_compositor PUBLIC core/compositor/include)
 target_link_libraries(omega_compositor PUBLIC omega_document omega_canvas omega_color omega_render_api omega_render_software omega_typography)
 omega_apply_warnings(omega_compositor)
 
+# 7b. Prepress (Print Presets, Preflight Engine, Native PDF/X-4 Writer)
+add_library(omega_prepress STATIC
+    prepress/src/print_presets.cpp
+    prepress/src/preflight.cpp
+    prepress/src/pdf_writer.cpp
+)
+target_include_directories(omega_prepress PUBLIC prepress/include)
+target_link_libraries(omega_prepress PUBLIC omega_foundation omega_document omega_color omega_typography omega_compositor omega_render_software ZLIB::ZLIB)
+omega_apply_warnings(omega_prepress)
+
 # 8. Formats (.ogd ZIP container, PNG/BMP/TIFF codecs, SVG sanitizer, PSD/ORA interop, unified exporter)
 add_library(omega_formats STATIC
     formats/src/png_codec.cpp
@@ -202,7 +212,7 @@ add_library(omega_formats STATIC
     formats/src/document_exporter.cpp
 )
 target_include_directories(omega_formats PUBLIC formats/include)
-target_link_libraries(omega_formats PUBLIC omega_document omega_color omega_compositor omega_render_software PNG::PNG ZLIB::ZLIB)
+target_link_libraries(omega_formats PUBLIC omega_document omega_color omega_compositor omega_prepress omega_render_software PNG::PNG ZLIB::ZLIB)
 if(OMEGA_HAS_JPEG)
     target_compile_definitions(omega_formats PUBLIC OMEGA_HAS_JPEG=1)
     target_link_libraries(omega_formats PRIVATE JPEG::JPEG)

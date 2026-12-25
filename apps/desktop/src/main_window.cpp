@@ -5,6 +5,9 @@
 #include "omega/color/color_manager.hpp"
 #include "omega/formats/document_exporter.hpp"
 #include "omega/formats/ogd_format.hpp"
+#include "omega/prepress/pdf_writer.hpp"
+#include "omega/prepress/preflight.hpp"
+#include "omega/prepress/print_presets.hpp"
 #include "omega/typography/text_layout.hpp"
 #include "omega/typography/text_shaper.hpp"
 #include "omega/workers/trace_studio.hpp"
@@ -69,6 +72,8 @@ void MainWindow::build_menus_and_bars() {
     file_menu->addAction("Export &BMP...", [this] { on_export("bmp"); });
     file_menu->addAction("Export &TIFF...", [this] { on_export("tiff"); });
     file_menu->addAction("Export &SVG...", [this] { on_export("svg"); });
+    file_menu->addAction("Export &OpenRaster (.ora)...", [this] { on_export("ora"); });
+    file_menu->addAction("Export P&DF/X-4...", [this] { on_export("pdf"); });
     file_menu->addSeparator();
     file_menu->addAction("E&xit", this, &QWidget::close);
 
@@ -364,6 +369,49 @@ void MainWindow::build_docks() {
         }
         QMessageBox::information(this, "Trace", "No raster layer found to trace.");
     });
+
+    auto* preflight_dock = new QDockWidget("Preflight", this);
+    auto* preflight_widget = new QWidget(preflight_dock);
+    auto* preflight_layout = new QVBoxLayout(preflight_widget);
+    auto* pf_preset_combo = new QComboBox(preflight_widget);
+    for (const auto& preset : prepress::PrintPresetCatalog::all_presets()) {
+        pf_preset_combo->addItem(QString::fromStdString(preset.name),
+                                 QString::fromStdString(preset.id));
+    }
+    auto* pf_run_btn = new QPushButton("Run Preflight", preflight_widget);
+    auto* pf_findings = new QListWidget(preflight_widget);
+    preflight_layout->addWidget(pf_preset_combo);
+    preflight_layout->addWidget(pf_run_btn);
+    preflight_layout->addWidget(pf_findings);
+    preflight_dock->setWidget(preflight_widget);
+    addDockWidget(Qt::RightDockWidgetArea, preflight_dock);
+
+    connect(pf_run_btn, &QPushButton::clicked, this, [this, pf_preset_combo, pf_findings] {
+        pf_findings->clear();
+        prepress::PreflightConfig cfg;
+        const std::string pid = pf_preset_combo->currentData().toString().toStdString();
+        if (auto preset = prepress::PrintPresetCatalog::find_by_id(pid)) {
+            cfg.min_effective_dpi = preset->min_effective_dpi;
+            cfg.warn_effective_dpi = preset->dpi;
+            cfg.required_bleed = preset->bleed;
+            cfg.required_safe = preset->safe;
+            cfg.require_cmyk_or_print_profile =
+                (preset->target_profile == color::ColorProfileId::CmykFogra39 ||
+                 preset->target_profile == color::ColorProfileId::CmykSwopV2);
+        }
+        const auto rep = prepress::PreflightEngine::run(doc_, cfg);
+        for (const auto& f : rep.findings) {
+            const QString sev =
+                QString::fromStdString(std::string(prepress::PreflightEngine::severity_name(f.severity)))
+                    .toUpper();
+            QString line = QString("[%1] %2").arg(sev, QString::fromStdString(f.code));
+            if (!f.layer_name.empty()) {
+                line += QString(" (%1)").arg(QString::fromStdString(f.layer_name));
+            }
+            line += QString(": %1").arg(QString::fromStdString(f.message));
+            pf_findings->addItem(line);
+        }
+    });
 }
 
 void MainWindow::refresh_panels() {
@@ -447,6 +495,8 @@ void MainWindow::on_export(const std::string& ext) {
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
     else if (ext == "tiff") opts.format = formats::ExportFormat::Tiff;
     else if (ext == "svg") opts.format = formats::ExportFormat::Svg;
+    else if (ext == "ora") opts.format = formats::ExportFormat::Ora;
+    else if (ext == "pdf") opts.format = formats::ExportFormat::Pdf;
     else opts.format = formats::ExportFormat::Png;
     if (auto r = formats::export_document(doc_, file.toStdString(), opts); !r) {
         QMessageBox::warning(this, "Export Failed", QString::fromStdString(r.error().message));

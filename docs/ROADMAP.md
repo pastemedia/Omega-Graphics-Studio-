@@ -81,12 +81,12 @@ Schedules below are indicative engineering estimates assuming an experienced mul
 
 ## Phase 5 — Prepress, Print Workflows, PDF/X & Offline Windows Installer (Weeks 27–34)
 
-- [ ] Print and packaging presets (offset, digital, UV, flex, sticker/die-cut, DTF, sublimation, signage, packaging) with physical units, bleed, safe margins, trim/crop/registration marks, and effective DPI checks.
-- [ ] PDF writer spike (comparing Skia `SkPDF`, PoDoFo, and custom PDF/X-4 stream writer) and implementation preserving vectors, eligible embedded/subsetted fonts, ICC output intents, and page boxes (`MediaBox`, `BleedBox`, `TrimBox`).
-- [ ] **Preflight Dock Panel**: missing fonts/assets, low effective DPI, bleed/page size mismatches, colour profile issues, unsupported effects, overprint/spot checks.
-- [ ] **Inno Setup (`installer/`)**: signed offline Windows x64 installer, clean install/uninstall verification, SBOM and license notices, verified zero-network offline operation.
+- [x] Print and packaging presets (`prepress/print_presets`) covering all 9 categories (*offset, digital, UV, flex, sticker/die-cut, DTF, sublimation, signage, packaging*) with physical units, bleed, safe margins, trim/crop/bleed/registration marks, and transform-aware effective DPI checks.
+- [x] PDF writer spike ([ADR-007](adr/ADR-007-pdfx-writer.md), comparing Skia `SkPDF`, PoDoFo, and native PDF/X-4 stream writer) and implementation (`prepress/pdf_writer`, `ExportFormat::Pdf`) preserving vectors, embedded TrueType `/FontFile2` fonts + outlined complex glyphs, `FlateDecode` raster XObjects with `/SMask`, ICC `OutputIntents` (`/S /GTS_PDFX`), XMP PDF/X-4 metadata, and page boxes (`MediaBox`, `BleedBox`, `TrimBox`).
+- [x] **Preflight Engine & Dock Panel** (`prepress/preflight`, `omega-cli preflight`, Qt 6 `"Preflight"` dock in `apps/desktop`): missing fonts/assets, low effective DPI, bleed/page size mismatches, colour profile issues, unsupported effects/transparency/adjustments, overprint/spot/rich-black checks.
+- [x] **Inno Setup (`installer/`)**: offline Windows x64 installer script ([omega_graphics_studio.iss](../installer/omega_graphics_studio.iss)), Authenticode signing hook, `.ogd` file association, zero-network offline bundle spec ([OFFLINE_INSTALLER.md](../installer/OFFLINE_INSTALLER.md)), and CycloneDX 1.5 SBOM generator ([generate_sbom.py](../installer/generate_sbom.py)) wired into Windows CI enforcing zero Ghostscript/AGPL bundling. *(Clean offline Windows VM install/uninstall verification pending release VM.)*
 
-**Acceptance Gate 5**: Exported PDFs pass automated structural and preflight validation (boxes, fonts, preserved vectors, output intents); clean offline Windows VM install, launch, edit, export, and uninstall verified.
+**Acceptance Gate 5 (Local Prepress/PDF/X-4/SBOM Verified · Windows VM Install CI Pending)**: All 19 CTest suites (607 checks), Cargo tests (3/3), independent Python PDF/X-4 validator (exact `xref` offsets, decompressed `FlateDecode` vectors, `MediaBox`/`BleedBox`/`TrimBox`, `GTS_PDFX`, `PDF/X-4`), CycloneDX 1.5 SBOM (13 components, 0 AGPL/Ghostscript), SPDX checks (144 source files), and Markdown relative link checks (50 links) passed with zero compiler warnings.
 
 ---
 

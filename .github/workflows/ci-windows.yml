@@ -33,3 +33,6 @@ jobs:
 
       - name: Run CTest
         run: ctest --preset win-msvc-x64 -C Release --output-on-failure
+
+      - name: Generate CycloneDX SBOM
+        run: python installer/generate_sbom.py --output build/sbom.cdx.json

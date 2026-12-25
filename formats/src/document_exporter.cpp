@@ -9,6 +9,7 @@
 #include "omega/formats/svg_sanitizer.hpp"
 #include "omega/formats/tiff_codec.hpp"
 #include "omega/formats/zip_container.hpp"
+#include "omega/prepress/pdf_writer.hpp"
 #include "omega/render/software_backend.hpp"
 #include "omega/typography/text_shaper.hpp"
 
@@ -153,6 +154,11 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
     }
     if (options.format == ExportFormat::Ora) {
         return export_ora(doc, path);
+    }
+    if (options.format == ExportFormat::Pdf) {
+        auto r = prepress::PdfXWriter::export_pdf(doc, path);
+        if (!r) return r.error();
+        return {};
     }
 
     if (options.format == ExportFormat::Svg) {

@@ -101,3 +101,15 @@ target_include_directories(test_phase4_formats PRIVATE "${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(test_phase4_formats PRIVATE omega_history omega_formats omega_workers)
 omega_apply_warnings(test_phase4_formats)
 add_test(NAME integration.phase4_formats COMMAND test_phase4_formats)
+
+add_executable(test_phase5_prepress unit/test_phase5_prepress.cpp)
+target_include_directories(test_phase5_prepress PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase5_prepress PRIVATE omega_prepress)
+omega_apply_warnings(test_phase5_prepress)
+add_test(NAME unit.phase5_prepress COMMAND test_phase5_prepress)
+
+add_executable(test_phase5_pdfx integration/test_phase5_pdfx.cpp)
+target_include_directories(test_phase5_pdfx PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase5_pdfx PRIVATE omega_prepress omega_formats)
+omega_apply_warnings(test_phase5_pdfx)
+add_test(NAME integration.phase5_pdfx COMMAND test_phase5_pdfx)

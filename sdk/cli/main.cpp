@@ -5,6 +5,8 @@
 #include "omega/formats/ogd_format.hpp"
 #include "omega/formats/png_codec.hpp"
 #include "omega/history/undo_stack.hpp"
+#include "omega/prepress/preflight.hpp"
+#include "omega/prepress/print_presets.hpp"
 #include "omega/render/software_backend.hpp"
 #include "omega/typography/text_shaper.hpp"
 #include "omega/workers/gegl_gimp_adapter.hpp"
@@ -123,6 +125,8 @@ int main(int argc, char** argv) {
         else if (fmt == "tiff") opts.format = omega::formats::ExportFormat::Tiff;
         else if (fmt == "svg") opts.format = omega::formats::ExportFormat::Svg;
         else if (fmt == "ogd") opts.format = omega::formats::ExportFormat::Ogd;
+        else if (fmt == "ora") opts.format = omega::formats::ExportFormat::Ora;
+        else if (fmt == "pdf") opts.format = omega::formats::ExportFormat::Pdf;
         else {
             std::cerr << "Unknown export format: " << fmt << "\n";
             return 1;
@@ -133,6 +137,13 @@ int main(int argc, char** argv) {
         }
         std::cout << "Exported " << fmt << " -> " << out_path.string() << "\n";
         return 0;
+    }
+
+    if (cmd == "preflight") {
+        auto doc = build_demo_document();
+        const auto rep = omega::prepress::PreflightEngine::run(doc);
+        std::cout << rep.to_json().dump(2) << "\n";
+        return rep.passed() ? 0 : 2;
     }
 
     if (cmd == "benchmark") {
@@ -146,6 +157,6 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|svg|ogd> <out> | benchmark]\n";
+    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|svg|ogd|ora|pdf> <out> | preflight | benchmark]\n";
     return 0;
 }
