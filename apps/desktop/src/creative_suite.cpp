@@ -357,19 +357,31 @@ QImage dominant_subject(QImage mask){
     for(int i:best)mask.scanLine(i/w)[i%w]=255;
     return mask;
 }
-QImage border_mask(const QImage& img,int tolerance){
+QImage border_mask(const QImage& img,int tolerance,bool adaptive=false){
+    if(img.isNull())return {};
     int w=img.width(),h=img.height();
-    int hist[4096]{};
+    int hist[4096]{},samples=0;
+    std::vector<std::array<long long,3>> sums(4096);
     auto border=[&](auto fn){
         for(int x=0;x<w;++x){fn(x,0);fn(x,h-1);}
         for(int y=1;y<h-1;++y){fn(0,y);fn(w-1,y);}
     };
     border([&](int x,int y){
         auto* p=img.constScanLine(y)+4*x;
-        if(p[3])++hist[(p[0]>>4)*256+(p[1]>>4)*16+(p[2]>>4)];
+        if(!p[3])return;
+        int bin=(p[0]>>4)*256+(p[1]>>4)*16+(p[2]>>4);
+        ++hist[bin];++samples;
+        for(int c=0;c<3;++c)sums[bin][c]+=p[c];
     });
-    int dominant=int(std::max_element(hist,hist+4096)-hist);
-    if(!hist[dominant])return {};
+    if(!samples)return {};
+    std::vector<std::array<int,3>> palette;
+    for(int i=0;i<(adaptive?4:1);++i){
+        int bin=int(std::max_element(hist,hist+4096)-hist);
+        if(!hist[bin]||(i&&hist[bin]<samples*.08))break;
+        std::array<int,3> mean;
+        for(int c=0;c<3;++c)mean[c]=int((sums[bin][c]+hist[bin]/2)/hist[bin]);
+        palette.push_back(mean);hist[bin]=0;
+    }
     QImage mask(w,h,QImage::Format_Grayscale8);
     if(mask.isNull())return {};
     mask.fill(255);
@@ -378,7 +390,10 @@ QImage border_mask(const QImage& img,int tolerance){
         auto& m=mask.scanLine(y)[x];
         if(!m)return;
         auto* p=img.constScanLine(y)+4*x;
-        for(int c=0;c<3;++c)if(p[3]&&std::abs(int(p[c])-(((dominant>>(8-4*c))&15)*16+8))>tolerance)return;
+        if(p[3]&&std::none_of(palette.begin(),palette.end(),[&](const auto& colour){
+            for(int c=0;c<3;++c)if(std::abs(int(p[c])-colour[c])>tolerance)return false;
+            return true;
+        }))return;
         m=0;queue.push_back(y*w+x);
     };
     border(test);
@@ -717,6 +732,10 @@ bool MainWindow::suite_tests(){
             search->setText("शादी");
             ok=ok&&list->count()==2;
             search->setText("Camera");
+            ok=ok&&list->count()==2;
+            search->setText("camera lens");
+            ok=ok&&list->count()==1&&list->item(0)->text()=="Camera 01";
+            search->setText("camera icon");
             ok=ok&&list->count()==1;
             d->accept();
         }
@@ -796,7 +815,13 @@ bool MainWindow::suite_tests(){
     const auto sourceTile=doc_.layers.at(uid).raster.tiles.get_tile({0,0});
     QTimer::singleShot(0,this,[&]{
         if(auto* dialog=modal()){
-            if(auto* ev=dialog->findChild<QDoubleSpinBox*>("Exposure"))ev->setValue(.5);
+            if(auto* ev=dialog->findChild<QDoubleSpinBox*>("Exposure")){
+                ev->setValue(.5);
+                auto press=[&](QString label){
+                    for(auto* b:dialog->findChildren<QPushButton*>())if(b->text()==label)b->click();
+                };
+                press("Copy settings");ev->setValue(-1);press("Paste settings");
+            }
             dialog->accept();
         }
     });
@@ -823,6 +848,11 @@ bool MainWindow::suite_tests(){
             shift_edge(spread,-2)!=dots)return false;
         auto tiles=write_mask(spread,{-9,-7});
         if(read_mask(tiles,spread.size(),{-9,-7})!=spread)return false;
+        QImage split(20,10,QImage::Format_RGBA8888);split.fill(Qt::white);
+        for(int y=0;y<10;++y)for(int x=10;x<20;++x)split.setPixelColor(x,y,Qt::blue);
+        split.setPixelColor(8,5,Qt::black);
+        auto mask=border_mask(split,0,true);
+        if(mask.isNull()||mask.constScanLine(5)[3]||mask.constScanLine(5)[15]||!mask.constScanLine(5)[8])return false;
         MaskPlan plan;plan.source=2;plan.tolerance=0;plan.soft=0;plan.sample=Qt::red;
         QImage colors(19,11,QImage::Format_RGBA8888);colors.fill(Qt::blue);
         colors.setPixelColor(6,4,Qt::red);

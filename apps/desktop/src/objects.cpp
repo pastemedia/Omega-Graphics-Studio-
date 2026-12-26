@@ -288,6 +288,13 @@ void MainWindow::build_context(){
         options->addAction(operations[i],run);
         commands_.push_back({operations[i],"Arrange",run});
     }
+    options->addSeparator();
+    for(int i=0;i<4;++i){
+        auto title=QStringList{"Equal horizontal gaps","Equal vertical gaps","Space centres horizontally","Space centres vertically"}[i];
+        auto run=[this,i]{space_selection(i%2!=0,i>=2);};
+        options->addAction(title,run);
+        commands_.push_back({title,"Arrange",run});
+    }
     arrange->setMenu(options);
     context_->addWidget(arrange);
     context_->addAction("Repeat grid…",this,&MainWindow::repeat_dialog);
@@ -550,6 +557,42 @@ void MainWindow::filter_layers(){
         (hidden?QString("  ·  %1 selected outside filter").arg(hidden):QString()));
     if(hidden)layers_dock_->setWindowTitle(QString("%1 selected outside · %2 found").arg(hidden).arg(matched));
     layer_filter_->setToolTip(hidden?"Some selected layers are hidden by the filter. Clear search to inspect them.":"Filter layers");
+}
+
+bool MainWindow::space_selection(bool vertical,bool centres){
+    struct Item{Uuid id;double start,length;};
+    std::vector<Item> items;
+    double used=0;
+    for(auto id:canvas_->objects()){
+        const auto& layer=doc_.layers.at(id);
+        auto box=object_box(doc_,layer);
+        if(box.empty()||!layer.common.visible||(layer.common.lock_flags&doc::LockPosition)){
+            statusBar()->showMessage("Choose visible, position-unlocked artwork with measurable bounds.",5000);
+            return false;
+        }
+        const double length=vertical?box.h:box.w;
+        items.push_back({id,(vertical?box.y:box.x)+(centres?length*.5:0),length});
+        used+=length;
+    }
+    if(items.size()<3){statusBar()->showMessage("Shift-click at least three objects to space them.",4500);return false;}
+    std::stable_sort(items.begin(),items.end(),[](auto a,auto b){return a.start<b.start;});
+    double span=items.back().start-items.front().start;
+    double gap=(span+(centres?0:items.back().length-used))/double(items.size()-1);
+    if(gap<0){statusBar()->showMessage("Move the outer objects farther apart to avoid overlap.",4500);return false;}
+    double target=items.front().start;
+    std::vector<std::unique_ptr<cmd::ICommand>> steps;
+    for(size_t i=1;i+1<items.size();++i){
+        target+=gap+(centres?0:items[i-1].length);
+        double delta=target-items[i].start;
+        if(std::abs(delta)<.00001)continue;
+        auto move=Transform2d::translate(vertical?0:delta,vertical?delta:0);
+        auto id=items[i].id;
+        steps.push_back(std::make_unique<cmd::SetLayerTransformCommand>(id,doc_.layers.at(id).common.transform.compose(move)));
+    }
+    if(!steps.empty()&&!dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Space selection",std::move(steps)),false))return false;
+    refresh_panels();canvas_->update();
+    statusBar()->showMessage(QString("%1 px between %2").arg(gap,0,'f',2).arg(centres?"centres":"edges"),4000);
+    return true;
 }
 
 void MainWindow::arrange_selection(int op){

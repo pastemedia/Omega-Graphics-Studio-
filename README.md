@@ -2,6 +2,15 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Creative editing in 0.8.0
+
+- **Move → Arrange** spaces three or more objects horizontally or vertically by their gaps or centres. Shift-click objects and use Equal gaps in F4 for a shortcut. Outer anchors stay fixed. Increase the span first if there is no room for equal gaps.
+- **Create → Gradient fill** previews the page and shows transparency over a checkerboard. Add a stop in the widest interval, edit its position, colour or opacity and reverse the ramp. Make linear and radial fills with up to eight stops. The dialog uses the first path as a starting point and refits the chosen gradient to each nondegenerate path on the layer. Applying replaces individual fills and custom imported gradient geometry.
+- **Create → Type echo** adds a shadow, an extrusion of up to 16 copies or a split colour effect behind an unlocked top-level text layer. The copies remain editable independently. Undo removes the effect together.
+- **Live colour** can copy and paste correction settings between photos for the duration of a session. Apply to commit or cancel to discard. **Mask studio** can sample up to four common edge colours and remove connected regions. Check subjects touching the edge and refine the mask with the brush.
+- **My assets → Refresh matching copies** replaces local artwork on matching unlocked top-level instances on the current page after confirmation. Placements and visibility stay in place. Undo reverses the batch. Links refer to the local library on this computer.
+- **Ctrl+Alt+L** adds ten new illustration families with ten variations each and caches search terms while the library stays open. Try camera lens, ঘুড়ি, camping or फूल.
+
 ## Studio workflow in 0.7.0
 
 - **F4** opens the Properties inspector. Select a layer to see relevant commands. Edit text size, alignment, leading and tracking directly. Enter a width or height to scale the selection around its top-left corner. Disable Keep proportions to stretch one axis. Drag with Move to see the position, size or angle on the canvas. Use Ctrl+Z for undo.
@@ -110,7 +119,7 @@ Conversion is rule-based. Type lowercase words. In Bengali and Hindi use `aa`, `
 
 ## Creative suite
 
-**Studio → Vector library** (Ctrl+Alt+L) has 5,620 editable entries. The 56 pictograms and 144 original geometric variations are joined by 4,800 parametric designs, 500 Garland and Brocade frame variations and 120 variations across 12 illustrated families. Search for Manipur, wedding, शादी or বই. Clear Group variants to see all matches. These are generated families of artwork. Search the catalog, browse 48 previews at a time, choose ink, save favourites and double-click to insert. Frames fit the page. Other elements start centered on the canvas.
+**Studio → Vector library** (Ctrl+Alt+L) has 5,720 editable entries. The 56 pictograms and 144 original geometric variations are joined by 4,800 parametric designs, 500 Garland and Brocade frame variations and 220 variations across 22 illustrated families. Search for Manipur, wedding, शादी or বই. Clear Group variants to see all matches. These are generated families of artwork. Search the catalog, browse 48 previews at a time, choose ink, save favourites and double-click to insert. Frames fit the page. Other elements start centered on the canvas.
 
 **Studio → Bézier inspector** (Ctrl+Alt+J) edits path segments in local pixel coordinates. Select a segment, adjust endpoints and cubic controls, split at the midpoint, or convert between a straight line and a cubic. The isolated preview shows one path at a time. Apply records the layer edit in one undo step.
 

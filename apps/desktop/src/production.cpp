@@ -63,6 +63,7 @@ void MainWindow::build_production(){
         else load(formats::import_ora(path.toStdU16String()));
     });
     action("Text layout…",[this]{layout_dialog();});
+    action("Type echo…",[this]{type_echo();});
     action("Gradient fill…",[this]{gradient_dialog();});
     m->addSeparator();
     QStringList labels={"Table grid","Carton wrap & folds","Rosette","QR code","EAN-13 barcode","Extract English text (OCR)","Text columns"};
@@ -161,38 +162,143 @@ void MainWindow::show_catalogue(){
         open_design(design(list.currentRow()));
 }
 static doc::ColorRgba rgb(QColor c){return {c.redF(),c.greenF(),c.blueF(),1};}
-static void gradient(doc::Layer& l,QColor a,QColor b,int mode){
-    for(auto& p:l.vector.paths){
-        auto box=tools::compute_path_bounds(p);
-        if(box.w<=0||box.h<=0)continue;
-        doc::FillStyle f{rgb(a),p.fill?p.fill->rule:doc::FillRule::NonZero};
-        std::vector<doc::GradientStop> stops{{0,rgb(a)},{1,rgb(b)}};
-        if(mode==3){
+static void paint_gradient(doc::Layer& layer,const std::vector<doc::GradientStop>& stops,
+                           bool radial,double degrees,double cx,double cy,double radius){
+    const double angle=degrees*0.0174532925199433;
+    const double x=std::cos(angle),y=std::sin(angle);
+    for(auto& p:layer.vector.paths){
+        auto b=tools::compute_path_bounds(p);
+        if(b.w<=0||b.h<=0)continue;
+        doc::FillStyle f{stops.front().color,p.fill?p.fill->rule:doc::FillRule::NonZero};
+        if(radial){
             f.kind=doc::PaintKind::RadialGradient;
-            f.radial_gradient=doc::RadialGradient{box.x+box.w/2,box.y+box.h/2,std::max(box.w,box.h)/2,stops};
+            f.radial_gradient=doc::RadialGradient{b.x+b.w*cx,b.y+b.h*cy,std::max(b.w,b.h)*radius,stops};
         }else{
+            const double h=(std::abs(x)*b.w+std::abs(y)*b.h)/2;
+            double u=b.x+b.w/2,v=b.y+b.h/2;
             f.kind=doc::PaintKind::LinearGradient;
-            f.linear_gradient=doc::LinearGradient{box.x,box.y,box.x+(mode==1?0:box.w),box.y+(mode==0?0:box.h),stops};
+            f.linear_gradient=doc::LinearGradient{u-x*h,v-y*h,u+x*h,v+y*h,stops};
         }
         p.fill=f;
     }
 }
 void MainWindow::gradient_dialog(){
     auto id=canvas_->selected_layer();
-    if(!id||!doc_.find_layer(*id)||doc_.layers.at(*id).vector.paths.empty()){
-        statusBar()->showMessage("Choose a vector shape first",5000);return;
+    auto* layer=id?doc_.find_layer(*id):nullptr;
+    if(!layer||layer->common.lock_flags||layer->vector.paths.empty()){
+        statusBar()->showMessage("Choose an unlocked vector shape first",5000);return;
     }
     QDialog d(this);d.setWindowTitle("Gradient fill");
-    QFormLayout form(&d);QComboBox mode;mode.addItems({"Horizontal","Vertical","Diagonal","Radial"});
-    form.addRow("Direction",&mode);
-    QColor colors[]{ink_,QColor("#684ed7")};
-    for(int i=0;i<2;++i){
-        auto* btn=new QPushButton;
-        auto set=[&,btn,i]{btn->setText(colors[i].name());btn->setStyleSheet("border-left:36px solid "+colors[i].name()+";padding:8px;");};
-        set();form.addRow(i?"End":"Start",btn);
-        connect(btn,&QPushButton::clicked,&d,[&,set,i]{auto c=QColorDialog::getColor(colors[i],&d);if(c.isValid()){colors[i]=c;set();}});
+    QHBoxLayout layout(&d);
+    QLabel preview;preview.setFixedSize(304,304);preview.setAlignment(Qt::AlignCenter);
+    layout.addWidget(&preview);
+    QFormLayout form;layout.addLayout(&form);
+    QComboBox mode,preset,which;
+    mode.addItems({"Linear","Radial"});
+    preset.addItems({"Custom","Twilight","Citrus","Fade to clear"});
+    preset.setObjectName("gradientPreset");
+    form.addRow("Palette",&preset);form.addRow("Geometry",&mode);
+    QSpinBox angle,cx,cy,radius,opacity;
+    angle.setRange(-180,180);angle.setSuffix("°");
+    for(auto* box:{&cx,&cy,&radius,&opacity}){
+        box->setRange(0,100);box->setSuffix("%");box->setValue(50);
     }
-    if(accept_dialog(d,form))edit_layer(*id,[&](auto& l){gradient(l,colors[0],colors[1],mode.currentIndex());},"Gradient");
+    radius.setRange(1,200);
+    form.addRow("Angle",&angle);form.addRow("Centre X",&cx);form.addRow("Centre Y",&cy);form.addRow("Radius",&radius);
+    std::vector<doc::GradientStop> stops{{0,rgb(ink_)},{1,rgb(QColor("#684ed7"))}};
+    const auto& path=layer->vector.paths.front();
+    if(path.fill&&path.fill->linear_gradient){
+        auto& g=*path.fill->linear_gradient;
+        angle.setValue(qRound(std::atan2(g.y2-g.y1,g.x2-g.x1)*57.29578));stops=g.stops;
+    }else if(path.fill&&path.fill->radial_gradient){
+        auto& g=*path.fill->radial_gradient;
+        auto b=tools::compute_path_bounds(path);
+        mode.setCurrentIndex(1);stops=g.stops;
+        if(b.w>0&&b.h>0){
+            cx.setValue(qRound(100*(g.cx-b.x)/b.w));cy.setValue(qRound(100*(g.cy-b.y)/b.h));
+            radius.setValue(qRound(100*g.r/std::max(b.w,b.h)));
+        }
+    }
+    if(stops.size()<2)stops={{0,rgb(ink_)},{1,rgb(Qt::white)}};
+    std::stable_sort(stops.begin(),stops.end(),[](auto a,auto b){return a.offset<b.offset;});
+    QLabel strip;form.addRow(&strip);
+    QPushButton add("Add stop"),remove("Remove"),reverse("Reverse"),picker;
+    QHBoxLayout buttons;buttons.addWidget(&add);buttons.addWidget(&remove);buttons.addWidget(&reverse);
+    form.addRow(&buttons);form.addRow("Stop",&which);form.addRow("Colour",&picker);
+    QDoubleSpinBox pos;pos.setSuffix("%");pos.setSingleStep(1);
+    form.addRow("Position",&pos);form.addRow("Opacity",&opacity);
+    form.addRow(new QLabel("Fits each shape in this layer separately."));
+    auto apply=[&](doc::Layer& target){
+        paint_gradient(target,stops,mode.currentIndex()==1,angle.value(),cx.value()/100.,cy.value()/100.,radius.value()/100.);
+    };
+    QTimer timer;timer.setSingleShot(true);
+    connect(&timer,&QTimer::timeout,&d,[&]{
+        auto draft=doc_.snapshot();
+        auto& target=draft.layers.at(*id);target.vector.raw_svg.clear();apply(target);
+        preview.setPixmap(artwork_preview(draft,300).scaled(preview.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    });
+    int index=0;
+    auto update=[&]{
+        QSignalBlocker a(which),b(pos),c(opacity);
+        which.clear();
+        QPixmap bar(288,24);QPainter p(&bar);QLinearGradient grad(0,0,288,0);
+        for(int x=0;x<288;x+=8)for(int y=0;y<24;y+=8)
+            p.fillRect(x,y,8,8,((x+y)/8)%2?Qt::white:Qt::lightGray);
+        for(auto s:stops){
+            auto v=s.color;
+            grad.setColorAt(s.offset,QColor::fromRgbF(v.r,v.g,v.b,v.a));
+            which.addItem(QString("%1   ·   %2%").arg(which.count()+1).arg(s.offset*100,0,'f',2));
+        }
+        p.fillRect(bar.rect(),grad);p.end();strip.setPixmap(bar);
+        which.setCurrentIndex(index);
+        auto s=stops[index];auto v=s.color;
+        auto hex=QColor::fromRgbF(v.r,v.g,v.b).name();
+        picker.setText(hex);picker.setStyleSheet("border-left:32px solid "+hex+";padding:5px;");
+        int last=int(stops.size())-1;
+        pos.setRange(index?100*stops[index-1].offset:0,index<last?100*stops[index+1].offset:100);
+        pos.setValue(100*s.offset);opacity.setValue(qRound(v.a*100));
+        remove.setEnabled(last>1);add.setEnabled(last<7);
+        form.setRowVisible(&angle,!mode.currentIndex());
+        for(auto* box:{&cx,&cy,&radius})form.setRowVisible(box,mode.currentIndex());
+        timer.start(100);
+    };
+    auto changed=[&]{preset.setCurrentIndex(0);update();};
+    connect(&preset,&QComboBox::activated,&d,[&](int i){
+        if(!i)return;
+        auto a=rgb(QColor(i==1?"#24204c":"#df4730")),b=rgb(QColor(i==1?"#9858cb":"#ffb62c")),c=rgb(QColor(i==1?"#ffac90":"#ffffaa"));
+        if(i==3){a=b=c=stops[index].color;a.a=1;b.a=.5f;c.a=0;}
+        stops={{0,a},{.5,b},{1,c}};index=1;update();
+    });
+    connect(&mode,&QComboBox::currentIndexChanged,&d,update);
+    for(auto* box:{&angle,&cx,&cy,&radius})connect(box,&QSpinBox::valueChanged,&d,[&]{timer.start(100);});
+    connect(&which,&QComboBox::currentIndexChanged,&d,[&](int i){index=i;update();});
+    connect(&pos,&QDoubleSpinBox::valueChanged,&d,[&](double n){stops[index].offset=n/100;changed();});
+    connect(&opacity,&QSpinBox::valueChanged,&d,[&](int n){stops[index].color.a=float(n)/100;changed();});
+    connect(&picker,&QPushButton::clicked,&d,[&]{
+        auto& v=stops[index].color;
+        auto color=QColorDialog::getColor(QColor::fromRgbF(v.r,v.g,v.b),&d);
+        if(color.isValid()){auto alpha=v.a;v=rgb(color);v.a=alpha;changed();}
+    });
+    connect(&add,&QPushButton::clicked,&d,[&]{
+        double gap=-1;
+        for(int i=1;i<int(stops.size());++i){
+            double width=stops[i].offset-stops[i-1].offset;
+            if(width>gap){gap=width;index=i;}
+        }
+        auto a=stops[index-1].color,b=stops[index].color;
+        stops.insert(stops.begin()+index,doc::GradientStop{stops[index-1].offset+gap/2,
+            {(a.r+b.r)/2,(a.g+b.g)/2,(a.b+b.b)/2,(a.a+b.a)/2}});
+        changed();
+    });
+    connect(&remove,&QPushButton::clicked,&d,[&]{
+        stops.erase(stops.begin()+index);index=std::min(index,int(stops.size())-1);changed();
+    });
+    connect(&reverse,&QPushButton::clicked,&d,[&]{
+        std::reverse(stops.begin(),stops.end());for(auto& s:stops)s.offset=1-s.offset;
+        index=int(stops.size())-1-index;changed();
+    });
+    update();
+    if(accept_dialog(d,form))edit_layer(*id,apply,"Gradient");
 }
 void MainWindow::preview_export(){
     if(!resolve_develop())return;
@@ -486,6 +592,20 @@ bool MainWindow::pro_tests(){
            doc_.layers.at(doc_.root_layer_ids.back()).vector.paths.size()<50||!undo_.undo(doc_))return false;
     }
     auto first=doc_.root_layer_ids[1],second=doc_.root_layer_ids[2];
+    {
+        auto box=object_box(doc_,doc_.layers.at(first));
+        auto duplicate=[&](double offset){
+            auto l=doc_.layers.at(first).snapshot();
+            auto key=l.common.id=generate_uuid_v4();
+            l.common.transform=l.common.transform.compose(Transform2d::translate(offset,0));
+            insert_layer(std::move(l));return key;
+        };
+        auto mid=duplicate(box.w+4),last=duplicate(2*box.w+40);
+        canvas_->select_objects({first,mid,last});
+        if(!space_selection(false,false)||
+           std::abs(object_box(doc_,doc_.layers.at(mid)).x-box.x-box.w-20)>.001)return false;
+        for(int i=0;i<3;++i)if(!undo_.undo(doc_))return false;
+    }
     canvas_->select_objects({first,second});
     const auto x=canvas_->bounds().x;
     canvas_->transform_objects(Transform2d::translate(10,0));
@@ -496,15 +616,28 @@ bool MainWindow::pro_tests(){
     if(doc_.root_layer_ids!=orig.root_layer_ids||!doc_.validate_invariants())return false;
     pixel_action(ActiveTool::Pencil,{{20,20},{120,100}});
     if(doc_.layers.size()!=orig.layers.size()+1||!undo_.undo(doc_))return false;
-    edit_layer(first,[](auto& l){gradient(l,Qt::red,Qt::blue,3);},"Gradient");
+    canvas_->set_selected_layer(first);
+    QTimer::singleShot(0,this,[]{
+        auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!d)return;
+        auto* presets=d->findChild<QComboBox*>("gradientPreset");
+        presets->activated(3);
+        for(auto* box:d->findChildren<QComboBox*>())if(box->findText("Radial")>=0)box->setCurrentIndex(1);
+        d->accept();
+    });
+    gradient_dialog();
     auto path=std::filesystem::path(tmp.path().toStdU16String())/"gradient.ogd";
     if(!formats::save_ogd(doc_,path))return false;
     auto copy=formats::load_ogd(path);
     if(!copy||!copy.value().layers.at(first).vector.paths.at(0).fill->radial_gradient)return false;
+    auto& ramp=copy.value().layers.at(first).vector.paths.at(0).fill->radial_gradient->stops;
+    if(ramp.size()!=3||ramp[1].color.a!=.5f||ramp.back().color.a!=0)return false;
     auto svg=tmp.filePath("test.svg");
     if(!formats::export_document(doc_,svg.toStdU16String(),{formats::ExportFormat::Svg}))return false;
     QFile proof(svg);
-    if(!proof.open(QIODevice::ReadOnly)||!proof.readAll().contains("<radialGradient"))return false;
+    if(!proof.open(QIODevice::ReadOnly))return false;
+    auto xml=proof.readAll();
+    if(!xml.contains("<radialGradient")||!xml.contains("stop-opacity"))return false;
     doc_=std::move(orig);undo_.reset(doc_.id);saved_revision_=rev;
     canvas_->set_selected_layer(selected);refresh_panels();return true;
 }

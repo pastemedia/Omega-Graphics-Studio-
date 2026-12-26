@@ -519,7 +519,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.7.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.8.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -2004,6 +2004,13 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if(doc_.layers.at(type_id).text.font_size_px!=82.25||!undo_.undo(doc_)||
        doc_.layers.at(type_id).text.font_size_px!=previousSize)return false;
     refresh_panels();
+    auto initialRoots=doc_.root_layer_ids;
+    QTimer::singleShot(0,this,[]{
+        if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->accept();
+    });
+    type_echo();
+    if(doc_.layers.size()!=before+1||!doc_.validate_invariants()||!undo_.undo(doc_)||
+       doc_.root_layer_ids!=initialRoots)return false;
     save_asset();
     if (assets_->count()!=1) return false;
     edit_layer(type_id,[](auto& l){l.common.visible=false;},"Visibility");

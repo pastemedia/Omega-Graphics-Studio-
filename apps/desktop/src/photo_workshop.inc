@@ -220,11 +220,23 @@ void MainWindow::photo_lab(){
         }
         tabs.setCurrentIndex(0);enabled.setChecked(true);
     });
-    connect(&reset,&QPushButton::clicked,&d,[&]{
-        auto defaults=PhotoRecipe{}.json();
-        for(auto& [k,box]:controls)box->setValue(qRound(defaults.find(k)->as_number()));
-        ev->setValue(0);amount->setValue(100);zone.setCurrentIndex(0);enabled.setChecked(true);
+    static std::optional<PhotoRecipe> copied;
+    QPushButton copyGrade("Copy settings"),pasteGrade("Paste settings");
+    auto* row=new QHBoxLayout;d.right.addLayout(row);
+    row->addWidget(&copyGrade);row->addWidget(&pasteGrade);
+    pasteGrade.setEnabled(copied.has_value());
+    auto restore=[&](const PhotoRecipe& setting){
+        params=setting.json();
+        for(auto& [k,box]:controls)box->setValue(qRound(params.find(k)->as_number()));
+        ev->setValue(setting.grade.exposure_ev);
+        amount->setValue(qRound(setting.amount));zone.setCurrentIndex(setting.zone);
+        enabled.setChecked(setting.enabled);d.debounce.start(80);
+    };
+    connect(&copyGrade,&QPushButton::clicked,&d,[&]{
+        copied=recipe();pasteGrade.setEnabled(true);copyGrade.setText("Copied");
     });
+    connect(&pasteGrade,&QPushButton::clicked,&d,[&]{if(copied)restore(*copied);});
+    connect(&reset,&QPushButton::clicked,&d,[&]{restore(PhotoRecipe{});});
     refresh();
     if(d.exec()!=QDialog::Accepted)return;
     auto result=recipe();
@@ -267,13 +279,13 @@ QImage shift_edge(QImage input,int radius){
 struct MaskStroke { bool reveal; double width; QPolygonF points; };
 struct MaskPlan {
     int source=0,combine=0,low=40,high=215,soft=15,tolerance=28,grow=0,feather=0;
-    bool inverse=false,largest=false;
+    bool inverse=false,largest=false,adaptive=false;
     QColor sample;
     std::vector<MaskStroke> strokes;
     QImage make(const QImage& image,const QImage& existing,double scale) const {
         QImage mask;
         if(source==0){
-            mask=border_mask(image,tolerance);
+            mask=border_mask(image,tolerance,adaptive);
             if(largest&&!mask.isNull())mask=dominant_subject(std::move(mask));
         }else if(source==3)mask=existing;
         else {
@@ -400,7 +412,9 @@ void MainWindow::mask_lab(){
     auto* grow=d.control(form,"Edge (px)",-48,48,0);
     auto* feather=d.control(form,"Feather (px)",0,64,0);
     QCheckBox invert("Invert source"),largest("Keep largest subject");
-    form->addRow(&largest);form->addRow(&invert);
+    QCheckBox adaptive("Multiple background colours");
+    adaptive.setToolTip("Remove up to four frequent edge colours. Check subjects touching the border.");
+    form->addRow(&adaptive);form->addRow(&largest);form->addRow(&invert);
     form->addRow("Brush",&brush);
     auto* diameter=d.control(form,"Size (px)",1,500,std::clamp(image.width()/15,5,150));
     QPushButton undo("Undo stroke"),clear("Clear strokes");
@@ -411,7 +425,7 @@ void MainWindow::mask_lab(){
     auto sync=[&]{
         plan.source=source.currentIndex();plan.combine=combine.currentIndex();
         plan.low=low->value();plan.high=high->value();plan.soft=soft->value();plan.tolerance=tol->value();
-        plan.grow=grow->value();plan.feather=feather->value();plan.inverse=invert.isChecked();plan.largest=largest.isChecked();
+        plan.grow=grow->value();plan.feather=feather->value();plan.inverse=invert.isChecked();plan.largest=largest.isChecked();plan.adaptive=adaptive.isChecked();
     };
     connect(low,&QSpinBox::valueChanged,&d,[&](int v){if(v>high->value())high->setValue(v);});
     connect(high,&QSpinBox::valueChanged,&d,[&](int v){if(v<low->value())low->setValue(v);});
@@ -424,6 +438,7 @@ void MainWindow::mask_lab(){
         form->setRowVisible(high->parentWidget(),plan.source==1);
         form->setRowVisible(tol->parentWidget(),plan.source==0||plan.source==2);
         form->setRowVisible(soft->parentWidget(),plan.source==1||plan.source==2);
+        form->setRowVisible(&adaptive,plan.source==0);
         form->setRowVisible(&largest,plan.source==0);
         form->setRowVisible(diameter->parentWidget(),brush.currentIndex()!=0);
         form->setRowVisible(&combine,!old.isNull()&&plan.source!=3);
@@ -462,7 +477,7 @@ void MainWindow::mask_lab(){
     connect(&undo,&QPushButton::clicked,&d,[&]{if(!plan.strokes.empty())plan.strokes.pop_back();refresh();});
     connect(&clear,&QPushButton::clicked,&d,[&]{plan.strokes.clear();refresh();});
     for(auto* box:{&display,&source,&combine,&brush})connect(box,&QComboBox::currentIndexChanged,&d,refresh);
-    for(auto* box:{&largest,&invert})connect(box,&QCheckBox::toggled,&d,refresh);
+    for(auto* box:{&largest,&invert,&adaptive})connect(box,&QCheckBox::toggled,&d,refresh);
     connect(&d.debounce,&QTimer::timeout,&d,refresh);
     refresh();if(d.exec()!=QDialog::Accepted)return;
     sync();

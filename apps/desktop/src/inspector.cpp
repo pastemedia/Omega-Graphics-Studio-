@@ -124,6 +124,8 @@ void MainWindow::build_inspector(){
             }
         });
     }
+    auto* evenX=button("Equal gaps X",2,0,[this]{space_selection(false,false);});
+    auto* evenY=button("Equal gaps Y",2,1,[this]{space_selection(true,false);});
     auto* center=button("Centre",7,0,[this]{arrange_selection(0);});
     auto* rotate=button("Rotate 90°",7,1,[this]{arrange_selection(9);});
     auto* note=new QLabel;
@@ -149,6 +151,8 @@ void MainWindow::build_inspector(){
         primary->setText(action);
         secondary->setText(ids.empty()?"Vectors":text?"Layout…":l&&l->common.kind==K::Raster?"Mask studio":"Repeat grid");
         primary->setEnabled(enabled);secondary->setEnabled(enabled);
+        evenX->setVisible(ids.size()>=3);evenY->setVisible(ids.size()>=3);
+        evenX->setEnabled(enabled);evenY->setEnabled(enabled);
         align->setVisible(text);align->setEnabled(enabled);
         if(text)align->setCurrentIndex(int(l->text.align));
         auto b=canvas_->bounds();

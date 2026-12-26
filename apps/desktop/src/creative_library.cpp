@@ -74,6 +74,80 @@ bool supported(const QString& file) {
 }
 }
 
+void MainWindow::type_echo(){
+    auto id=canvas_->selected_layer();
+    auto* src=id?doc_.find_layer(*id):nullptr;
+    const auto& roots=doc_.root_layer_ids;
+    auto it=id?std::find(roots.begin(),roots.end(),*id):roots.end();
+    if(!src||it==roots.end()||src->common.kind!=doc::LayerKind::Text||
+       !src->common.visible||src->common.lock_flags||src->common.clipping_base_id){
+        statusBar()->showMessage("Choose visible, unlocked, ungrouped text without clipping",5000);return;
+    }
+    const auto at=it-roots.begin();
+    QDialog d(this);d.setWindowTitle("Type echo");
+    QFormLayout form(&d);QLabel preview;preview.setFixedSize(320,224);preview.setAlignment(Qt::AlignCenter);
+    form.addRow(&preview);
+    QComboBox style;style.addItems({"Shadow","Extrusion","Split colour"});form.addRow("Effect",&style);
+    QSpinBox dx,dy;
+    for(auto* b:{&dx,&dy}){b->setRange(-500,500);b->setSuffix(" px");b->setValue(std::clamp(qRound(src->text.font_size_px*.06),2,20));}
+    form.addRow("Offset X",&dx);form.addRow("Offset Y",&dy);
+    QColor ink("#6252c4"),accent("#eb604a");QPushButton primary,second;
+    form.addRow("Ink",&primary);form.addRow("Accent",&second);
+    auto copies=[&]{
+        std::vector<doc::Layer> layers;
+        int count=style.currentIndex()==2?2:style.currentIndex()==1?
+            std::clamp(std::max(std::abs(dx.value()),std::abs(dy.value())),1,16):1;
+        for(int i=count;i>0;--i){
+            bool other=style.currentIndex()==2&&i==2;
+            double t=style.currentIndex()==2?(other?-1.:1.):double(i)/count;
+            auto layer=src->snapshot();
+            auto& c=layer.common;
+            c.id=generate_uuid_v4();c.name="Echo "+std::to_string(i)+" · "+c.name;
+            c.extra_metadata=JsonValue::make_object();
+            c.transform=c.transform.compose(Transform2d::translate(t*dx.value(),t*dy.value()));
+            layer.text.inks.clear();layer.text.fill_color=colour(other?accent:ink);
+            layers.push_back(std::move(layer));
+        }
+        return layers;
+    };
+    QTimer timer;timer.setSingleShot(true);
+    connect(&timer,&QTimer::timeout,&d,[&]{
+        auto draft=doc_.snapshot();auto index=at;
+        for(auto& layer:copies()){
+            draft.root_layer_ids.insert(draft.root_layer_ids.begin()+index++,layer.common.id);
+            draft.layers.emplace(layer.common.id,std::move(layer));
+        }
+        preview.setPixmap(artwork_preview(draft,314).scaled(preview.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    });
+    auto update=[&]{
+        form.setRowVisible(&second,style.currentIndex()==2);
+        primary.setText(ink.name());second.setText(accent.name());
+        for(auto* b:{&primary,&second})b->setStyleSheet("border-left:36px solid "+b->text()+";padding:5px;");
+        timer.start(100);
+    };
+    for(auto* b:{&primary,&second})connect(b,&QPushButton::clicked,&d,[&,b]{
+        auto& target=b==&primary?ink:accent;
+        auto c=QColorDialog::getColor(target,&d);if(c.isValid()){target=c;update();}
+    });
+    connect(&style,&QComboBox::currentIndexChanged,&d,update);
+    for(auto* b:{&dx,&dy})connect(b,&QSpinBox::valueChanged,&d,update);
+    form.addRow(new QLabel("Creates independent editable text layers."));
+    QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);form.addRow(&buttons);
+    connect(&buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);
+    connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    update();if(d.exec()!=QDialog::Accepted)return;
+    std::vector<std::unique_ptr<cmd::ICommand>> steps;
+    auto index=at;
+    for(auto& layer:copies()){
+        auto key=layer.common.id;
+        steps.push_back(std::make_unique<cmd::AddLayerCommand>(std::move(layer)));
+        steps.push_back(std::make_unique<cmd::ReorderLayerCommand>(key,index++));
+    }
+    auto result=dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Type echo",std::move(steps)),false);
+    if(!result)statusBar()->showMessage(QString::fromStdString(result.error().message),5000);
+    refresh_panels();canvas_->update();
+}
+
 void MainWindow::insert_layer(doc::Layer layer) {
     auto id = layer.common.id;
     auto added = dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(layer)));
@@ -667,7 +741,7 @@ void MainWindow::build_library() {
     shortcut(1,0,"Bézier","Select a vector to adjust its control points",&MainWindow::bezier_lab);
     shortcut(1,1,"Image lab","Select a raster to refine its mask or colour",&MainWindow::image_lab);
     heading("ELEMENTS");
-    auto* browse=new QPushButton("Browse 5,620 vectors…");
+    auto* browse=new QPushButton("Browse 5,720 vectors…");
     connect(browse,&QPushButton::clicked,this,&MainWindow::asset_browser);
     layout->addWidget(browse);
     auto* elements=new QHBoxLayout;
@@ -801,7 +875,9 @@ void MainWindow::build_library() {
     auto* publish=new QPushButton("Update library artwork…");
     layout->addWidget(linked);
     layout->addWidget(publish);
-    auto transfer=[this](bool write){
+    auto* refreshAll=new QPushButton("Refresh matching copies…");
+    layout->addWidget(refreshAll);
+    auto transfer=[this](bool write,bool all=false){
         auto id=canvas_->selected_layer();
         auto* layer=id?doc_.find_layer(*id):nullptr;
         auto* ref=layer?layer->common.extra_metadata.find("libraryAsset"):nullptr;
@@ -829,7 +905,24 @@ void MainWindow::build_library() {
             target.common.visible=common.visible;
             target.common.clipping_base_id=common.clipping_base_id;
         };
-        if(write){
+        if(all){
+            std::vector<std::unique_ptr<cmd::ICommand>> steps;
+            for(auto key:doc_.root_layer_ids){
+                auto& current=doc_.layers.at(key);
+                auto* link=current.common.extra_metadata.find("libraryAsset");
+                if(current.common.lock_flags||!link||!link->is_string()||link->as_string()!=ref->as_string())continue;
+                auto next=current.snapshot();
+                replace(next,stored);next.common.extra_metadata["libraryAsset"]=name.toStdString();
+                steps.push_back(std::make_unique<LayerEdit>(std::move(next),"Refresh linked artwork"));
+            }
+            if(steps.empty())return;
+            if(QMessageBox::question(this,"Refresh matching copies",
+                QString("Replace local edits on %1 unlocked top-level copies on this page?").arg(steps.size()),
+                QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+            auto result=dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Refresh linked artwork",std::move(steps)),false);
+            if(!result)statusBar()->showMessage(QString::fromStdString(result.error().message),5000);
+            refresh_panels();canvas_->update();
+        }else if(write){
             if(QMessageBox::question(this,"Update library artwork",
                 "Replace the saved artwork for "+assets_->itemText(assets_->findData(name))+"? Other documents can refresh this link.",
                 QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
@@ -842,6 +935,7 @@ void MainWindow::build_library() {
             },"Refresh linked layer");
         }
     };
+    connect(refreshAll,&QPushButton::clicked,this,[transfer]{transfer(false,true);});
     connect(linked,&QPushButton::clicked,this,[transfer]{transfer(false);});
     connect(publish,&QPushButton::clicked,this,[transfer]{transfer(true);});
     layout->addStretch();

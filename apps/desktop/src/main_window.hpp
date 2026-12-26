@@ -65,6 +65,8 @@ private:
     void repeat_dialog();
     bool repeat_grid(int columns,int rows,double gap);
     void arrange_selection(int op);
+    bool space_selection(bool vertical,bool centres);
+    void type_echo();
     void filter_layers();
     QLineEdit* layer_filter_=nullptr;
     QToolButton* tool_picker_=nullptr;

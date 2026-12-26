@@ -32,11 +32,15 @@ const QStringList lineIcons={"Parcel","Delivery","Payment","Invoice","Cart","Bri
     "Diya","Wedding rings","Cake","Microphone","Music","Sailboat","Leaf","Blossom",
     "Loom","Drum","Trim","Registration","Process inks","Pen nib","Ruler","Photograph"};
 const QStringList scenes={"Loktak","Phanek","Ima market","Pung","Union","Festival light",
-    "Storybook","Academy","Press","Shipping","Tea hills","Soundwave"};
+    "Storybook","Academy","Press","Shipping","Tea hills","Soundwave",
+    "Dawn","Base camp","Camera","Skyline","Arch","Thread","Postage","Prize","Garden","Kite"};
 const QStringList keywords={"manipur lake water landscape ꯂꯣꯛꯇꯥꯛ","manipur textile weave cloth ꯐꯅꯦꯛ",
     "manipur imphal shopping keithel shop ꯀꯩꯊꯦꯜ","manipur music drum ꯄꯨꯡ","rings wedding invitation বিয়ে शादी",
     "diya lamp दीपक প্রদীপ","book publishing education school বই पुस्तक ꯂꯥꯏꯔꯤꯛ","school education university বিদ্যালয় विद्यालय",
-    "print publishing inks press","package box delivery shop","tea garden landscape nature","music concert audio"};
+    "print publishing inks press","package box delivery shop","tea garden landscape nature","music concert audio",
+    "sunrise समुद्र সূর্য sunshine","travel camping mountain पहाड़ পাহাড়","photo lens ছবি फोटो",
+    "city building शहर শহর","window architecture","tailor sewing craft textile","stamp mail letter",
+    "award medal winner","plant flower pot ফুল फूल","festival पतंग ঘুড়ি"};
 constexpr int sceneStart=legacyCount+32;
 int total(){return sceneStart+int(scenes.size())*10;}
 int collection(int i){
@@ -243,6 +247,65 @@ void illustration(int family,int v,Add add){
             double h=15+57*std::abs(std::sin((j+1)*1.7));
             rect(8+j*84/n,50-h/2,57/n,h,j%3);
         }break;
+    case 12: // Dawn
+        for(int j=0;j<=n;++j){
+            double a=j*std::numbers::pi/n;
+            poly({{50+28*std::cos(a),55-28*std::sin(a)},{50+41*std::cos(a),55-41*std::sin(a)}},2,3);
+        }
+        ellipse(50,55,46,46,1);rect(6,54,88,6,0);
+        for(int j=0;j<4;++j)rect(11+j*6,64+7*j,78-12*j,4,j%2);
+        break;
+    case 13: // Base camp
+        ellipse(72,24,17+n,17+n,2);
+        poly({{4,69},{33,16},{66,69}},1);
+        poly({{24,33},{33,16},{44,34},{35,30},{31,35}},2);
+        poly({{17,86},{50,38},{86,86}},0);
+        poly({{50-n,86},{50,54},{50+n,86}},2);
+        break;
+    case 14: // Camera
+        rect(7,30,86,52,0);rect(17,21,12,8,2);rect(37,18,29,14,0);
+        ellipse(50,55,46,46,1);ellipse(50,55,18+n,18+n,0);
+        ellipse(45,50,8,8,2);rect(75,36,11,5,2);
+        break;
+    case 15: // Skyline
+        ellipse(68,28,36,36,2);
+        for(int j=0;j<n;++j){
+            double h=26+std::fmod(j*29.+n*5,51.);
+            rect(6+j*88/n,88-h,82/n,h,j%2);
+            for(int k=1;k*10<h-5;++k)rect(6+(j*88+19)/n,88-h+k*10,44/n,4,2);
+        }break;
+    case 16: // Arch
+        ellipse(50,42,70,70,0);rect(15,42,70,48,0);
+        ellipse(50,42,54,54,1);rect(23,42,54,48,1);
+        ellipse(38+n,34,20,20,2);
+        for(int j=0;j<n;++j)rect(23,53+j*37/n,54,16/n,0);
+        rect(47,15,6,75,0);
+        break;
+    case 17: // Thread
+        rect(24,17,52,66,1);ellipse(50,82,71,18,0);
+        for(int j=0;j<n;++j)poly({{24,30+j*46/n},{76,23+j*46/n}},2,18/n);
+        ellipse(50,18,71,18,0);ellipse(50,18,22,8,2);
+        break;
+    case 18: // Post
+        rect(17,13,66,74,0);
+        for(int j=0;j<n;++j)for(int x:{17,83})ellipse(x,16+(j+.5)*68/n,10,52/n,0);
+        rect(23,19,54,62,2);rosette(50,45,20);
+        rect(30,70,40,4,0);break;
+    case 19: // Prize
+        for(double s:{-1.,1.})poly({{50,52},{50+s*21,47},{50+s*34,91},{50+s*19,84},{50+s*11,94}},1);
+        ellipse(50,36,61,61,0);ellipse(50,36,51,51,2);rosette(50,36,20);break;
+    case 20: // Garden
+        rect(48,31,4,37,0);
+        ellipse(38,49,23,10,1);ellipse(62,55,23,10,1);rosette(50,25,19);
+        poly({{25,65},{75,65},{67,92},{33,92}},0);rect(21,62,58,8,2);
+        for(int j=0;j<n;++j)ellipse(34+(j+.5)*32/n,80,22/n,6,1);
+        break;
+    case 21: // Kite
+        poly({{50,5},{85,35},{50,68},{15,35}},0);
+        poly({{50,5},{50,35},{15,35}},1);poly({{50,35},{85,35},{50,68}},2);
+        poly({{50,68},{40,78},{60,88},{46,95}},0,2);
+        for(int j=0;j<n;++j)ellipse(50,11+j*50/n,3,22/n,2);
+        break;
     }
 }
 QPainterPath pictogram(int i){
@@ -374,7 +437,7 @@ void MainWindow::asset_browser(){
     layout.addWidget(heading);
     QColor colour=ink_;
     auto* bar=new QHBoxLayout;layout.addLayout(bar);
-    QLineEdit search;search.setPlaceholderText("Search 5,620 vectors · Try Manipur, शादी or print");
+    QLineEdit search;search.setPlaceholderText("Search 5,720 vectors · Try Manipur, शादी or print");
     QComboBox filter;filter.addItems({"All collections","Favourites","Icons"});filter.addItems(series);filter.addItems(editions);filter.addItems(scenes);
     const int recentIndex=filter.count();
     filter.addItem("Recently inserted");
@@ -394,6 +457,7 @@ void MainWindow::asset_browser(){
     QLabel count;QPushButton fav,insert("Insert vector");
     insert.setObjectName("primary");
     QPushButton prev("Previous"),next("Next");
+    std::vector<QString> searchTerms(total());
     int page=0;
     constexpr int limit=48;
     bottom->addWidget(&count,1);bottom->addWidget(&prev);bottom->addWidget(&next);
@@ -431,17 +495,20 @@ void MainWindow::asset_browser(){
             const int family=collection(i);
             if(family>=0&&category==0&&grouped.isChecked()&&seen.contains(family))continue;
             if(!query.isEmpty()){
-                auto tags=title(i).toLower();
-                if(i>=sceneStart)tags+=" "+keywords[(i-sceneStart)/10];
-                else if(family<0){
-                    tags+=" icon";
-                    if(i>=legacyCount+26)tags+=" print design";
-                    if(i>=legacyCount&&i<legacyCount+6)tags+=" shop business";
-                    if(tags.contains("wedding"))tags+=" invitation বিয়ে शादी";
-                }else if(i>=baseCount+studyCount)tags+=" border frame wedding invitation";
-                else if(family==12||family==0)tags+=" flower wedding invitation lotus পদ্ম कमल";
-                else if(family==5||family==13||family==14)tags+=" textile weaving craft";
-                tags=tags.normalized(QString::NormalizationForm_C);
+                auto& tags=searchTerms[i];
+                if(tags.isNull()){
+                    tags=title(i).toLower();
+                    if(i>=sceneStart)tags+=" "+keywords[(i-sceneStart)/10];
+                    else if(family<0){
+                        tags+=" icon";
+                        if(i>=legacyCount+26)tags+=" print design";
+                        if(i>=legacyCount&&i<legacyCount+6)tags+=" shop business";
+                        if(tags.contains("wedding"))tags+=" invitation বিয়ে शादी";
+                    }else if(i>=baseCount+studyCount)tags+=" border frame wedding invitation";
+                    else if(family==12||family==0)tags+=" flower wedding invitation lotus পদ্ম कमल";
+                    else if(family==5||family==13||family==14)tags+=" textile weaving craft";
+                    tags=tags.normalized(QString::NormalizationForm_C);
+                }
                 if(!std::all_of(query.begin(),query.end(),[&](auto& term){return tags.contains(term);}))continue;
             }
             seen.insert(family);
@@ -520,7 +587,7 @@ bool library_test(const QString& dir){
         auto layer=library_art(i,QColor("#38309f"),false);
         if(layer.vector.paths.empty())return false;
         for(auto& path:layer.vector.paths)if(path.segments.empty()||(!path.stroke&&!path.fill))return false;
-        if(dir.isEmpty()||(i<legacyCount&&qEnvironmentVariableIsSet("OMEGA_NEW_VECTORS_ONLY")))continue;
+        if(dir.isEmpty()||(i<sceneStart+120&&qEnvironmentVariableIsSet("OMEGA_NEW_VECTORS_ONLY")))continue;
         auto art=doc::Document::create_from_physical(layer.common.name,{100,100,PhysicalUnit::Pixels},96,96);
         art.root_layer_ids.push_back(layer.common.id);art.layers.emplace(layer.common.id,std::move(layer));
         auto file=QDir(dir).filePath(title(i)+".svg");
