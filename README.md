@@ -2,6 +2,14 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 10
+
+**Paint a filter mask** — Select a photo and press Ctrl+Alt+P. Set an adjustment, open Mask and click + Brush. Drag across the preview. Each stroke is editable as a region. Combine up to 32 shapes and strokes per filter with Add, Subtract or Intersect. Use Show mask to see the combined coverage. Earlier builds can ignore the extra regions and brush paths. Keep a copy and send rendered exports to recipients using older versions.
+
+**Rendered node previews** — Press A on a vector, select anchors and choose Path → Transform selected anchors. Inspect fills, strokes and surrounding artwork on the canvas and in the dialog. Compare outlines adds the original and proposed geometry. Cancel discards the proposal. OK records one edit.
+
+[RC10 acceptance checks and limitations](docs/RC10-acceptance.md)
+
 ## 1.0.0 release candidate 9
 
 **Per-filter masks** — Select a photo layer, press Ctrl+Alt+P and open Mask. Drag on the preview to place a mask. Choose an ellipse, rectangle or linear gradient. Invert the affected area or turn on Show mask to inspect coverage. Older releases ignore these masks and can apply the adjustment across the layer. Keep original files and share a rendered export with older clients.

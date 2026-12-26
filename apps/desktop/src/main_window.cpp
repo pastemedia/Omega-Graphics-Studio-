@@ -553,7 +553,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC9\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC10\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1910,6 +1910,8 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         if(commits!=5 || paths[0].segments.size()!=2)return false;
         commits=0;
         paths.push_back(tools::make_rectangle({200,200,300,200}));
+        paths.back().fill=doc::FillStyle{{.12f,.52f,.72f,1.f}};
+        paths.back().stroke=doc::StrokeStyle{{.05f,.16f,.28f,1.f},6.};
         probe.edit_nodes(CanvasViewportWidget::NodeAction::Next);
         probe.edit_nodes(CanvasViewportWidget::NodeAction::All);
         key(Qt::Key_Up);
@@ -1924,16 +1926,26 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         });
         probe.edit_nodes(Action::Transform);
         if(commits!=1||!near(paths[1].segments[0].x1,200))return false;
-        QTimer::singleShot(0,&probe,[]{
+        bool previewVerified=false;
+        QTimer::singleShot(0,&probe,[&]{
             if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                auto* view=dialog->findChild<QLabel*>("renderedTransform");
+                const auto original=view->pixmap().toImage();
                 if(auto* angle=dialog->findChild<QDoubleSpinBox*>("nodeAngle"))angle->setValue(90);
-                const auto capture=qEnvironmentVariable("OMEGA_NODE_CAPTURE");
-                if(!capture.isEmpty())dialog->grab().save(capture);
-                dialog->accept();
+                QTimer::singleShot(90,dialog,[&,original,view,dialog]{
+                    auto rotated=view->pixmap().toImage();
+                    auto ink=[](QColor c){return c.blue()>c.red()+60;};
+                    previewVerified=commits==1&&near(paths[1].segments[0].x1,200)&&
+                        ink(original.pixelColor(157,79))&&ink(rotated.pixelColor(157,79))&&
+                        ink(original.pixelColor(218,79))&&!ink(rotated.pixelColor(218,79));
+                    const auto capture=qEnvironmentVariable("OMEGA_NODE_CAPTURE");
+                    if(!capture.isEmpty())dialog->grab().save(capture);
+                    dialog->accept();
+                });
             }
         });
         probe.edit_nodes(Action::Transform);
-        if(commits!=2 || !near(paths[1].segments[0].x1,400) || !near(paths[1].segments[0].y1,-1))return false;
+        if(!previewVerified || commits!=2 || !near(paths[1].segments[0].x1,400) || !near(paths[1].segments[0].y1,-1))return false;
         probe.edit_nodes(Action::DistributeX);
         probe.edit_nodes(Action::DistributeY);
         probe.edit_nodes(Action::Symmetric);

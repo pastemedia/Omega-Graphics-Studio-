@@ -19,6 +19,7 @@
 #include "safe_output.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include <QSaveFile>
+#include <QStackedWidget>
 #include <QTemporaryDir>
 #include "editions.hpp"
 #include "suite_paths.hpp"
@@ -986,6 +987,16 @@ bool MainWindow::suite_tests(){
                 press("Duplicate");ev->setValue(-1);
                 dialog->findChild<QComboBox*>("filterShape")->setCurrentIndex(1);
                 dialog->findChild<QSpinBox*>("Feather %")->setValue(42);
+                dialog->findChild<QTabWidget*>()->setCurrentIndex(3);
+                press("+ Brush");
+                dialog->findChild<QComboBox*>("regionOperation")->setCurrentIndex(1);
+                auto* view=static_cast<PhotoView*>(dialog->findChild<QLabel*>("filterView"));
+                view->pointer({.2,.5},true);
+                view->pointer({.8,.5},false);
+                view->pointer({.5,.7},true);
+                press("Move up");
+                press("Delete");
+                dialog->findChild<QComboBox*>("filterRegions")->setCurrentIndex(0);
                 QTimer::singleShot(0,dialog,[]{
                     if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
                         input->setTextValue("ঊষা • ꯅꯣꯡ • रंग");input->accept();
@@ -1005,6 +1016,8 @@ bool MainWindow::suite_tests(){
     if(filters.items.size()!=2||filters.items[0].grade.exposure_ev!=.5||
        filters.items[1].grade.exposure_ev!=-1||filters.items[1].mask.shape!=1||
        filters.items.front().mask.shape||filters.items[1].mask.soft!=42||
+       filters.items[1].mask.additional.size()!=1||filters.items[1].mask.additional[0].stroke.size()!=2||
+       filters.items[1].mask.additional[0].operation!=1||
        sourceTile!=doc_.layers.at(uid).raster.tiles.get_tile({0,0})||
        !undo_.undo(doc_)||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
     bool recalled=false;
@@ -1021,7 +1034,7 @@ bool MainWindow::suite_tests(){
                 for(auto* box:dialog->findChildren<QComboBox*>())if(box->accessibleName()=="Filter order"){
                     recalled=recalled&&box->count()==2;
                     box->setCurrentIndex(0);
-                    recalled=recalled&&exposure->value()==-1&&
+                    recalled=recalled&&dialog->findChild<QComboBox*>("filterRegions")->count()==2&&exposure->value()==-1&&
                         dialog->findChild<QComboBox*>("filterShape")->currentIndex()==1;
                 }
             }

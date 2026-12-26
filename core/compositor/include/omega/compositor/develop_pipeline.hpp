@@ -14,14 +14,39 @@
 
 namespace omega::compositor {
 
-// Lightroom-class non-destructive tonal, color, split-tone, and vignette parameters.
-struct FilterMask {
-    int shape=0; // none, ellipse, rectangle, linear gradient
+struct MaskRegion {
+    static constexpr size_t pointLimit=512;
+    int shape=0; // full, ellipse, rectangle, linear gradient, brush
+    int operation=0; // add, subtract, intersect
     double cx=50,cy=50,rx=35,ry=35,soft=30,angle=0;
     bool inverse=false;
+    std::vector<DocumentCoord> stroke; // fractional positions in the source frame
+};
+
+struct FilterMask : MaskRegion {
+    static constexpr size_t limit=32;
     Rect2d frame{0,0,1,1};
-    Transform2d sampling(const Transform2d& deviceToLayer) const;
-    double coverage(DocumentCoord p) const;
+    std::vector<MaskRegion> additional;
+    bool active() const {return shape||!additional.empty();}
+};
+
+// Prepared once per render pass. Branch bounds skip distant parts of a stroke.
+class MaskSampler {
+    struct Branch {
+        double left,top,right,bottom;
+        size_t begin,end,next;
+    };
+    struct Part {
+        MaskRegion region;
+        Transform2d map;
+        std::vector<Branch> branches;
+        void index(size_t begin,size_t end);
+        double coverage(double x,double y) const;
+    };
+    std::vector<Part> parts_;
+public:
+    MaskSampler(const FilterMask* mask,Transform2d deviceToLayer);
+    double coverage(double x,double y) const;
 };
 
 struct DevelopSettings {

@@ -26,18 +26,34 @@ struct PhotoRecipe {
         if (auto v=json.find("zone")) recipe.zone=int(std::clamp(v->as_number(0),0.,3.));
         if (auto v=json.find("enabled")) recipe.enabled=v->as_bool(true);
         if(auto obj=json.find("filterMask");obj&&obj->is_object()){
-            auto& m=recipe.mask;
-            auto number=[&](const char* key,double fallback,double lo,double hi){
-                auto v=obj->find(key);
-                return v?std::clamp(v->as_number(fallback),lo,hi):fallback;
+            auto readRegion=[](const JsonValue* obj,MaskRegion& m){
+                auto number=[&](const char* key,double fallback,double lo,double hi){
+                    auto v=obj->find(key);
+                    return v?std::clamp(v->as_number(fallback),lo,hi):fallback;
+                };
+                m.shape=int(number("shape",0,0,4));
+                m.cx=number("cx",50,0,100);m.cy=number("cy",50,0,100);
+                m.rx=number("rx",35,1,150);m.ry=number("ry",35,1,150);
+                m.soft=number("soft",30,0,100);m.angle=number("angle",0,-180,180);
+                if(auto v=obj->find("inverse"))m.inverse=v->as_bool(false);
+                m.operation=int(number("operation",0,0,2));
+                if(auto data=obj->find("stroke");m.shape==4&&data&&data->is_array()){
+                    const auto& points=data->as_array();
+                    for(size_t i=1;i<points.size()&&m.stroke.size()<MaskRegion::pointLimit;i+=2)
+                        m.stroke.push_back({std::clamp(points[i-1].as_number(),-1.e8,1.e8),
+                                            std::clamp(points[i].as_number(),-1.e8,1.e8)});
+                }
+                return Rect2d{number("x",0,-1e8,1e8),number("y",0,-1e8,1e8),
+                              number("w",1,1,1e8),number("h",1,1,1e8)};
             };
-            m.shape=int(number("shape",0,0,3));
-            m.cx=number("cx",50,0,100);m.cy=number("cy",50,0,100);
-            m.rx=number("rx",35,1,150);m.ry=number("ry",35,1,150);
-            m.soft=number("soft",30,0,100);m.angle=number("angle",0,-180,180);
-            if(auto v=obj->find("inverse"))m.inverse=v->as_bool(false);
-            m.frame={number("x",0,-1e8,1e8),number("y",0,-1e8,1e8),
-                     number("w",1,1,1e8),number("h",1,1,1e8)};
+            auto& mask=recipe.mask;
+            mask.frame=readRegion(obj,mask);
+            if(auto more=obj->find("regions");more&&more->is_array()){
+                for(const auto& region:more->as_array()){
+                    if(mask.additional.size()+1>=FilterMask::limit)break;
+                    if(region.is_object())readRegion(&region,mask.additional.emplace_back());
+                }
+            }
         }
         return recipe;
     }
@@ -46,11 +62,29 @@ struct PhotoRecipe {
         j["amount"]=amount;
         j["zone"]=zone;
         j["enabled"]=enabled;
-        if(mask.shape){
-            auto obj=JsonValue::make_object();
-            obj["shape"]=mask.shape;obj["cx"]=mask.cx;obj["cy"]=mask.cy;
-            obj["rx"]=mask.rx;obj["ry"]=mask.ry;obj["soft"]=mask.soft;
-            obj["angle"]=mask.angle;obj["inverse"]=mask.inverse;
+        if(mask.active()){
+            auto encode=[](const MaskRegion& r){
+                auto obj=JsonValue::make_object();
+                obj["shape"]=r.shape;obj["cx"]=r.cx;obj["cy"]=r.cy;
+                obj["rx"]=r.rx;obj["ry"]=r.ry;obj["soft"]=r.soft;
+                obj["angle"]=r.angle;obj["inverse"]=r.inverse;
+                obj["operation"]=r.operation;
+                if(r.shape==4){
+                    auto points=JsonValue::make_array();
+                    for(auto p:r.stroke){
+                        points.as_array().emplace_back(p.x);
+                        points.as_array().emplace_back(p.y);
+                    }
+                    obj["stroke"]=std::move(points);
+                }
+                return obj;
+            };
+            auto obj=encode(mask);
+            if(!mask.additional.empty()){
+                auto more=JsonValue::make_array();
+                for(const auto& r:mask.additional)more.as_array().push_back(encode(r));
+                obj["regions"]=std::move(more);
+            }
             obj["x"]=mask.frame.x;obj["y"]=mask.frame.y;
             obj["w"]=mask.frame.w;obj["h"]=mask.frame.h;
             j["filterMask"]=std::move(obj);
@@ -59,7 +93,7 @@ struct PhotoRecipe {
     }
     void apply(render::RenderSurface& image,Transform2d deviceToLayer={}) const {
         if (!enabled || amount<=0 || grade.is_identity()) return;
-        DevelopPipeline::apply(image,grade,float(amount/100),nullptr,zone,mask.shape?&mask:nullptr,deviceToLayer);
+        DevelopPipeline::apply(image,grade,float(amount/100),nullptr,zone,mask.active()?&mask:nullptr,deviceToLayer);
     }
 };
 

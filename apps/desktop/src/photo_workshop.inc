@@ -6,6 +6,7 @@ using compositor::PhotoStack;
 struct PhotoView : QLabel {
     std::function<void(QPointF,bool)> pointer;
     PhotoView(){
+        setObjectName("filterView");
         setFixedSize(456,316);
         setAlignment(Qt::AlignCenter);
         setCursor(Qt::CrossCursor);
@@ -161,12 +162,12 @@ void MainWindow::photo_lab(){
     field(toning,"split_highlight_sat","Light mix",0,100);
     const auto mapping=previewMapping(image,d.proxy,origin);
     const Rect2d bounds{double(origin.x()),double(origin.y()),double(image.width()),double(image.height())};
-    auto frame=original.mask.shape?original.mask.frame:bounds;
+    auto frame=original.mask.active()?original.mask.frame:bounds;
     auto* maskPage=tab("Mask");
     QComboBox shape;
     shape.setObjectName("filterShape");
     shape.setAccessibleName("Filter mask shape");
-    shape.addItems({"Full image","Ellipse","Rectangle","Linear gradient"});
+    shape.addItems({"Full image","Ellipse","Rectangle","Linear gradient","Brush"});
     shape.setCurrentIndex(original.mask.shape);
     maskPage->addRow("Shape",&shape);
     auto* cx=d.control(maskPage,"Centre X %",0,100,qRound(original.mask.cx));
@@ -178,6 +179,40 @@ void MainWindow::photo_lab(){
     QCheckBox invertMask("Invert"),overlay("Show mask");
     invertMask.setChecked(original.mask.inverse);
     maskPage->addRow(&invertMask,&overlay);
+    using Region=compositor::MaskRegion;
+    auto regions=original.mask;
+    size_t selectedRegion=0;
+    auto currentRegion=[&]() -> Region& {
+        return selectedRegion?regions.additional.at(selectedRegion-1):static_cast<Region&>(regions);
+    };
+    QWidget regionBar;
+    QVBoxLayout regionRows(&regionBar);
+    regionRows.setContentsMargins(0,0,0,0);
+    QHBoxLayout regionRow,regionActions;
+    regionRows.addLayout(&regionRow);
+    regionRows.addLayout(&regionActions);
+    QPushButton earlierRegion("Move up"),laterRegion("Move down");
+    earlierRegion.setToolTip("Move earlier in the mask. The first region remains the base.");
+    laterRegion.setToolTip("Move later in the mask");
+    regionRow.addWidget(new QLabel("Region"));
+    QComboBox regionList,operation;
+    regionList.setObjectName("filterRegions");
+    regionList.setAccessibleName("Mask regions in processing order");
+    regionList.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    regionList.setMinimumContentsLength(9);
+    operation.setAccessibleName("Combine region");
+    operation.setObjectName("regionOperation");
+    operation.addItems({"Add","Subtract","Intersect"});
+    QPushButton addRegion("+ Shape"),brushRegion("+ Brush"),removeRegion("Delete");
+    addRegion.setToolTip("Add an ellipse, then choose its shape");
+    brushRegion.setToolTip("Paint with the mouse. Each drag creates a separate region.");
+    removeRegion.setToolTip("Remove the selected region");
+    regionRow.addWidget(&regionList,1);regionRow.addWidget(&operation);
+    for(auto* button:{&addRegion,&brushRegion,&earlierRegion,&laterRegion,&removeRegion}){
+        button->setAutoDefault(false);
+        regionActions.addWidget(button);
+    }
+
     auto* mix=new QFormLayout;d.right.addLayout(mix);
     QComboBox zone;zone.addItems({"All tones","Shadows","Midtones","Highlights"});
     zone.setCurrentIndex(original.zone);mix->addRow("Range",&zone);
@@ -194,15 +229,22 @@ void MainWindow::photo_lab(){
         j["exposure_ev"]=ev->value();j["amount"]=amount->value();
         j["zone"]=zone.currentIndex();j["enabled"]=enabled.isChecked();
         auto step=PhotoRecipe::read(j);
-        auto& m=step.mask;
+        auto& m=currentRegion();
         m.shape=shape.currentIndex();m.cx=cx->value();m.cy=cy->value();
         m.rx=rx->value();m.ry=ry->value();m.angle=angle->value();m.soft=soft->value();
-        m.inverse=invertMask.isChecked();m.frame=frame;
+        m.operation=selectedRegion?operation.currentIndex():0;
+        m.inverse=invertMask.isChecked();
+        regions.frame=frame;
+        step.mask=regions;
         return step;
     };
     HistogramWidget previewHistogram;
     previewHistogram.setFixedHeight(82);previewHistogram.setToolTip("Corrected preview before the mask. Transparent pixels excluded.");
-    d.left.addWidget(&previewHistogram);
+    auto* accessory=new QStackedWidget;
+    accessory->setFixedHeight(82);
+    accessory->addWidget(&previewHistogram);
+    accessory->addWidget(&regionBar);
+    d.left.addWidget(accessory);
     // Keep the input of the selected filter in premultiplied form.
     // Earlier filters do not change during a slider drag.
     QImage input=d.proxy;
@@ -220,7 +262,7 @@ void MainWindow::photo_lab(){
                     g.temperature||g.tint?"Balance":
                     g.saturation||g.vibrance?"Colour":
                     g.split_shadow_sat||g.split_highlight_sat?"Split tone":"Tone";
-                if(f.mask.shape)name+=" · Mask";
+                if(f.mask.active())name+=" · Mask";
                 if(!f.enabled)name+=" · Off";
                 else if(f.zone)name+=" · "+zone.itemText(f.zone);
                 steps.addItem(QString("%1/%2   %3").arg(i+1).arg(stack.items.size()).arg(name));
@@ -234,10 +276,40 @@ void MainWindow::photo_lab(){
         }
         const auto& mask=stack.items[active].mask;
         const bool masking=tabs.currentIndex()==3;
-        for(auto* control:{cx,cy,rx,ry,angle,soft})
-            control->parentWidget()->setEnabled(mask.shape&&!(mask.shape==3&&(control==ry||control==soft)));
-        invertMask.setEnabled(mask.shape!=0);overlay.setEnabled(mask.shape!=0);
-        const auto sample=mask.sampling(mapping);
+        accessory->setCurrentIndex(masking?1:0);
+        earlierRegion.setEnabled(selectedRegion>1);
+        laterRegion.setEnabled(selectedRegion>0&&selectedRegion<mask.additional.size());
+        const auto& part=currentRegion();
+        const bool brush=part.shape==4;
+        {
+            QSignalBlocker lock(regionList);
+            regionList.clear();
+            for(size_t i=0;i<=mask.additional.size();++i){
+                const Region& r=i?mask.additional[i-1]:static_cast<const Region&>(mask);
+                QString text=QString("%1 · %2").arg(i+1).arg(shape.itemText(r.shape));
+                if(i)text+=" · "+operation.itemText(r.operation);
+                else text+=" · Base";
+                regionList.addItem(text);
+                regionList.setItemData(int(i),i?operation.itemText(r.operation):"Base region",Qt::ToolTipRole);
+            }
+            regionList.setCurrentIndex(int(selectedRegion));
+        }
+        operation.setEnabled(selectedRegion!=0);
+        bool room=mask.additional.size()+1<compositor::FilterMask::limit;
+        addRegion.setEnabled(room);brushRegion.setEnabled(room);
+        removeRegion.setEnabled(mask.active());
+        for(auto* control:{cx,cy,rx,ry,angle,soft}){
+            bool show=!(part.shape==3&&(control==ry||control==soft))&&
+                      !(brush&&control!=rx&&control!=soft);
+#if QT_VERSION >= QT_VERSION_CHECK(6,4,0)
+            maskPage->setRowVisible(control->parentWidget(),show);
+#endif
+            control->parentWidget()->setEnabled(show&&part.shape);
+        }
+        if(auto* label=qobject_cast<QLabel*>(maskPage->labelForField(rx->parentWidget())))
+            label->setText(brush?"Brush %":"Radius X %");
+        invertMask.setEnabled(part.shape!=0);overlay.setEnabled(mask.active());
+        const compositor::MaskSampler sample(&mask,mapping);
         auto output=corrected(input,stack,mapping,active);
         compositor::HistogramData bins;
         int white=0,black=0,total=0;
@@ -253,8 +325,8 @@ void MainWindow::photo_lab(){
                 bool lo=std::max({p[0],p[1],p[2]})==0;
                 white+=hi;black+=lo;
                 if(split.isChecked()&&x<output.width()/2)std::copy_n(before+4*x,4,p);
-                else if(masking&&mask.shape&&overlay.isChecked()){
-                    double blend=.65*mask.coverage(sample.map_point(x+.5,y+.5));
+                else if(masking&&mask.active()&&overlay.isChecked()){
+                    double blend=.65*sample.coverage(x+.5,y+.5);
                     for(int k=0;k<3;++k)p[k]=uchar(qRound(p[k]*(1-blend)+(k==0?30:235)*blend));
                 }
                 else if(clipping.isChecked()&&(hi||lo)){p[0]=hi?255:30;p[1]=45;p[2]=hi?45:255;}
@@ -266,14 +338,78 @@ void MainWindow::photo_lab(){
         bins.clipped_highlights_pct=100.*white/std::max(1,total);
         previewHistogram.set_histogram(bins);
         d.show_image(output);
-        d.note.setText((masking?QString("Drag to place the mask. Show mask marks its area in cyan."):
+        d.note.setText((masking?(brush?QString("Paint on the image · %1/32 regions · Radius as % of short side").arg(regionList.count()):
+            QString("Drag to place the region. Cyan shows combined coverage.")):
             QString("Click neutral grey for white balance. Preview before the layer mask."))+QString("\nBlack %1%   ·   Clipped channels %2%   ·   Original pixels retained")
             .arg(100.*black/std::max(1,total),0,'f',2).arg(100.*white/std::max(1,total),0,'f',2));
     };
     connect(&d.debounce,&QTimer::timeout,&d,refresh);
     for(auto* b:{&split,&clipping,&enabled,&overlay,&invertMask})connect(b,&QCheckBox::toggled,&d,refresh);
     connect(&zone,&QComboBox::currentIndexChanged,&d,refresh);
-    connect(&shape,&QComboBox::currentIndexChanged,&d,refresh);
+    auto displayRegion=[&]{
+        const auto& m=currentRegion();
+        shape.setCurrentIndex(m.shape);cx->setValue(qRound(m.cx));cy->setValue(qRound(m.cy));
+        rx->setValue(qRound(m.rx));ry->setValue(qRound(m.ry));angle->setValue(qRound(m.angle));
+        soft->setValue(qRound(m.soft));invertMask.setChecked(m.inverse);
+        operation.setCurrentIndex(selectedRegion?m.operation:0);
+    };
+    auto selectRegion=[&](size_t index){
+        loading=true;
+        selectedRegion=index;
+        displayRegion();
+        loading=false;
+        refresh();
+    };
+    connect(&operation,&QComboBox::currentIndexChanged,&d,refresh);
+    connect(&regionList,&QComboBox::currentIndexChanged,&d,[&](int index){
+        if(index<0||loading)return;
+        recipe();
+        selectRegion(size_t(index));
+    });
+    auto appendRegion=[&](Region r){
+        recipe();
+        if(!regions.active()){
+            static_cast<Region&>(regions)=std::move(r);
+            selectRegion(0);
+        }else{
+            if(regions.additional.size()+1>=compositor::FilterMask::limit)return false;
+            regions.additional.push_back(std::move(r));
+            selectRegion(regions.additional.size());
+        }
+        return true;
+    };
+    connect(&addRegion,&QPushButton::clicked,&d,[&]{
+        Region r;r.shape=1;r.rx=20;r.ry=20;
+        appendRegion(r);
+    });
+    connect(&brushRegion,&QPushButton::clicked,&d,[&]{
+        Region r;r.shape=4;r.rx=5;
+        appendRegion(r);
+    });
+    for(auto* button:{&earlierRegion,&laterRegion}){
+        connect(button,&QPushButton::clicked,&d,[&,button]{
+            recipe();
+            if(!selectedRegion)return;
+            size_t next=button==&earlierRegion?selectedRegion-1:selectedRegion+1;
+            if(!next||next>regions.additional.size())return;
+            std::swap(regions.additional[selectedRegion-1],regions.additional[next-1]);
+            selectRegion(next);
+        });
+    }
+    connect(&removeRegion,&QPushButton::clicked,&d,[&]{
+        recipe();
+        if(regions.additional.empty())regions={};
+        else{
+            if(!selectedRegion)static_cast<Region&>(regions)=regions.additional.front();
+            regions.additional.erase(regions.additional.begin()+std::ptrdiff_t(selectedRegion?selectedRegion-1:0));
+        }
+        selectRegion(std::min(selectedRegion,regions.additional.size()));
+    });
+    connect(&shape,&QComboBox::currentIndexChanged,&d,[&](int index){
+        if(loading)return;
+        if(index==4&&currentRegion().stroke.empty())rx->setValue(5);
+        refresh();
+    });
     connect(&tabs,&QTabWidget::currentChanged,&d,refresh);
     auto neutral=[&](double r,double g,double b){
         if(std::min({r,g,b})<1)return;
@@ -282,8 +418,32 @@ void MainWindow::photo_lab(){
         tint->setValue(qRound(100*scale*(.5/r+.5/b-1/g)/.22));
         tabs.setCurrentIndex(1);enabled.setChecked(true);
     };
-    d.view.pointer=[&](QPointF p,bool){
+    bool strokeBlocked=false;
+    d.view.pointer=[&](QPointF p,bool first){
         if(tabs.currentIndex()==3){
+            if(shape.currentIndex()==4){
+                if(first){
+                    strokeBlocked=false;
+                    if(!currentRegion().stroke.empty()){
+                        Region next=currentRegion();
+                        next.stroke.clear();
+                        if(!appendRegion(std::move(next)))strokeBlocked=true;
+                    }
+                }
+                if(strokeBlocked){d.note.setText("32 regions reached. Delete a region to continue.");return;}
+                auto& points=currentRegion().stroke;
+                DocumentCoord q{(origin.x()+p.x()*image.width()-frame.x)/frame.w,
+                                (origin.y()+p.y()*image.height()-frame.y)/frame.h};
+                if(!points.empty()&&std::hypot((q.x-points.back().x)*d.proxy.width(),
+                   (q.y-points.back().y)*d.proxy.height())<1)return;
+                if(points.size()==Region::pointLimit){
+                    for(size_t i=1;i<points.size()/2;++i)points[i]=points[2*i];
+                    points.resize(points.size()/2);
+                }
+                points.push_back(q);
+                if(!d.debounce.isActive())d.debounce.start(25);
+                return;
+            }
             if(!shape.currentIndex())shape.setCurrentIndex(1);
             cx->setValue(qRound(100*(origin.x()+p.x()*image.width()-frame.x)/frame.w));
             cy->setValue(qRound(100*(origin.y()+p.y()*image.height()-frame.y)/frame.h));
@@ -335,11 +495,10 @@ void MainWindow::photo_lab(){
     auto restore=[&](const PhotoRecipe& setting,bool preserveFrame=false){
         loading=true;
         params=setting.json();
-        auto m=setting.mask;
-        frame=preserveFrame&&m.shape?m.frame:bounds;
-        shape.setCurrentIndex(m.shape);cx->setValue(qRound(m.cx));cy->setValue(qRound(m.cy));
-        rx->setValue(qRound(m.rx));ry->setValue(qRound(m.ry));angle->setValue(qRound(m.angle));
-        soft->setValue(qRound(m.soft));invertMask.setChecked(m.inverse);
+        regions=setting.mask;
+        selectedRegion=0;
+        frame=preserveFrame&&regions.active()?regions.frame:bounds;
+        displayRegion();
         for(auto& [k,box]:controls)box->setValue(qRound(params.find(k)->as_number()));
         ev->setValue(setting.grade.exposure_ev);
         amount->setValue(qRound(setting.amount));zone.setCurrentIndex(setting.zone);
@@ -414,7 +573,7 @@ void MainWindow::photo_lab(){
     };
     // A colour-only look should never silently remove a local restriction.
     auto loadLook=[&](PhotoRecipe setting){
-        const bool colourOnly=!setting.mask.shape;
+        const bool colourOnly=!setting.mask.active();
         if(colourOnly)setting.mask=recipe().mask;
         restore(setting,colourOnly);
     };
@@ -425,7 +584,7 @@ void MainWindow::photo_lab(){
         if(label.isValid()){
             if(auto* entry=looks.find(label.toString().toStdString())){
                 if(entry->find("following")){
-                    if((stack.items.size()>1||shape.currentIndex()||!recipe().grade.is_identity())&&
+                    if((stack.items.size()>1||regions.active()||!recipe().grade.is_identity())&&
                        QMessageBox::question(&d,"Load stack","Replace the current filters with this saved stack?",
                        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
                     stack=PhotoStack::read(*entry);
@@ -461,7 +620,7 @@ void MainWindow::photo_lab(){
     stack.items[active]=recipe();
     edit_layer(*id,[&](auto& layer){
         auto& data=layer.common.extra_metadata;
-        if(stack.items.size()==1&&!stack.items.front().mask.shape&&stack.items.front().grade.is_identity())data.as_object().erase(PhotoRecipe::key);
+        if(stack.items.size()==1&&!stack.items.front().mask.active()&&stack.items.front().grade.is_identity())data.as_object().erase(PhotoRecipe::key);
         else data[PhotoRecipe::key]=stack.json();
     },"Live colour");
 }
