@@ -2,6 +2,14 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 7
+
+**Live colour stacks** — Select an unlocked raster layer and press Ctrl+Alt+P. Add up to 12 ordered adjustments. Each step has its own tonal range, strength and enable switch. Compare with the original, move a filter earlier or later, then Apply. Save as stores the stack locally for reuse. RC6 displays only the first step. Keep copies for older versions.
+
+**Precision nodes** — Press A on a vector layer, select anchors with Shift-click and open Path in the context bar. Distribute anchors, transform a selection in document space, make handles symmetric or split a segment at an exact curve parameter.
+
+**Performance and validation** — [RC7 test notes](docs/RC7-acceptance.md) cover preview caching, the measured change in tonal processing, compatibility and remaining field checks.
+
 ## 1.0.0 release candidate 6
 
 **Linked campaigns** — Press Ctrl+Shift+N, choose Campaign sets and open a linked set. Use Studio → Sync campaign to preview shared copy, fit long headlines and apply a saved kit's palette. Select the fields and layouts to update. Changes take one undo per affected tab. Save the set with Pages → Save book. Previously independent RC5 layouts remain independent.

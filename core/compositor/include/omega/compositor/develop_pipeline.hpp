@@ -63,7 +63,7 @@ public:
 
     // Applies DevelopSettings non-destructively over a premultiplied RGBA8 surface.
     static void apply(render::RenderSurface& surface, const DevelopSettings& settings,
-                      float opacity = 1.0f, const render::RenderSurface* mask = nullptr);
+                      float opacity = 1.0f, const render::RenderSurface* mask = nullptr, int zone = 0);
 };
 
 } // namespace omega::compositor

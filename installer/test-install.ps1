@@ -38,7 +38,7 @@ if ($PSBoundParameters.ContainsKey('SigningThumbprint')) {
 }
 & $compiler @options "$PSScriptRoot\omega_graphics_studio.iss"
 if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }
-$setup = Get-Item "$output\OmegaGraphicsStudio-1.0.0-rc.6-win-x64-offline.exe"
+$setup = Get-Item "$output\OmegaGraphicsStudio-1.0.0-rc.7-win-x64-offline.exe"
 if ($SigningThumbprint) { Assert-OmegaSignature $setup.FullName }
 function Invoke-CheckedProgram([string]$file, [string]$arguments) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -NoNewWindow -Wait

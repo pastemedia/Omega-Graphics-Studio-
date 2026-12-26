@@ -107,7 +107,7 @@ public:
     void reset_document_state();
     void clear_selection();
     [[nodiscard]] bool has_selection() const noexcept;
-    enum class NodeAction { Next, All, Smooth, Corner, Split, Remove, Reverse, Toggle, Position, AlignX, AlignY, Nudge };
+    enum class NodeAction { Next, All, Smooth, Corner, Split, Remove, Reverse, Toggle, Position, AlignX, AlignY, DistributeX, DistributeY, Symmetric, Transform, SplitAt, Nudge };
     void edit_nodes(NodeAction action, double dx=0, double dy=0);
     void finish_pen_path(bool closed=false);
     void cancel_pen_path();

@@ -3,6 +3,7 @@
 #include "omega/compositor/develop_pipeline.hpp"
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace omega::compositor {
 // Stored in LayerCommon::extra_metadata. The isolated layer is premultiplied,
@@ -34,19 +35,36 @@ struct PhotoRecipe {
     }
     void apply(render::RenderSurface& image) const {
         if (!enabled || amount<=0 || grade.is_identity()) return;
-        if (!zone) {
-            DevelopPipeline::apply(image,grade,float(amount/100));
-            return;
+        DevelopPipeline::apply(image,grade,float(amount/100),nullptr,zone);
+    }
+};
+
+// The first step retains the original single-grade representation.
+struct PhotoStack {
+    static constexpr size_t limit=12;
+    std::vector<PhotoRecipe> items{PhotoRecipe{}};
+    static PhotoStack read(const JsonValue& j) {
+        PhotoStack result;
+        result.items.front()=PhotoRecipe::read(j);
+        if (auto more=j.find("following");more && more->is_array()) {
+            for (const auto& item:more->as_array()) {
+                if (result.items.size()>=limit) break;
+                if (item.is_object()) result.items.push_back(PhotoRecipe::read(item));
+            }
         }
-        render::RenderSurface mask(image.width,image.height);
-        for (size_t i=0;i+3<image.rgba8.size();i+=4) {
-            const auto* p=image.rgba8.data()+i;
-            if (!p[3]) continue;
-            const double y=std::min(1.,(54*p[0]+183*p[1]+19*p[2])/(256.*p[3]));
-            double w=zone==1?std::max(0.,1-2*y):zone==3?std::max(0.,2*y-1):1-std::abs(2*y-1);
-            mask.rgba8[i+3]=uint8_t(std::lround(255*w*w*(3-2*w)));
+        return result;
+    }
+    JsonValue json() const {
+        auto j=items.front().json();
+        if (items.size()>1) {
+            auto more=JsonValue::make_array();
+            for (size_t i=1;i<items.size();++i) more.as_array().push_back(items[i].json());
+            j["following"]=std::move(more);
         }
-        DevelopPipeline::apply(image,grade,float(amount/100),&mask);
+        return j;
+    }
+    void apply(render::RenderSurface& image) const {
+        for (const auto& step:items) step.apply(image);
     }
 };
 }

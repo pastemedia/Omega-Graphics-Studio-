@@ -265,7 +265,7 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
 
     if (layer.common.kind==doc::LayerKind::Raster) {
         if (const auto* recipe=layer.common.extra_metadata.find(PhotoRecipe::key))
-            PhotoRecipe::read(*recipe).apply(layer_surf);
+            PhotoStack::read(*recipe).apply(layer_surf);
     }
 
     if (layer_has_active_mask(layer) || clip_alpha != nullptr) {

@@ -550,7 +550,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC6\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC7\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1881,14 +1881,42 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         if(commits!=2 || paths[0].segments.size()!=3)return false;
         key(Qt::Key_Delete);
         if(commits!=3 || paths[0].segments.size()!=2)return false;
+        click(110,100);
+        QTimer::singleShot(0,&probe,[]{
+            if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
+                input->setDoubleValue(25);
+                input->accept();
+            }
+        });
+        probe.edit_nodes(CanvasViewportWidget::NodeAction::SplitAt);
+        if(commits!=4 || paths[0].segments.size()!=3)return false;
+        key(Qt::Key_Delete);
+        if(commits!=5 || paths[0].segments.size()!=2)return false;
+        commits=0;
         paths.push_back(tools::make_rectangle({200,200,300,200}));
         probe.edit_nodes(CanvasViewportWidget::NodeAction::Next);
         probe.edit_nodes(CanvasViewportWidget::NodeAction::All);
         key(Qt::Key_Up);
-        if(commits!=4 || !near(paths[1].segments[0].y1,199) || !near(paths[0].segments[0].y1,100))return false;
+        if(commits!=1 || !near(paths[1].segments[0].y1,199) || !near(paths[0].segments[0].y1,100))return false;
+        using Action=CanvasViewportWidget::NodeAction;
+        copy.layers.at(*id).common.transform=Transform2d::scale(2,1);
+        QTimer::singleShot(0,&probe,[]{
+            if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                if(auto* angle=dialog->findChild<QDoubleSpinBox*>("nodeAngle"))angle->setValue(90);
+                const auto capture=qEnvironmentVariable("OMEGA_NODE_CAPTURE");
+                if(!capture.isEmpty())dialog->grab().save(capture);
+                dialog->accept();
+            }
+        });
+        probe.edit_nodes(Action::Transform);
+        if(commits!=2 || !near(paths[1].segments[0].x1,400) || !near(paths[1].segments[0].y1,-1))return false;
+        probe.edit_nodes(Action::DistributeX);
+        probe.edit_nodes(Action::DistributeY);
+        probe.edit_nodes(Action::Symmetric);
+        if(commits!=5 || paths[1].segments[1].cmd!=doc::PathCmd::CubicTo)return false;
         copy.layers.at(*id).common.lock_flags=doc::LockPixels;
         key(Qt::Key_Left);
-        if(commits!=4)return false;
+        if(commits!=5)return false;
     }
     if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests() || !suite_tests()) return false;
     if (height()>1000 || width()>1540) return false;

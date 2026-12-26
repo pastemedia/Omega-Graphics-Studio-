@@ -6,6 +6,8 @@
 #include <QFormLayout>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QInputDialog>
+#include <QLabel>
 #include <QColorSpace>
 #include "omega/color/color_manager.hpp"
 
@@ -380,9 +382,83 @@ void CanvasViewportWidget::edit_nodes(NodeAction action,double dx,double dy) {
             if (count-chosen_.size()<(edit.closed?3u:2u)) return hint("Keep three nodes on closed paths or two on open ones.");
             for (auto i=chosen_.rbegin();i!=chosen_.rend();++i) tools::NodeEditor::delete_node(edit,*i);
             chosen_.clear();
-        } else if (action==NodeAction::Split) {
-            if (chosen_.size()!=1 || count>=5000 || !tools::NodeEditor::insert_node_at(edit,first,.5))
+        } else if (action==NodeAction::DistributeX || action==NodeAction::DistributeY) {
+            if (chosen_.size()<3) return hint("Select three or more anchors to distribute.");
+            const bool horizontal=action==NodeAction::DistributeX;
+            auto axis=[&](size_t i){auto p=world(i);return horizontal?p.x:p.y;};
+            std::vector<size_t> order(chosen_.begin(),chosen_.end());
+            std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return axis(a)<axis(b);});
+            const double start=axis(order.front());
+            const double spacing=(axis(order.back())-start)/double(order.size()-1);
+            if (!spacing) return hint("Selected anchors already share this coordinate.");
+            for (size_t k=1;k+1<order.size();++k) {
+                auto i=order[k];
+                auto p=world(i);
+                (horizontal?p.x:p.y)=start+spacing*double(k);
+                auto target=inv->map_point(p.x,p.y);
+                auto a=edit.nodes[i].anchor;
+                tools::NodeEditor::move_anchor(edit,i,target.x-a.x,target.y-a.y);
+            }
+        } else if (action==NodeAction::Transform) {
+            QDialog dialog(this);
+            dialog.setWindowTitle("Transform anchors");
+            QFormLayout form(&dialog);
+            QDoubleSpinBox angle,sx,sy,x,y;
+            for (auto* box:{&angle,&sx,&sy,&x,&y}) {
+                box->setDecimals(3);
+                box->setRange(-1.e6,1.e6);
+            }
+            for(auto* scale:{&sx,&sy}){scale->setValue(100);scale->setSuffix(" %");}
+            angle.setSuffix("°");
+            angle.setObjectName("nodeAngle");
+            form.addRow(new QLabel("Scale and rotate around the mean anchor position."));
+            form.addRow("Width",&sx);form.addRow("Height",&sy);
+            form.addRow("Clockwise",&angle);
+            form.addRow("Offset X (px)",&x);form.addRow("Offset Y (px)",&y);
+            QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+            connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+            connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+            form.addRow(&buttons);
+            const auto before=doc_.revision;
+            if (!dialog.exec() || before!=doc_.revision || id!=find_target_vector_layer()) return;
+            DocumentCoord pivot{};
+            for (auto i:chosen_) {auto p=world(i);pivot.x+=p.x;pivot.y+=p.y;}
+            pivot.x/=double(chosen_.size());pivot.y/=double(chosen_.size());
+            const double rad=angle.value()*std::acos(-1.)/180.;
+            const double c=std::cos(rad),s=std::sin(rad);
+            auto transformPoint=[&](DocumentCoord& a){
+                auto p=xf.map_point(a.x,a.y);
+                double u=(p.x-pivot.x)*sx.value()/100.,v=(p.y-pivot.y)*sy.value()/100.;
+                auto target=inv->map_point(pivot.x+c*u-s*v+x.value(),pivot.y+s*u+c*v+y.value());
+                a={target.x,target.y};
+            };
+            for (auto i:chosen_) {
+                auto& n=edit.nodes[i];
+                transformPoint(n.anchor);
+                if (n.handle_in) transformPoint(*n.handle_in);
+                if (n.handle_out) transformPoint(*n.handle_out);
+            }
+        } else if (action==NodeAction::Symmetric) {
+            for (auto i:chosen_) {
+                if (!edit.closed && (!i || i+1==count)) continue;
+                auto& n=edit.nodes[i];
+                if (!n.handle_out && !n.handle_in) tools::sculpt_node(edit,i,true);
+                auto mirror=[&](DocumentCoord p){return DocumentCoord{2*n.anchor.x-p.x,2*n.anchor.y-p.y};};
+                if (n.handle_out) n.handle_in=mirror(*n.handle_out);
+                else if (n.handle_in) n.handle_out=mirror(*n.handle_in);
+                n.mode=tools::HandleMode::Symmetric;
+            }
+        } else if (action==NodeAction::Split || action==NodeAction::SplitAt) {
+            if (chosen_.size()!=1 || count>=5000 || (!edit.closed && first+1==count))
                 return hint("Choose one anchor with a following segment (limit 5,000 nodes).");
+            double t=.5;
+            if (action==NodeAction::SplitAt) {
+                const auto before=doc_.revision;
+                bool ok=false;
+                t=QInputDialog::getDouble(this,"Split segment","Curve parameter (%)",50,.01,99.99,2,&ok)/100;
+                if (!ok || before!=doc_.revision || id!=find_target_vector_layer()) return;
+            }
+            if (!tools::NodeEditor::insert_node_at(edit,first,t)) return;
             chosen_={first+1};
         } else if (action==NodeAction::Corner || action==NodeAction::Smooth) {
             for (auto i:chosen_) tools::sculpt_node(edit,i,action==NodeAction::Smooth);

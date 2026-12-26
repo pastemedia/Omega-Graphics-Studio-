@@ -437,6 +437,11 @@ void MainWindow::build_context(){
     item("Select all anchors",N::All);
     item("Align on vertical axis",N::AlignX);
     item("Align on horizontal axis",N::AlignY);
+    item("Distribute horizontally",N::DistributeX);
+    item("Distribute vertically",N::DistributeY);
+    item("Transform selected anchors…",N::Transform);
+    item("Make handles symmetric",N::Symmetric);
+    item("Split segment at percentage…",N::SplitAt);
     menu->addSeparator();
     item("Reverse direction",N::Reverse);
     item("Open or close contour",N::Toggle);

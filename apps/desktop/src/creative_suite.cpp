@@ -81,7 +81,7 @@ void MainWindow::build_suite(){
     action("Bézier inspector…",&MainWindow::bezier_lab,"Ctrl+Alt+J");
     action("Type pairings…",&MainWindow::type_pairs,"Ctrl+Alt+T");
     auto* paths=action("Path workshop…",&MainWindow::vector_lab,"Ctrl+Alt+V");
-    auto* live=action("Live colour…",&MainWindow::photo_lab,"Ctrl+Alt+P");
+    auto* live=action("Live colour filter stack…",&MainWindow::photo_lab,"Ctrl+Alt+P");
     auto* masks=action("Mask studio…",&MainWindow::mask_lab,"Ctrl+Alt+M");
     context_->addAction("Live colour…",live,&QAction::trigger)->setObjectName("liveColour");
     context_->addAction("Mask studio…",masks,&QAction::trigger)->setObjectName("maskStudio");
@@ -983,19 +983,25 @@ bool MainWindow::suite_tests(){
                     for(auto* b:dialog->findChildren<QPushButton*>())if(b->text()==label)b->click();
                 };
                 press("Copy settings");ev->setValue(-1);press("Paste settings");
+                press("Duplicate");ev->setValue(-1);
                 QTimer::singleShot(0,dialog,[]{
                     if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
                         input->setTextValue("ঊষা • ꯅꯣꯡ • रंग");input->accept();
                     }
                 });
                 dialog->findChild<QPushButton*>("saveLook")->click();
+
+                press("Earlier");press("Later");
+                press("Add");press("Remove");
                 capture(dialog,"LiveColour");
             }
             dialog->accept();
         }
     });
     photo_lab();
-    if(current_recipe(doc_.layers.at(uid)).grade.exposure_ev!=.5||
+    auto filters=current_stack(doc_.layers.at(uid));
+    if(filters.items.size()!=2||filters.items[0].grade.exposure_ev!=.5||
+       filters.items[1].grade.exposure_ev!=-1||
        sourceTile!=doc_.layers.at(uid).raster.tiles.get_tile({0,0})||
        !undo_.undo(doc_)||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
     bool recalled=false;
@@ -1005,7 +1011,15 @@ bool MainWindow::suite_tests(){
             int i=presets->findData(QString("ঊষা • ꯅꯣꯡ • रंग"));
             if(i>0){
                 presets->setCurrentIndex(i);presets->activated(i);
-                recalled=dialog->findChild<QDoubleSpinBox*>("Exposure")->value()==.5;
+                auto* exposure=dialog->findChild<QDoubleSpinBox*>("Exposure");
+                recalled=exposure->value()==.5;
+                for(auto* b:dialog->findChildren<QPushButton*>())if(b->text()=="Later")b->click();
+                recalled=recalled&&exposure->value()==.5;
+                for(auto* box:dialog->findChildren<QComboBox*>())if(box->accessibleName()=="Filter order"){
+                    recalled=recalled&&box->count()==2;
+                    box->setCurrentIndex(0);
+                    recalled=recalled&&exposure->value()==-1;
+                }
             }
             dialog->reject();
         }

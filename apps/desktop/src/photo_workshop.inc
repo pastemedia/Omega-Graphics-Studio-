@@ -2,6 +2,7 @@
 // Included in creative_suite.cpp to share source extraction and matte helpers.
 namespace {
 using compositor::PhotoRecipe;
+using compositor::PhotoStack;
 struct PhotoView : QLabel {
     std::function<void(QPointF,bool)> pointer;
     PhotoView(){
@@ -23,7 +24,7 @@ struct PhotoView : QLabel {
 
 struct PhotoDialog : QDialog {
     QVBoxLayout root{this};
-    QHBoxLayout columns;
+    QHBoxLayout header,columns;
     QVBoxLayout left,right;
     PhotoView view;
     QLabel note;
@@ -35,7 +36,7 @@ struct PhotoDialog : QDialog {
         root.setContentsMargins(18,16,18,14);root.setSpacing(12);
         auto* heading=new QLabel(title);
         heading->setStyleSheet("font-size:19px;font-weight:600");
-        root.addWidget(heading);root.addLayout(&columns);
+        header.addWidget(heading);header.addStretch();root.addLayout(&header);root.addLayout(&columns);
         columns.setSpacing(16);columns.addLayout(&left);columns.addLayout(&right);
         left.addWidget(&view);
         note.setFixedWidth(456);note.setWordWrap(true);
@@ -72,18 +73,18 @@ struct PhotoDialog : QDialog {
     }
 };
 
-QImage corrected(const QImage& source,const PhotoRecipe& recipe){
-    if(!recipe.enabled||recipe.grade.is_identity())return source;
+QImage corrected(const QImage& source,const PhotoStack& recipe,size_t first=0,size_t end=PhotoStack::limit,bool premultiplied=false){
     auto work=source.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
     render::RenderSurface surface(work.width(),work.height());
     std::copy_n(work.constBits(),surface.rgba8.size(),surface.rgba8.data());
-    recipe.apply(surface);
+    for(size_t i=first;i<std::min(end,recipe.items.size());++i)recipe.items[i].apply(surface);
     std::copy(surface.rgba8.begin(),surface.rgba8.end(),work.bits());
+    if(premultiplied)return work;
     return work.convertToFormat(QImage::Format_RGBA8888);
 }
-PhotoRecipe current_recipe(const doc::Layer& layer){
+PhotoStack current_stack(const doc::Layer& layer){
     auto* j=layer.common.extra_metadata.find(PhotoRecipe::key);
-    return j?PhotoRecipe::read(*j):PhotoRecipe{};
+    return j?PhotoStack::read(*j):PhotoStack{};
 }
 }
 
@@ -97,7 +98,21 @@ void MainWindow::photo_lab(){
     auto image=source_pixels(*src,origin);
     if(image.isNull()){statusBar()->showMessage("Choose a painted raster within 32 megapixels of tiles.",5000);return;}
     PhotoDialog d(this,"Live colour",image);
-    auto original=current_recipe(*src);
+    auto stack=current_stack(*src);
+    auto original=stack.items.front();
+    size_t active=0;
+    bool loading=false;
+    QComboBox steps;
+    steps.setAccessibleName("Filter order");
+    steps.setFixedWidth(222);
+    steps.setToolTip("Filters run from first to last. Select a step to edit its settings.");
+    QPushButton add("Add"),duplicate("Duplicate"),up("Earlier"),down("Later"),remove("Remove");
+    d.header.addWidget(&steps);
+    for(auto* b:{&add,&duplicate,&up,&down,&remove}){
+        b->setAutoDefault(false);
+        d.header.addWidget(b);
+    }
+    remove.setToolTip("Remove this filter or clear the last remaining step");
     auto params=original.json();
     QTabWidget tabs;
     tabs.setStyleSheet("QTabWidget::pane {border:0;background:transparent;} QTabWidget > QStackedWidget {background:transparent;}");
@@ -160,8 +175,35 @@ void MainWindow::photo_lab(){
     HistogramWidget previewHistogram;
     previewHistogram.setFixedHeight(82);previewHistogram.setToolTip("Corrected preview before the mask. Transparent pixels excluded.");
     d.left.addWidget(&previewHistogram);
+    // Keep the input of the selected filter in premultiplied form.
+    // Earlier filters do not change during a slider drag.
+    QImage input=d.proxy;
     auto refresh=[&]{
-        auto output=corrected(d.proxy,recipe());
+        if(loading)return;
+        stack.items[active]=recipe();
+        {
+            QSignalBlocker block(steps);
+            steps.clear();
+            for(size_t i=0;i<stack.items.size();++i){
+                const auto& f=stack.items[i];
+                const auto& g=f.grade;
+                QString name=g.is_identity()?"Neutral":
+                    g.exposure_ev?QString("%1 EV").arg(g.exposure_ev):
+                    g.temperature||g.tint?"Balance":
+                    g.saturation||g.vibrance?"Colour":
+                    g.split_shadow_sat||g.split_highlight_sat?"Split tone":"Tone";
+                if(!f.enabled)name+=" · Off";
+                else if(f.zone)name+=" · "+zone.itemText(f.zone);
+                steps.addItem(QString("%1/%2   %3").arg(i+1).arg(stack.items.size()).arg(name));
+                steps.setItemData(int(i),QString("%1 · %2%").arg(zone.itemText(f.zone)).arg(f.amount),Qt::ToolTipRole);
+            }
+            steps.setCurrentIndex(int(active));
+            up.setEnabled(active>0);
+            down.setEnabled(active+1<stack.items.size());
+            add.setEnabled(stack.items.size()<PhotoStack::limit);
+            duplicate.setEnabled(add.isEnabled());
+        }
+        auto output=corrected(input,stack,active);
         compositor::HistogramData bins;
         int white=0,black=0,total=0;
         for(int y=0;y<output.height();++y){
@@ -199,24 +241,30 @@ void MainWindow::photo_lab(){
         tabs.setCurrentIndex(1);enabled.setChecked(true);
     };
     d.view.pointer=[&](QPointF p,bool){
-        auto c=image.pixelColor(int(p.x()*image.width()),int(p.y()*image.height()));
+        auto c=input.pixelColor(int(p.x()*input.width()),int(p.y()*input.height()));
         if(c.alpha())neutral(c.red(),c.green(),c.blue());
     };
-    int histogram[256]{},count=0;
-    double sums[3]{};
-    for(int y=0;y<d.proxy.height();++y){
-        auto* p=d.proxy.constScanLine(y);
-        for(int x=0;x<d.proxy.width();++x,p+=4)if(p[3]>=64){
-            ++histogram[(54*p[0]+183*p[1]+19*p[2])>>8];++count;
-            for(int i=0;i<3;++i)sums[i]+=p[i];
+    std::array<int,256> histogram{};
+    int count=0;
+    std::array<double,3> sums{};
+    auto analyse=[&]{
+        histogram.fill(0);count=0;sums.fill(0);
+        auto source=input.convertToFormat(QImage::Format_RGBA8888);
+        for(int y=0;y<source.height();++y){
+            auto* p=source.constScanLine(y);
+            for(int x=0;x<source.width();++x,p+=4)if(p[3]>=64){
+                ++histogram[size_t((54*p[0]+183*p[1]+19*p[2])>>8)];++count;
+                for(size_t i=0;i<3;++i)sums[i]+=p[i];
+            }
         }
-    }
+    };
+    analyse();
     connect(&balance,&QPushButton::clicked,&d,[&]{neutral(sums[0],sums[1],sums[2]);});
     connect(&automatic,&QPushButton::clicked,&d,[&]{
         if(!count)return;
         auto percentile=[&](int pct){
             int n=0;
-            for(int i=0;i<256;++i){n+=histogram[i];if(n*100>=count*pct)return i;}
+            for(int i=0;i<256;++i){n+=histogram[size_t(i)];if(n*100>=count*pct)return i;}
             return 255;
         };
         int mid=percentile(50),hi=percentile(98),lo=percentile(2);
@@ -237,12 +285,48 @@ void MainWindow::photo_lab(){
     row->addWidget(&copyGrade);row->addWidget(&pasteGrade);
     pasteGrade.setEnabled(copied.has_value());
     auto restore=[&](const PhotoRecipe& setting){
+        loading=true;
         params=setting.json();
         for(auto& [k,box]:controls)box->setValue(qRound(params.find(k)->as_number()));
         ev->setValue(setting.grade.exposure_ev);
         amount->setValue(qRound(setting.amount));zone.setCurrentIndex(setting.zone);
-        enabled.setChecked(setting.enabled);d.debounce.start(80);
+        enabled.setChecked(setting.enabled);
+        loading=false;
+        d.debounce.stop();
+        refresh();
     };
+    auto selectStep=[&](size_t index){
+        active=index;
+        input=active?corrected(d.proxy,stack,0,active,true):d.proxy;
+        analyse();
+        restore(stack.items.at(active));
+    };
+    connect(&steps,&QComboBox::currentIndexChanged,&d,[&](int i){
+        if(i<0)return;
+        stack.items[active]=recipe();
+        selectStep(size_t(i));
+    });
+    for(auto* b:{&add,&duplicate,&up,&down,&remove}){
+        connect(b,&QPushButton::clicked,&d,[&,b]{
+            auto& items=stack.items;
+            items[active]=recipe();
+            if(b==&add||b==&duplicate){
+                if(items.size()>=PhotoStack::limit)return;
+                auto next=b==&add?PhotoRecipe{}:items[active];
+                items.insert(items.begin()+std::ptrdiff_t(active)+1,next);
+                selectStep(active+1);
+            }else if(b==&remove){
+                if(items.size()==1)items.front()=PhotoRecipe{};
+                else items.erase(items.begin()+std::ptrdiff_t(active));
+                selectStep(std::min(active,items.size()-1));
+            }else{
+                auto next=b==&up?active-1:active+1;
+                if(next>=items.size())return;
+                std::swap(items[active],items[next]);
+                selectStep(next);
+            }
+        });
+    }
     // Presets hold adjustment values only. Never persist pixels or mask data.
     constexpr auto key="studio.photoLooks.v1";
     auto saved=JsonValue::parse(settings_.get_preference(key,"{}"));
@@ -255,7 +339,7 @@ void MainWindow::photo_lab(){
     choices.setToolTip("Load adjustments. Develop clarity and vignette are excluded.");
     QPushButton saveLook("Save as…"),deleteLook("Delete…");
     saveLook.setObjectName("saveLook");
-    saveLook.setToolTip("Keep these settings on this computer, even if you cancel the layer edit.");
+    saveLook.setToolTip("Save the complete filter stack locally, even if you cancel the layer edit.");
     lookRow->addWidget(&choices,1);lookRow->addWidget(&saveLook);lookRow->addWidget(&deleteLook);
     auto populate=[&](QString selected){
         choices.clear();choices.addItem("Load colour preset…");
@@ -263,7 +347,7 @@ void MainWindow::photo_lab(){
         for(const auto& [name,value]:looks.as_object()){
             if(!value.is_object())continue;
             QString label=QString::fromStdString(name);
-            choices.addItem("My presets  /  "+label,label);
+            choices.addItem((value.find("following")?"Stack  /  ":"My presets  /  ")+label,label);
         }
         if(!selected.isEmpty())choices.setCurrentIndex(choices.findData(selected));
         deleteLook.setEnabled(choices.currentData().isValid());
@@ -280,17 +364,26 @@ void MainWindow::photo_lab(){
         deleteLook.setEnabled(label.isValid());
         if(i==0)return;
         if(label.isValid()){
-            if(auto* entry=looks.find(label.toString().toStdString()))restore(PhotoRecipe::read(*entry));
+            if(auto* entry=looks.find(label.toString().toStdString())){
+                if(entry->find("following")){
+                    if((stack.items.size()>1||!recipe().grade.is_identity())&&
+                       QMessageBox::question(&d,"Load stack","Replace the current filters with this saved stack?",
+                       QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+                    stack=PhotoStack::read(*entry);
+                    selectStep(0);
+                }else restore(PhotoRecipe::read(*entry));
+            }
         }else restore(PhotoRecipe::read(factory.at(size_t(i-1)).settings.to_json()));
     });
     connect(&saveLook,&QPushButton::clicked,&d,[&]{
-        auto name=QInputDialog::getText(&d,"Save colour preset","Name on this computer",QLineEdit::Normal,
+        auto name=QInputDialog::getText(&d,"Save colour preset",stack.items.size()>1?"Name for this filter stack":"Name on this computer",QLineEdit::Normal,
                                         choices.currentData().toString()).trimmed();
         if(name.isEmpty())return;
         if(name.size()>60){QMessageBox::warning(&d,"Colour presets","Use up to 60 characters.");return;}
         if(looks.find(name.toStdString())&&QMessageBox::question(&d,"Replace preset","Replace “"+name+"”?",
            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
-        auto next=looks;next[name.toStdString()]=recipe().json();persist(std::move(next),name);
+        stack.items[active]=recipe();
+        auto next=looks;next[name.toStdString()]=stack.json();persist(std::move(next),name);
     });
     connect(&deleteLook,&QPushButton::clicked,&d,[&]{
         auto name=choices.currentData().toString();
@@ -305,11 +398,11 @@ void MainWindow::photo_lab(){
     connect(&reset,&QPushButton::clicked,&d,[&]{restore(PhotoRecipe{});});
     refresh();
     if(d.exec()!=QDialog::Accepted)return;
-    auto result=recipe();
+    stack.items[active]=recipe();
     edit_layer(*id,[&](auto& layer){
         auto& data=layer.common.extra_metadata;
-        if(result.grade.is_identity())data.as_object().erase(PhotoRecipe::key);
-        else data[PhotoRecipe::key]=result.json();
+        if(stack.items.size()==1&&stack.items.front().grade.is_identity())data.as_object().erase(PhotoRecipe::key);
+        else data[PhotoRecipe::key]=stack.json();
     },"Live colour");
 }
 
@@ -536,7 +629,7 @@ void MainWindow::mask_lab(){
     };
     connect(low,&QSpinBox::valueChanged,&d,[&](int v){if(v>high->value())high->setValue(v);});
     connect(high,&QSpinBox::valueChanged,&d,[&](int v){if(v<low->value())low->setValue(v);});
-    auto preview=corrected(d.proxy,current_recipe(*layer));
+    auto preview=corrected(d.proxy,current_stack(*layer));
     auto refresh=[&]{
         sync();
         learning->setVisible(plan.source==5);

@@ -216,7 +216,7 @@ HistogramData DevelopPipeline::compute_histogram(const render::RenderSurface& su
 }
 
 void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSettings& settings,
-                            float opacity, const render::RenderSurface* mask) {
+                            float opacity, const render::RenderSurface* mask, int zone) {
     const float eff_op = clamp01(opacity);
     if (eff_op <= 0.0f || settings.is_identity() || surface.width <= 0 || surface.height <= 0) {
         return;
@@ -285,6 +285,14 @@ void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSetting
             if (a <= 0.0f) continue;
 
             float m = eff_op;
+            if (zone) {
+                const auto* p=surface.rgba8.data()+idx;
+                const double lum=std::min(1.,(54*p[0]+183*p[1]+19*p[2])/(256.*p[3]));
+                const double weight=zone==1?std::max(0.,1-2*lum):zone==3?std::max(0.,2*lum-1):1-std::abs(2*lum-1);
+                // Match the byte precision of the original separate mask pass.
+                m*=static_cast<float>(std::lround(255*weight*weight*(3-2*weight)))/255.0f;
+                if (m<=0) continue;
+            }
             if (mask && mask->width == w && mask->height == h && mask->rgba8.size() >= n * 4U) {
                 m *= static_cast<float>(mask->rgba8[idx + 3U]) / 255.0f;
                 if (m <= 0.0f) continue;
