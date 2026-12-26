@@ -111,6 +111,50 @@ int main() {
         OMEGA_CHECK(orig_reloaded.value().pixel_dimensions.width == 300);
         OMEGA_CHECK_NEAR(orig_reloaded.value().find_layer(l1_id)->common.opacity, 1.0, 1e-4);
 
+        // RC2 keeps the two most recent distinct edits, even across a repeated save.
+        OMEGA_CHECK(mgr.checkpoint(doc).ok());
+        const auto prior=doc.revision;
+        doc.layers.at(l1_id).common.name="বাংলা ꯃꯩꯇꯩ हिन्दी";
+        ++doc.revision;
+        OMEGA_CHECK(mgr.checkpoint(doc).ok());
+        OMEGA_CHECK(mgr.begin_session(doc,saved_ogd).ok());
+        auto latest=mgr.scan_incomplete_sessions().at(0);
+        OMEGA_CHECK(latest.checkpoint_revision==doc.revision);
+        OMEGA_CHECK(!latest.previous_path.empty());
+        OMEGA_CHECK(!std::filesystem::exists(sessions[0].checkpoint_path));
+        bool fallback=true;
+        auto intact=mgr.recover_session(latest,&fallback);
+        OMEGA_CHECK(intact&&!fallback&&intact.value().layers.at(l1_id).common.name=="বাংলা ꯃꯩꯇꯩ हिन्दी");
+        // A crash while writing session metadata must not orphan a readable snapshot.
+        std::ofstream(latest.session_dir/"session.json",std::ios::trunc)<<"{";
+        latest=mgr.scan_incomplete_sessions().at(0);
+        OMEGA_CHECK(latest.document_id==doc.id&&latest.checkpoint_revision==doc.revision);
+        std::ofstream(latest.checkpoint_path,std::ios::trunc)<<"truncated";
+        auto restored=mgr.recover_session(latest,&fallback);
+        OMEGA_CHECK(restored&&fallback&&restored.value().revision==prior);
+        OMEGA_CHECK(restored.value().layers.at(l1_id).common.name=="Hero");
+        // Never substitute an unrelated project's checkpoint.
+        auto unrelated=doc.snapshot();unrelated.id=generate_uuid_v4();
+        OMEGA_CHECK(formats::save_ogd(unrelated,latest.checkpoint_path).ok());
+        OMEGA_CHECK(mgr.recover_session(latest,&fallback)&&fallback);
+        std::filesystem::remove(latest.previous_path);
+        OMEGA_CHECK(!mgr.recover_session(latest));
+        std::filesystem::remove(latest.checkpoint_path);
+        std::filesystem::remove(latest.session_dir/"session.json");
+        OMEGA_CHECK(formats::save_ogd(doc,latest.session_dir/"checkpoint.ogd").ok());
+        auto legacy=mgr.scan_incomplete_sessions().at(0);
+        OMEGA_CHECK(mgr.recover_session(legacy).ok());
+
+        // Returning to a lower document revision must still supersede the latest write.
+        OMEGA_CHECK(mgr.checkpoint(doc).ok());
+        auto rollback=doc.snapshot();
+        rollback.revision=1;
+        rollback.title="Restored version";
+        OMEGA_CHECK(mgr.checkpoint(rollback).ok());
+        auto active=mgr.scan_incomplete_sessions().at(0);
+        auto reopened=mgr.recover_session(active);
+        OMEGA_CHECK(reopened&&reopened.value().revision==1&&reopened.value().title=="Restored version");
+
         // Clean exit removes recovery directory
         OMEGA_CHECK(mgr.end_session_clean(doc.id).ok());
         OMEGA_CHECK(mgr.scan_incomplete_sessions().empty());

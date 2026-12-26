@@ -19,6 +19,7 @@ struct RecoveredSessionInfo {
     std::filesystem::path wal_path;
     std::filesystem::path original_ogd_path;
     doc::Revision checkpoint_revision = 0;
+    std::filesystem::path previous_path;
 };
 
 // Coordinates checkpoint .ogd snapshots and WAL command replay without touching saved originals.
@@ -33,7 +34,7 @@ public:
     Result<void> end_session_clean(const Uuid& doc_id);
 
     [[nodiscard]] std::vector<RecoveredSessionInfo> scan_incomplete_sessions() const;
-    Result<doc::Document> recover_session(const RecoveredSessionInfo& info) const;
+    Result<doc::Document> recover_session(const RecoveredSessionInfo& info, bool* used_previous = nullptr) const;
 
     [[nodiscard]] const std::filesystem::path& root_dir() const noexcept { return root_dir_; }
 

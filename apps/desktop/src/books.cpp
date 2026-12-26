@@ -3,6 +3,7 @@
 #include <QTimer>
 #include "omega/color/color_manager.hpp"
 #include "safe_output.hpp"
+#include "output_guard.hpp"
 #include "text_ink.hpp"
 #include "workspace.hpp"
 #include "omega/prepress/preflight.hpp"
@@ -164,6 +165,8 @@ bool Workspace::save_book(const QString& file,const std::vector<int>& order,int 
 
 bool Workspace::write_book(const QString& file,const std::vector<const doc::Document*>& docs,
                            int start,const QString& footer,int scope,bool paired){
+    OutputGuard target(file);
+    if(!target.valid())return false;
     int pages=int(docs.size())-(paired?2:scope>=0?1:0);
     if(pages<1||pages>max_pages||scope>3)return false;
     QTemporaryDir dir;
@@ -178,6 +181,11 @@ bool Workspace::write_book(const QString& file,const std::vector<const doc::Docu
     int n=0;
     for(auto* document:docs){
         if(!formats::save_ogd(*document,temp.toStdU16String()))return false;
+        // Reject a page that could not be reopened before replacing a book.
+        auto proof=formats::load_ogd(temp.toStdU16String());
+        if(!proof||proof.value().id!=document->id||proof.value().revision!=document->revision||
+           proof.value().root_layer_ids!=document->root_layer_ids||proof.value().layers.size()!=document->layers.size()||
+           !proof.value().validate_invariants())return false;
         QFile f(temp);
         if(!f.open(QIODevice::ReadOnly)||f.size()<=0||size_t(f.size())>max_book-total)return false;
         auto data=f.readAll();
@@ -186,7 +194,7 @@ bool Workspace::write_book(const QString& file,const std::vector<const doc::Docu
         entries[entry(n++)]={data.begin(),data.end()};
     }
     auto archive=formats::build_zip_bytes(entries);
-    return archive&&archive.value().size()<=max_book&&formats::atomic_write_file(file.toStdU16String(),archive.value()).ok();
+    return archive&&archive.value().size()<=max_book&&target.write(archive.value());
 }
 
 void Workspace::open_book(){
@@ -261,8 +269,9 @@ bool Workspace::load_book(const QString& file){
 
 bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int start,
                             const QString& footer,int source,int scope,int alternate){
+    OutputGuard target(path);
     QTemporaryDir dir;
-    if(!dir.isValid()||ids.empty()||ids.size()>max_pages)return false;
+    if(!target.valid()||!dir.isValid()||ids.empty()||ids.size()>max_pages)return false;
     if(!save_book(dir.filePath("Source.ogbook"),ids,start,footer,source,scope,alternate)||
        !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope,{},nullptr,alternate))return false;
     std::map<std::string,std::vector<uint8_t>> entries;
@@ -295,7 +304,7 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
         entries[name]={data.begin(),data.end()};
     }
     auto zip=formats::build_zip_bytes(entries);
-    return zip&&zip.value().size()<=max_book&&formats::atomic_write_file(path.toStdU16String(),zip.value()).ok();
+    return zip&&zip.value().size()<=max_book&&target.write(zip.value());
 }
 
 void Workspace::pages_dialog(){
@@ -596,7 +605,7 @@ void Workspace::pages_dialog(){
         }
         bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode,{},nullptr,other())
                    :save_book(path,ids,start->value(),footer->text(),source,mode,other());
-        if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not save the book. Limit 256 MiB.");return;}
+        if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not verify or save the book. Check for outside edits, free space and the 256 MiB limit.");return;}
         if(pdf)remember();
         if(!pdf){
             home::remember(settings_,path,page(ids.front())->doc_);

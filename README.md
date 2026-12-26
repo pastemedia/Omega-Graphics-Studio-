@@ -2,6 +2,22 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 2
+
+### Recover interrupted work
+
+After an interruption, **Recover artwork** shows a preview, timestamp, revision and layer count. Choose the last committed edit, the previous checkpoint or an available unfinished typing draft. **Recover copy** opens an unsaved document. Save it under a new name. **Later** leaves the session available on the next launch. Selecting an earlier version keeps newer work available for another launch.
+
+RC2 retains two distinct checkpoint revisions per document during editing. Repeated checkpoints of the same revision reuse its slot. Copies are ordered by write sequence so a rollback to a lower revision can still be recovered. A missing or malformed session index no longer hides an otherwise readable snapshot. If the newest file cannot be read and the previous one is usable, the dialog warns that recent edits may be missing. RC1 recovery files can still be read. Older builds do not recognise RC2 checkpoint filenames.
+
+Checkpoints can use roughly twice the disk space of a single recovery file, plus temporary writes and typing drafts. They are temporary, per-document copies. They do not preserve undo history or reconstruct book links. Save editable projects and books regularly.
+
+### Protect existing output
+
+Staged project saves, single-page image and PDF exports, editable books, proof PDFs, press archives and review packs check destination contents before replacing a file. If a destination changes during preparation, check the other editor and save to a fresh name. Verifying existing output adds disk reads. The check cannot prevent a separate process from writing in the final instant between comparison and commit.
+
+When saving a book, Omega also reloads each serialized page and checks its document identity, revision, layer count, root order and structural validity before replacing the destination.
+
 ## 1.0.0 release candidate 1
 
 ### Work on selected text

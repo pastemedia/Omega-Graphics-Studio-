@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "omega/foundation/result.hpp"
-#include <QFileInfo>
+#include "output_guard.hpp"
 #include <QProgressDialog>
 #include <QSaveFile>
 #include <QTemporaryDir>
@@ -17,8 +17,9 @@ namespace omega::ui {
 template<class Writer, class Guard>
 Result<void> staged_output(QWidget* owner,const QString& file,Writer writer,Guard unchanged){
     const QFileInfo original(file);
-    if(original.isSymLink()||(original.exists()&&!original.isFile()))
-        return Error{ErrorCode::IoError,"Choose a regular file."};
+    OutputGuard guard(file);
+    if(!guard.valid())
+        return Error{ErrorCode::IoError,"Choose a readable regular file or a new destination."};
     QTemporaryDir temp(original.absolutePath()+"/.omega-output-XXXXXX");
     if(!temp.isValid())return Error{ErrorCode::IoError,"Cannot create the working folder. Check permissions."};
     auto stage=temp.filePath("output."+original.suffix());
@@ -63,9 +64,7 @@ Result<void> staged_output(QWidget* owner,const QString& file,Writer writer,Guar
         }
         if(input.error()!=QFileDevice::NoError||output.size()!=input.size())
             return Error{ErrorCode::IoError,"Could not finish copying the output."};
-        QFileInfo now(file);
-        if(now.isSymLink()||now.exists()!=original.exists()||
-           (now.exists()&&(now.size()!=original.size()||now.lastModified()!=original.lastModified()))||!unchanged())
+        if(!unchanged()||!guard.unchanged())
             return Error{ErrorCode::StaleRevision,"The destination changed while preparing the file."};
         if(!output.commit())return Error{ErrorCode::IoError,"Could not commit the output file."};
         return {};
