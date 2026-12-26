@@ -2,6 +2,16 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Publication composer in 0.6.0
+
+Open **File → Publication composer**, or search for publication with Ctrl+K. Replace the sample with your text or load a UTF-8 .txt or .md manuscript. Begin a section with a line such as `# Along the lake`. Only these headings have special meaning. Each starts a fresh page. Use Save text to keep an independent copy before closing the dialog.
+
+- Choose Magazine, Newspaper or Journal, then adjust body size, leading, alignment and one to three columns. **Save style** remembers those four settings on this device. The book stores its own values.
+- Choose **Compose pages** after edits. Check the page selector for story breaks and headings. The layout uses A4 portrait pages at 300 dpi with 3 mm bleed and body sizes in points. It balances the final columns and optionally adds an editable vector illustration to short pages. The contents page lists up to 16 sections. The limits are 50 output pages and 100,000 UTF-16 units. A word too wide for a column blocks composition.
+- **Save and open book** writes an editable OGBOOK with linked story frames and a running master. Open **Pages** for the composite preview and PDF. Keep the extra footer numbering off when using the folio on the master. Master fields include `{title}` for the document title, `{folio}` for a two-digit minimum number and `{side}` for Recto or Verso by output position.
+- To reflow, return to the composer from a tab of the complete book. It collects the current heading and body text in original story order. Save the result as a new edition. Local illustrations, added layers, inline formatting and master edits stay in the previous edition. Page edits and manual reordering do not automatically regenerate the contents. Review the contents and numbering again after manual changes. Keep all linked frames together.
+- Review ZIP now includes Preflight.txt alongside the source, proof and feedback form. This checks composed artwork including the master. Inspect the final PDF, generated footers, physical proof and printer requirements separately.
+
 ## Multilingual lettering in 0.5.0
 
 - Press **T**, click the canvas and use **F6** to change scripts. Press **Alt+0** before the space to restore the Roman letters you typed. Try a name or acronym inside a Hindi sentence.

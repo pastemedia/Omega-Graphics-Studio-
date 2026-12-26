@@ -19,6 +19,9 @@ class Workspace final : public QTabWidget {
     void replace_text();
     void guide_first_design();
     void pages_dialog();
+    void publication_dialog();
+    bool publication_test(const QString& folder);
+    static bool write_book(const QString&,const std::vector<const doc::Document*>&,int,const QString&,int);
     bool book_test(const QString& file);
     bool review_pack(const QString& path,const std::vector<int>& ids,int start,const QString& footer,int source,int scope);
     void open_book();

@@ -61,7 +61,7 @@ void Workspace::welcome(){
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    0.5");
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    0.6");
     brand->setObjectName("eyebrow");
     layout->addWidget(brand);
     int action=0;
@@ -473,6 +473,8 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
         add_project(doc::Document::create_from_physical("Master",base.physical_size,base.dpi_x,base.dpi_y));
         page(currentIndex())->statusBar()->showMessage("Add artwork, then choose this tab as the master in Pages.",9000);
     });
+    file->addAction("Publication composer…",this,&Workspace::publication_dialog);
+    w->commands_.push_back({"Publication composer · flow story, columns and contents","Book",[this]{publication_dialog();}});
     file->addAction("Open editable book…",this,&Workspace::open_book);
     file->addAction("Pages and publishing…",this,&Workspace::pages_dialog);
     file->addAction("Save book…",this,&Workspace::pages_dialog,QKeySequence("Ctrl+Alt+S"));
@@ -720,6 +722,7 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
 }
 
 bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
+    if(!publication_test(QString::fromStdU16String(sandbox.u16string())))return false;
     auto* first=page(0);
     bool homeOpened=false;
     QTimer::singleShot(0,this,[&]{

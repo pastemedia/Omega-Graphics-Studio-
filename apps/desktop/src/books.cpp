@@ -107,18 +107,26 @@ doc::Document Workspace::compose_page(int index,int master,int scope,int positio
         for(auto& child:copy.group.child_ids)child=ids.at(child);
         if(auto& clip=copy.common.clipping_base_id;clip)clip=ids.at(*clip);
         if(copy.common.kind==doc::LayerKind::Text){
-            if(copy.text.text_utf8.find("{page")!=std::string::npos){
+            if(copy.text.text_utf8.find("{")!=std::string::npos){
                 QPlainTextEdit editor;
                 load_ink(editor,copy.text);
-                auto replace=[&](QString key,int n){
+                auto replace=[&](QString key,QString value){
                     while(true){
                         auto c=editor.document()->find(key,0,QTextDocument::FindCaseSensitively);
                         if(c.isNull())break;
-                        c.insertText(QString::number(n));
+                        c.insertText(value);
                     }
                 };
-                replace("{page}",std::max(1,start)+position-1);
-                replace("{pages}",total);
+                replace("{page}",QString::number(std::max(1,start)+position-1));
+                replace("{pages}",QString::number(total));
+                replace("{folio}",QString::number(std::max(1,start)+position-1).rightJustified(2,'0'));
+                replace("{side}",position%2?"Recto":"Verso");
+                // Substitute the title last. A title can itself contain token text.
+                auto cursor=editor.document()->find("{title}",0,QTextDocument::FindCaseSensitively);
+                while(!cursor.isNull()){
+                    cursor.insertText(QString::fromStdString(out.title));
+                    cursor=editor.document()->find("{title}",cursor.position(),QTextDocument::FindCaseSensitively);
+                }
                 store_ink(editor,copy.text);
             }
         }
@@ -134,24 +142,34 @@ doc::Document Workspace::compose_page(int index,int master,int scope,int positio
 
 bool Workspace::save_book(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope){
     if(order.empty()||order.size()>max_pages)return false;
+    std::vector<const doc::Document*> docs;
+    for(int i:order){
+        if(i<0||i>=count()||i==master)return false;
+        docs.push_back(&page(i)->doc_);
+    }
+    if(master>=0){
+        if(master>=count()||scope<0||scope>3)return false;
+        docs.push_back(&page(master)->doc_);
+    }
+    return write_book(file,docs,start,footer,master>=0?scope:-1);
+}
+
+bool Workspace::write_book(const QString& file,const std::vector<const doc::Document*>& docs,
+                           int start,const QString& footer,int scope){
+    int pages=int(docs.size())-(scope>=0?1:0);
+    if(pages<1||pages>max_pages||scope>3)return false;
     QTemporaryDir dir;
     if(!dir.isValid())return false;
     auto temp=dir.filePath("page.ogd");
     std::map<std::string,std::vector<uint8_t>> entries;
-    QJsonObject manifest{{"version",1},{"count",int(order.size())},{"footer",footer},{"start",start}};
-    auto tabs=order;
-    if(master>=0){
-        if(master>=count()||scope<0||scope>3||std::find(order.begin(),order.end(),master)!=order.end())return false;
-        manifest["version"]=2;
-        manifest["masterScope"]=scope;
-        tabs.push_back(master);
-    }
+    QJsonObject manifest{{"version",scope>=0?2:1},{"count",pages},{"footer",footer},{"start",start}};
+    if(scope>=0)manifest["masterScope"]=scope;
     auto meta=QJsonDocument(manifest).toJson();
     entries["book.json"]={meta.begin(),meta.end()};
     size_t total=size_t(meta.size());
     int n=0;
-    for(int i:tabs){
-        if(!formats::save_ogd(page(i)->doc_,temp.toStdU16String()))return false;
+    for(auto* document:docs){
+        if(!formats::save_ogd(*document,temp.toStdU16String()))return false;
         QFile f(temp);
         if(!f.open(QIODevice::ReadOnly)||f.size()<=0||size_t(f.size())>max_book-total)return false;
         auto data=f.readAll();
@@ -243,7 +261,22 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
     for(size_t i=0;i<ids.size();++i)
         notes+="Page "+QByteArray::number(int(i+1))+"\nDecision (approve or revise)\nComments\n\n";
     entries["Feedback.txt"]={notes.begin(),notes.end()};
-    size_t remaining=max_book-size_t(notes.size());
+    QByteArray report="OMEGA   /   Artwork preflight\nCheck generated footers, final PDF and press conditions separately.\n";
+    int position=0;
+    for(int i:ids){
+        auto composed=compose_page(i,source,scope,++position,int(ids.size()),start);
+        auto result=prepress::PreflightEngine::run(composed);
+        report+="\nPage "+QByteArray::number(position)+"   "+QByteArray::fromStdString(composed.title)
+            +"   errors "+QByteArray::number(int(result.error_count()))
+            +"   warnings "+QByteArray::number(int(result.warning_count()))+"\n";
+        for(const auto& f:result.findings){
+            if(f.severity==prepress::PreflightSeverity::Error||f.severity==prepress::PreflightSeverity::Warning)
+                report+=QByteArray::fromStdString(f.code+"  "+f.layer_name+"  "+f.message+"  "+f.remediation+"\n");
+            if(report.size()>8*1024*1024)return false;
+        }
+    }
+    entries["Preflight.txt"]={report.begin(),report.end()};
+    size_t remaining=max_book-size_t(notes.size()+report.size());
     for(const auto* name:{"Source.ogbook","Review.pdf"}){
         QFile file(dir.filePath(name));
         if(!file.open(QIODevice::ReadOnly)||file.size()<=0||size_t(file.size())>remaining)return false;
@@ -283,7 +316,7 @@ void Workspace::pages_dialog(){
     links->addWidget(master,1);
     links->addWidget(scope);
     layout->addLayout(links);
-    layout->addWidget(new QLabel("Overlays fit to page. Use {page} and {pages} in master text. The master tab is excluded."));
+    layout->addWidget(new QLabel("Overlays fit to page. Use {title}, {page}, {pages}, {folio} or {side}. The master tab is excluded."));
     auto* list=new QListWidget;
     list->setDragDropMode(QAbstractItemView::InternalMove);
     list->setDefaultDropAction(Qt::MoveAction);
@@ -604,8 +637,8 @@ bool Workspace::book_test(const QString& file){
     if(!pack.open(QIODevice::ReadOnly))return false;
     auto bytes=pack.readAll();
     auto bundle=formats::extract_zip_bytes({reinterpret_cast<const uint8_t*>(bytes.constData()),size_t(bytes.size())},
-        {3,max_book,max_book});
-    if(!bundle||!bundle.value().contains("Feedback.txt")||!bundle.value().contains("Review.pdf")||
+        {4,max_book,max_book});
+    if(!bundle||!bundle.value().contains("Preflight.txt")||!bundle.value().contains("Feedback.txt")||!bundle.value().contains("Review.pdf")||
        !bundle.value().contains("Source.ogbook"))return false;
     auto linked=read_book(file);
     if(!linked||linked->scope!=2||linked->pages.size()!=3||linked->pages.back().title!="Folio master")return false;
