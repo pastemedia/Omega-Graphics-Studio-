@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "test_framework.hpp"
+
+#include "omega/compositor/adjustments.hpp"
+#include "omega/compositor/compositor.hpp"
+#include "omega/compositor/develop_pipeline.hpp"
+#include "omega/formats/ogd_format.hpp"
+#include "omega/render/software_backend.hpp"
+#include "omega/typography/text_shaper.hpp"
+
+#include <cmath>
+#include <filesystem>
+
+namespace {
+
+omega::render::RenderSurface make_test_surface(int32_t w, int32_t h, omega::doc::Rgba8 fill) {
+    omega::render::RenderSurface s(w, h);
+    for (std::size_t i = 0; i < s.rgba8.size(); i += 4U) {
+        s.rgba8[i + 0U] = fill.r;
+        s.rgba8[i + 1U] = fill.g;
+        s.rgba8[i + 2U] = fill.b;
+        s.rgba8[i + 3U] = fill.a;
+    }
+    return s;
+}
+
+} // namespace
+
+int main() {
+    using namespace omega;
+    using namespace omega::compositor;
+
+    // 1. Preset catalog & JSON round-trip
+    {
+        const auto list = DevelopPipeline::presets();
+        OMEGA_CHECK(list.size() == 6);
+        const auto neutral = DevelopPipeline::find_preset("neutral");
+        OMEGA_CHECK(neutral.has_value() && neutral->settings.is_identity());
+
+        const auto vivid = DevelopPipeline::find_preset("vivid-landscape");
+        OMEGA_CHECK(vivid.has_value() && !vivid->settings.is_identity());
+
+        const JsonValue j = vivid->settings.to_json();
+        const DevelopSettings round = DevelopSettings::from_json(j);
+        OMEGA_CHECK_NEAR(round.contrast, vivid->settings.contrast, 1e-6);
+        OMEGA_CHECK_NEAR(round.vibrance, vivid->settings.vibrance, 1e-6);
+        OMEGA_CHECK_NEAR(round.highlights, vivid->settings.highlights, 1e-6);
+        OMEGA_CHECK_NEAR(round.clarity, vivid->settings.clarity, 1e-6);
+    }
+
+    // 2. Exposure, Temperature, Saturation, and Vignette pixel behavior
+    {
+        // Exposure +1 EV brightens mid-gray
+        auto surf_exp = make_test_surface(16, 16, doc::Rgba8{80, 80, 80, 255});
+        DevelopSettings s_exp;
+        s_exp.exposure_ev = 1.0;
+        DevelopPipeline::apply(surf_exp, s_exp);
+        OMEGA_CHECK(surf_exp.get_pixel(8, 8).r > 130);
+
+        // Positive temperature warms (R rises, B drops)
+        auto surf_wb = make_test_surface(16, 16, doc::Rgba8{128, 128, 128, 255});
+        DevelopSettings s_wb;
+        s_wb.temperature = 60.0;
+        DevelopPipeline::apply(surf_wb, s_wb);
+        const doc::Rgba8 warm_px = surf_wb.get_pixel(8, 8);
+        OMEGA_CHECK(warm_px.r > warm_px.b);
+
+        // Saturation -100 produces neutral monochrome
+        auto surf_bw = make_test_surface(16, 16, doc::Rgba8{220, 80, 40, 255});
+        DevelopSettings s_bw;
+        s_bw.saturation = -100.0;
+        DevelopPipeline::apply(surf_bw, s_bw);
+        const doc::Rgba8 gray_px = surf_bw.get_pixel(8, 8);
+        OMEGA_CHECK(std::abs(static_cast<int>(gray_px.r) - static_cast<int>(gray_px.g)) <= 1);
+        OMEGA_CHECK(std::abs(static_cast<int>(gray_px.g) - static_cast<int>(gray_px.b)) <= 1);
+
+        // Negative vignette darkens corners relative to center
+        auto surf_vig = make_test_surface(32, 32, doc::Rgba8{180, 180, 180, 255});
+        DevelopSettings s_vig;
+        s_vig.vignette = -80.0;
+        DevelopPipeline::apply(surf_vig, s_vig);
+        OMEGA_CHECK(surf_vig.get_pixel(0, 0).r < surf_vig.get_pixel(16, 16).r);
+
+        // Clarity runs safely on gradient + edge patterns
+        auto surf_cl = make_test_surface(16, 16, doc::Rgba8{110, 110, 110, 255});
+        surf_cl.rgba8[(8U * 16U + 8U) * 4U + 0U] = 170;
+        surf_cl.rgba8[(8U * 16U + 8U) * 4U + 1U] = 170;
+        surf_cl.rgba8[(8U * 16U + 8U) * 4U + 2U] = 170;
+        DevelopSettings s_cl;
+        s_cl.clarity = 80.0;
+        DevelopPipeline::apply(surf_cl, s_cl);
+        OMEGA_CHECK(surf_cl.get_pixel(8, 8).r > 170);
+
+        // Split toning shifts shadows toward cool blue and highlights toward warm amber
+        auto surf_st = make_test_surface(16, 16, doc::Rgba8{40, 40, 40, 255});
+        DevelopSettings s_st;
+        s_st.split_shadow_hue = 220.0;
+        s_st.split_shadow_sat = 60.0;
+        DevelopPipeline::apply(surf_st, s_st);
+        OMEGA_CHECK(surf_st.get_pixel(4, 4).b > surf_st.get_pixel(4, 4).r);
+    }
+
+    // 3. Histogram computation & clipping detection
+    {
+        auto surf_hi = make_test_surface(10, 10, doc::Rgba8{255, 255, 255, 255});
+        const auto h_hi = DevelopPipeline::compute_histogram(surf_hi);
+        OMEGA_CHECK(h_hi.total_pixels == 100);
+        OMEGA_CHECK(h_hi.luma[255] == 100);
+        OMEGA_CHECK(h_hi.clipped_highlights_pct > 99.0);
+        OMEGA_CHECK(h_hi.clipped_shadows_pct < 0.1);
+    }
+
+    // 4. Non-destructive AdjustmentLayer("develop") compositor render + .ogd persistence
+    {
+        doc::Document d;
+        d.pixel_dimensions = {32, 32};
+
+        doc::Layer base;
+        base.common.name = "Photo";
+        base.common.kind = doc::LayerKind::Raster;
+        base.raster.tiles.fill_rect(0, 0, 32, 32, doc::Rgba8{100, 100, 100, 255});
+        d.root_layer_ids.push_back(base.common.id);
+        d.layers.emplace(base.common.id, std::move(base));
+
+        DevelopSettings grade;
+        grade.exposure_ev = 0.8;
+        grade.temperature = 30.0;
+        doc::Layer dev_layer;
+        dev_layer.common.name = "Develop Grade";
+        dev_layer.common.kind = doc::LayerKind::Adjustment;
+        dev_layer.adjustment.filter_id = "develop";
+        dev_layer.adjustment.parameters = grade.to_json();
+        const Uuid dev_id = dev_layer.common.id;
+        d.root_layer_ids.push_back(dev_id);
+        d.layers.emplace(dev_id, std::move(dev_layer));
+
+        const auto ogd_path = std::filesystem::temp_directory_path() / "omega_develop_test.ogd";
+        OMEGA_CHECK(formats::save_ogd(d, ogd_path).ok());
+        auto loaded = formats::load_ogd(ogd_path);
+        OMEGA_CHECK(loaded.ok());
+        const auto* rdev = loaded.value().find_layer(dev_id);
+        OMEGA_CHECK(rdev != nullptr && rdev->adjustment.filter_id == "develop");
+
+        render::RenderSurface canvas(32, 32);
+        render::SoftwareRenderBackend backend;
+        typo::TextShaper shaper;
+        TiledCompositor comp;
+        render::ViewportRenderRequest req;
+        OMEGA_CHECK(comp.render(loaded.value(), req, backend, canvas, shaper).ok());
+        const doc::Rgba8 px = canvas.get_pixel(16, 16);
+        OMEGA_CHECK(px.r > 120 && px.r > px.b);
+
+        std::filesystem::remove(ogd_path);
+    }
+
+    return omega_test::finish("unit.develop_pipeline");
+}

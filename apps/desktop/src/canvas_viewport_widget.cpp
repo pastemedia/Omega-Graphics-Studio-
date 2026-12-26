@@ -3,13 +3,17 @@
 
 #include "omega/compositor/compositor.hpp"
 #include "omega/render/qpainter_backend.hpp"
+#include "omega/tools/vector_shapes.hpp"
 
 #include <QImage>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace omega::ui {
 
@@ -20,6 +24,28 @@ Rect2d normalize_rect(DocumentCoord a, DocumentCoord b) noexcept {
     const double x = std::min(a.x, b.x);
     const double y = std::min(a.y, b.y);
     return Rect2d{x, y, std::abs(b.x - a.x), std::abs(b.y - a.y)};
+}
+
+QPainterPath to_qpainter_path(const doc::VectorPath& vp, const Transform2d& xform,
+                              const canvas::ViewportController& viewport) {
+    QPainterPath qp;
+    for (const auto& s : vp.segments) {
+        if (s.cmd == doc::PathCmd::MoveTo) {
+            const auto p = viewport.doc_to_viewport(xform.map_point(s.x1, s.y1));
+            qp.moveTo(p.x, p.y);
+        } else if (s.cmd == doc::PathCmd::LineTo) {
+            const auto p = viewport.doc_to_viewport(xform.map_point(s.x1, s.y1));
+            qp.lineTo(p.x, p.y);
+        } else if (s.cmd == doc::PathCmd::CubicTo) {
+            const auto p1 = viewport.doc_to_viewport(xform.map_point(s.x1, s.y1));
+            const auto p2 = viewport.doc_to_viewport(xform.map_point(s.x2, s.y2));
+            const auto p3 = viewport.doc_to_viewport(xform.map_point(s.x3, s.y3));
+            qp.cubicTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+        } else {
+            qp.closeSubpath();
+        }
+    }
+    return qp;
 }
 } // namespace
 
@@ -36,18 +62,23 @@ CanvasViewportWidget::CanvasViewportWidget(doc::Document& doc,
 }
 
 void CanvasViewportWidget::set_active_tool(ActiveTool tool) {
+    if (active_tool_ == ActiveTool::Pen && tool != ActiveTool::Pen && pen_active_) {
+        cancel_pen_path();
+    }
     active_tool_ = tool;
     if (tool != ActiveTool::Crop) {
         crop_tool_.clear();
     }
     selecting_ = false;
-    drawing_vector_ = false;
+    drawing_shape_ = false;
+    dragging_node_idx_.reset();
     drag_preview_rect_ = Rect2d{};
     update();
 }
 
 void CanvasViewportWidget::set_selected_layer(std::optional<Uuid> layer_id) {
     selected_layer_id_ = std::move(layer_id);
+    update();
 }
 
 void CanvasViewportWidget::set_show_rulers(bool show) {
@@ -80,10 +111,35 @@ void CanvasViewportWidget::reset_view() {
 
 void CanvasViewportWidget::set_brush_size(double px) {
     brush_settings_.size_px = std::clamp(px, 1.0, 512.0);
+    update();
+}
+
+void CanvasViewportWidget::set_brush_hardness(double h) {
+    brush_settings_.hardness = std::clamp(h, 0.0, 1.0);
+}
+
+void CanvasViewportWidget::set_brush_opacity(float op) {
+    brush_settings_.opacity = std::clamp(op, 0.01f, 1.0f);
 }
 
 void CanvasViewportWidget::set_brush_color(doc::ColorRgba color) {
     brush_settings_.color = color;
+}
+
+void CanvasViewportWidget::set_shape_kind(ShapeToolKind kind) {
+    shape_kind_ = kind;
+}
+
+void CanvasViewportWidget::set_shape_fill_color(doc::ColorRgba color) {
+    shape_fill_ = color;
+}
+
+void CanvasViewportWidget::set_shape_stroke_color(doc::ColorRgba color) {
+    shape_stroke_ = color;
+}
+
+void CanvasViewportWidget::set_shape_stroke_width(double width_px) {
+    shape_stroke_width_ = std::max(0.0, width_px);
 }
 
 void CanvasViewportWidget::set_soft_proof(bool on) {
@@ -96,6 +152,16 @@ void CanvasViewportWidget::set_gamut_warning(bool on) {
     update();
 }
 
+void CanvasViewportWidget::set_live_develop(const compositor::DevelopSettings& settings) {
+    live_develop_ = settings;
+    update();
+}
+
+void CanvasViewportWidget::set_split_view(bool on) {
+    split_view_ = on;
+    update();
+}
+
 void CanvasViewportWidget::clear_selection() {
     selection_.reset();
     selecting_ = false;
@@ -105,6 +171,28 @@ void CanvasViewportWidget::clear_selection() {
 
 bool CanvasViewportWidget::has_selection() const noexcept {
     return selection_.has_value() && !selection_->is_empty();
+}
+
+void CanvasViewportWidget::finish_pen_path() {
+    if (!pen_active_) return;
+    pen_active_ = false;
+    if (pen_preview_.nodes.size() >= 2) {
+        pen_tool_.close();
+        doc::VectorPath vp = tools::to_vector_path(pen_tool_.finish());
+        commit_vector_layer(std::move(vp), "Pen Path");
+    } else {
+        (void)pen_tool_.finish();
+    }
+    pen_preview_ = tools::EditableBezierPath{};
+    update();
+}
+
+void CanvasViewportWidget::cancel_pen_path() {
+    if (!pen_active_) return;
+    pen_active_ = false;
+    (void)pen_tool_.finish();
+    pen_preview_ = tools::EditableBezierPath{};
+    update();
 }
 
 std::optional<Uuid> CanvasViewportWidget::find_target_raster_layer() const noexcept {
@@ -122,13 +210,46 @@ std::optional<Uuid> CanvasViewportWidget::find_target_raster_layer() const noexc
     return std::nullopt;
 }
 
+std::optional<Uuid> CanvasViewportWidget::find_target_vector_layer() const noexcept {
+    if (selected_layer_id_.has_value()) {
+        if (const auto* l = doc_.find_layer(*selected_layer_id_);
+            l && (l->common.kind == doc::LayerKind::Vector ||
+                  l->common.kind == doc::LayerKind::Shape)) {
+            return *selected_layer_id_;
+        }
+    }
+    for (auto it = doc_.root_layer_ids.rbegin(); it != doc_.root_layer_ids.rend(); ++it) {
+        if (const auto* l = doc_.find_layer(*it);
+            l && (l->common.kind == doc::LayerKind::Vector ||
+                  l->common.kind == doc::LayerKind::Shape)) {
+            return *it;
+        }
+    }
+    return std::nullopt;
+}
+
+void CanvasViewportWidget::commit_vector_layer(doc::VectorPath path, const std::string& name) {
+    path.fill = doc::FillStyle{shape_fill_, doc::FillRule::NonZero};
+    if (shape_stroke_width_ > 0.0) {
+        path.stroke = doc::StrokeStyle{shape_stroke_, shape_stroke_width_};
+    }
+    doc::Layer vl;
+    vl.common.name = name;
+    vl.common.kind = doc::LayerKind::Vector;
+    vl.vector.paths.push_back(std::move(path));
+    const Uuid id = vl.common.id;
+    (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(vl)));
+    selected_layer_id_ = id;
+    if (on_state_changed) on_state_changed();
+}
+
 void CanvasViewportWidget::paintEvent(QPaintEvent*) {
     viewport_.device_pixel_ratio = devicePixelRatioF();
     const int offset = show_rulers_ ? kRulerSize : 0;
     const int cw = std::max(1, width() - offset);
     const int ch = std::max(1, height() - offset);
 
-    render::RenderSurface surface(cw, ch);
+    render::RenderSurface base_surface(cw, ch);
     render::QPainterRenderBackend backend;
     compositor::TiledCompositor comp;
     render::ViewportRenderRequest req;
@@ -140,17 +261,56 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
     req.highlight_gamut_warning = gamut_warning_;
 
     QPainter p(this);
-    p.fillRect(rect(), QColor(36, 40, 48));
+    p.fillRect(rect(), QColor(25, 28, 34));
 
-    if (comp.render(doc_, req, backend, surface, shaper_, doc::ColorRgba{0.18f, 0.20f, 0.24f, 1.0f})) {
-        QImage img(surface.rgba8.data(), surface.width, surface.height, surface.width * 4,
-                   QImage::Format_RGBA8888_Premultiplied);
-        p.drawImage(offset, offset, img);
+    const bool rendered = comp.render(doc_, req, backend, base_surface, shaper_,
+                                      doc::ColorRgba{0.18f, 0.20f, 0.24f, 1.0f})
+                              .ok();
+    const bool has_develop = !live_develop_.is_identity();
+
+    if (rendered) {
+        if (has_develop && split_view_) {
+            render::RenderSurface graded = base_surface;
+            compositor::DevelopPipeline::apply(graded, live_develop_, 1.0f);
+            const int split_x = std::clamp(static_cast<int>(std::lround(split_ratio_ * cw)), 0, cw);
+            QImage before_img(base_surface.rgba8.data(), cw, ch, cw * 4,
+                              QImage::Format_RGBA8888_Premultiplied);
+            QImage after_img(graded.rgba8.data(), cw, ch, cw * 4,
+                             QImage::Format_RGBA8888_Premultiplied);
+            p.drawImage(QRect(offset, offset, split_x, ch), before_img, QRect(0, 0, split_x, ch));
+            p.drawImage(QRect(offset + split_x, offset, cw - split_x, ch), after_img,
+                        QRect(split_x, 0, cw - split_x, ch));
+
+            p.setPen(QPen(QColor(96, 165, 250), 2.0));
+            p.drawLine(offset + split_x, offset, offset + split_x, offset + ch);
+            p.fillRect(offset + 8, offset + 8, 62, 20, QColor(15, 18, 24, 195));
+            p.fillRect(offset + cw - 66, offset + 8, 58, 20, QColor(37, 99, 235, 210));
+            p.setPen(Qt::white);
+            p.drawText(QRect(offset + 8, offset + 8, 62, 20), Qt::AlignCenter,
+                       QStringLiteral("BEFORE"));
+            p.drawText(QRect(offset + cw - 66, offset + 8, 58, 20), Qt::AlignCenter,
+                       QStringLiteral("AFTER"));
+
+            if (on_frame_rendered) {
+                on_frame_rendered(graded, req.visible_doc_rect);
+            }
+        } else {
+            if (has_develop) {
+                compositor::DevelopPipeline::apply(base_surface, live_develop_, 1.0f);
+            }
+            QImage img(base_surface.rgba8.data(), cw, ch, cw * 4,
+                       QImage::Format_RGBA8888_Premultiplied);
+            p.drawImage(offset, offset, img);
+            if (on_frame_rendered) {
+                on_frame_rendered(base_surface, req.visible_doc_rect);
+            }
+        }
     }
 
-    // Artboard outlines
     p.save();
     p.translate(offset, offset);
+
+    // Artboard outlines
     p.setPen(QPen(QColor(180, 195, 220), 1.0));
     for (const auto& ab : doc_.artboards) {
         const ViewportCoord tl = viewport_.doc_to_viewport({ab.bounds.x, ab.bounds.y});
@@ -182,19 +342,75 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         p.drawRect(QRectF(QPointF(tl.x, tl.y), QPointF(br.x, br.y)));
     }
 
-    // Live drag preview for SelectRect / Vector
-    if ((selecting_ || drawing_vector_) && drag_preview_rect_.w > 0.0 && drag_preview_rect_.h > 0.0) {
+    // Retouch source crosshair (Alt+Click origin for Clone/Heal)
+    if ((active_tool_ == ActiveTool::CloneStamp || active_tool_ == ActiveTool::Heal) &&
+        retouch_source_.has_value()) {
+        const ViewportCoord sp = viewport_.doc_to_viewport(*retouch_source_);
+        p.setPen(QPen(QColor(250, 204, 21), 1.4));
+        p.drawLine(QPointF(sp.x - 8, sp.y), QPointF(sp.x + 8, sp.y));
+        p.drawLine(QPointF(sp.x, sp.y - 8), QPointF(sp.x, sp.y + 8));
+        p.drawEllipse(QPointF(sp.x, sp.y), 4.0, 4.0);
+    }
+
+    // Live drag preview for SelectRect / SelectEllipse / Shape
+    if ((selecting_ || drawing_shape_) && drag_preview_rect_.w > 0.0 && drag_preview_rect_.h > 0.0) {
         const ViewportCoord tl = viewport_.doc_to_viewport({drag_preview_rect_.x, drag_preview_rect_.y});
         const ViewportCoord br =
             viewport_.doc_to_viewport({drag_preview_rect_.right(), drag_preview_rect_.bottom()});
+        const QRectF pr(QPointF(tl.x, tl.y), QPointF(br.x, br.y));
         if (selecting_) {
             p.setPen(QPen(QColor(120, 220, 255), 1.2, Qt::DashLine));
             p.setBrush(QColor(80, 180, 255, 30));
+            if (selecting_ellipse_) p.drawEllipse(pr);
+            else p.drawRect(pr);
         } else {
-            p.setPen(QPen(QColor(255, 110, 90), 1.5));
-            p.setBrush(QColor(255, 110, 90, 45));
+            p.setPen(QPen(QColor(96, 165, 250), 1.5));
+            p.setBrush(QColor(96, 165, 250, 50));
+            if (shape_kind_ == ShapeToolKind::Ellipse) p.drawEllipse(pr);
+            else p.drawRect(pr);
         }
-        p.drawRect(QRectF(QPointF(tl.x, tl.y), QPointF(br.x, br.y)));
+    }
+
+    // Active Pen tool rubber-band preview
+    if (pen_active_ && !pen_preview_.nodes.empty()) {
+        p.setPen(QPen(QColor(96, 165, 250), 1.8));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath qp;
+        const auto p0 = viewport_.doc_to_viewport(pen_preview_.nodes.front().anchor);
+        qp.moveTo(p0.x, p0.y);
+        for (std::size_t i = 1; i < pen_preview_.nodes.size(); ++i) {
+            const auto pi = viewport_.doc_to_viewport(pen_preview_.nodes[i].anchor);
+            qp.lineTo(pi.x, pi.y);
+        }
+        const auto cur = viewport_.doc_to_viewport(cursor_doc_);
+        qp.lineTo(cur.x, cur.y);
+        p.drawPath(qp);
+        p.setBrush(Qt::white);
+        for (const auto& node : pen_preview_.nodes) {
+            const auto np = viewport_.doc_to_viewport(node.anchor);
+            p.drawRect(QRectF(np.x - 3.5, np.y - 3.5, 7.0, 7.0));
+        }
+    }
+
+    // Node Edit anchor overlay for selected Vector layer
+    if (active_tool_ == ActiveTool::NodeEdit) {
+        if (const auto vid = find_target_vector_layer()) {
+            if (const auto* vl = doc_.find_layer(*vid); vl && !vl->vector.paths.empty()) {
+                const auto& vp = vl->vector.paths.front();
+                p.setPen(QPen(QColor(96, 165, 250), 1.2));
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(to_qpainter_path(vp, vl->common.transform, viewport_));
+                const auto ed = tools::from_vector_path(vp);
+                for (std::size_t i = 0; i < ed.nodes.size(); ++i) {
+                    const auto np = viewport_.doc_to_viewport(
+                        vl->common.transform.map_point(ed.nodes[i].anchor.x, ed.nodes[i].anchor.y));
+                    p.setBrush((dragging_node_idx_ && *dragging_node_idx_ == i)
+                                   ? QColor(250, 204, 21)
+                                   : Qt::white);
+                    p.drawRect(QRectF(np.x - 4.0, np.y - 4.0, 8.0, 8.0));
+                }
+            }
+        }
     }
 
     // Crop overlay
@@ -206,13 +422,23 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         p.setBrush(QColor(255, 200, 50, 35));
         p.drawRect(QRectF(QPointF(tl.x, tl.y), QPointF(br.x, br.y)));
     }
+
+    // Subtle brush cursor ring
+    if (active_tool_ == ActiveTool::Brush || active_tool_ == ActiveTool::Eraser ||
+        active_tool_ == ActiveTool::CloneStamp || active_tool_ == ActiveTool::Heal) {
+        const ViewportCoord cp = viewport_.doc_to_viewport(cursor_doc_);
+        const double r = std::max(2.0, brush_settings_.size_px * 0.5 * viewport_.zoom);
+        p.setPen(QPen(QColor(255, 255, 255, 165), 1.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(cp.x, cp.y), r, r);
+    }
     p.restore();
 
     // Rulers
     if (show_rulers_) {
-        p.fillRect(0, 0, width(), kRulerSize, QColor(42, 46, 54));
-        p.fillRect(0, 0, kRulerSize, height(), QColor(42, 46, 54));
-        p.setPen(QColor(190, 196, 208));
+        p.fillRect(0, 0, width(), kRulerSize, QColor(34, 38, 46));
+        p.fillRect(0, 0, kRulerSize, height(), QColor(34, 38, 46));
+        p.setPen(QColor(175, 184, 200));
         const double step_px = (viewport_.zoom < 0.5) ? 100.0 : 50.0;
         const Rect2d vis = req.visible_doc_rect;
         const double start_x = std::floor(vis.x / step_px) * step_px;
@@ -236,10 +462,23 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
 void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
     last_mouse_pos_ = event->position();
     const double offset = show_rulers_ ? static_cast<double>(kRulerSize) : 0.0;
-    const DocumentCoord doc_pt =
-        viewport_.viewport_to_doc({event->position().x() - offset, event->position().y() - offset});
+    const double local_x = event->position().x() - offset;
+    const double local_y = event->position().y() - offset;
+    const DocumentCoord doc_pt = viewport_.viewport_to_doc({local_x, local_y});
+    cursor_doc_ = doc_pt;
 
-    if (event->button() == Qt::MiddleButton) {
+    // Allow dragging the Develop Before/After split divider
+    if (split_view_ && !live_develop_.is_identity() && event->button() == Qt::LeftButton) {
+        const double cw = std::max(1.0, static_cast<double>(width() - static_cast<int>(offset)));
+        const double split_x = split_ratio_ * cw;
+        if (std::abs(local_x - split_x) < 10.0) {
+            dragging_split_ = true;
+            return;
+        }
+    }
+
+    if (event->button() == Qt::MiddleButton || space_pan_ ||
+        (event->button() == Qt::LeftButton && active_tool_ == ActiveTool::Hand)) {
         panning_ = true;
         return;
     }
@@ -252,19 +491,82 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
     } else if (active_tool_ == ActiveTool::Brush || active_tool_ == ActiveTool::Eraser) {
         const auto target = find_target_raster_layer();
         if (!target.has_value()) return;
-        brush_settings_.kind =
-            (active_tool_ == ActiveTool::Eraser) ? tools::BrushKind::Eraser : tools::BrushKind::SoftBrush;
+        brush_settings_.kind = (active_tool_ == ActiveTool::Eraser) ? tools::BrushKind::Eraser
+                                                                    : tools::BrushKind::SoftBrush;
         const tools::SelectionMask* sel_ptr = selection_.has_value() ? &(*selection_) : nullptr;
         if (brush_engine_.begin_stroke(doc_, *target, brush_settings_, sel_ptr)) {
             (void)brush_engine_.add_sample(doc_, tools::PointerSample{doc_pt, 1.0f, 0.0});
             update();
         }
-    } else if (active_tool_ == ActiveTool::SelectRect) {
+    } else if (active_tool_ == ActiveTool::CloneStamp || active_tool_ == ActiveTool::Heal) {
+        if ((event->modifiers() & Qt::AltModifier) != 0 || !retouch_source_.has_value()) {
+            retouch_source_ = doc_pt;
+            update();
+            return;
+        }
+        const auto target = find_target_raster_layer();
+        if (!target.has_value()) return;
+        tools::RetouchSettings rcfg;
+        rcfg.radius = std::max(2.0, brush_settings_.size_px * 0.5);
+        rcfg.hardness = brush_settings_.hardness;
+        rcfg.opacity = brush_settings_.opacity;
+        if (active_tool_ == ActiveTool::CloneStamp) {
+            (void)tools::CloneStampTool::apply_stamp(doc_, dispatcher_, *target,
+                                                     retouch_source_->x, retouch_source_->y,
+                                                     doc_pt.x, doc_pt.y, rcfg);
+        } else {
+            (void)tools::HealingBrushTool::apply_heal(doc_, dispatcher_, *target,
+                                                      retouch_source_->x, retouch_source_->y,
+                                                      doc_pt.x, doc_pt.y, rcfg);
+        }
+        if (on_state_changed) on_state_changed();
+        update();
+    } else if (active_tool_ == ActiveTool::SelectRect ||
+               active_tool_ == ActiveTool::SelectEllipse) {
         selecting_ = true;
+        selecting_ellipse_ = (active_tool_ == ActiveTool::SelectEllipse);
         drag_start_doc_ = doc_pt;
         drag_preview_rect_ = Rect2d{};
-    } else if (active_tool_ == ActiveTool::Vector) {
-        drawing_vector_ = true;
+    } else if (active_tool_ == ActiveTool::MagicWand) {
+        const auto target = find_target_raster_layer();
+        if (!target.has_value()) return;
+        if (const auto* l = doc_.find_layer(*target)) {
+            const int32_t dw = static_cast<int32_t>(std::max<int64_t>(1, doc_.pixel_dimensions.width));
+            const int32_t dh = static_cast<int32_t>(std::max<int64_t>(1, doc_.pixel_dimensions.height));
+            tools::SelectionMask mask(dw, dh);
+            mask.select_magic_wand(l->raster.tiles,
+                                   static_cast<int32_t>(std::lround(doc_pt.x)),
+                                   static_cast<int32_t>(std::lround(doc_pt.y)), 32, true,
+                                   tools::SelectionOp::Replace);
+            selection_ = std::move(mask);
+            update();
+        }
+    } else if (active_tool_ == ActiveTool::Pen) {
+        if (!pen_active_) {
+            pen_tool_.begin();
+            pen_preview_ = tools::EditableBezierPath{};
+            pen_active_ = true;
+        }
+        pen_tool_.add_anchor(doc_pt, std::nullopt, tools::HandleMode::Cusp);
+        tools::BezierNode n;
+        n.anchor = doc_pt;
+        pen_preview_.nodes.push_back(n);
+        update();
+    } else if (active_tool_ == ActiveTool::NodeEdit) {
+        if (const auto vid = find_target_vector_layer()) {
+            if (const auto* vl = doc_.find_layer(*vid); vl && !vl->vector.paths.empty()) {
+                const auto ed = tools::from_vector_path(vl->vector.paths.front());
+                const auto inv_xform = vl->common.transform.invert();
+                const DocumentCoord local_pt =
+                    inv_xform ? inv_xform->map_point(doc_pt.x, doc_pt.y) : doc_pt;
+                dragging_node_idx_ = tools::NodeEditor::hit_test_anchor(
+                    ed, local_pt, 10.0 / std::max(0.1, viewport_.zoom));
+                node_last_doc_ = local_pt;
+                update();
+            }
+        }
+    } else if (active_tool_ == ActiveTool::Shape) {
+        drawing_shape_ = true;
         drag_start_doc_ = doc_pt;
         drag_preview_rect_ = Rect2d{};
     } else if (active_tool_ == ActiveTool::Text) {
@@ -292,9 +594,18 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
 
 void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
     const double offset = show_rulers_ ? static_cast<double>(kRulerSize) : 0.0;
-    const DocumentCoord doc_pt =
-        viewport_.viewport_to_doc({event->position().x() - offset, event->position().y() - offset});
+    const double local_x = event->position().x() - offset;
+    const double local_y = event->position().y() - offset;
+    const DocumentCoord doc_pt = viewport_.viewport_to_doc({local_x, local_y});
+    cursor_doc_ = doc_pt;
+    if (on_cursor_moved) on_cursor_moved(doc_pt);
 
+    if (dragging_split_) {
+        const double cw = std::max(1.0, static_cast<double>(width() - static_cast<int>(offset)));
+        split_ratio_ = std::clamp(local_x / cw, 0.05, 0.95);
+        update();
+        return;
+    }
     if (panning_) {
         const QPointF delta = event->position() - last_mouse_pos_;
         viewport_.pan.x -= delta.x() / viewport_.zoom;
@@ -306,9 +617,25 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
     if (brush_engine_.is_stroking()) {
         (void)brush_engine_.add_sample(doc_, tools::PointerSample{doc_pt, 1.0f, 0.0});
         update();
-    } else if (selecting_ || drawing_vector_) {
+    } else if (selecting_ || drawing_shape_) {
         drag_preview_rect_ = normalize_rect(drag_start_doc_, doc_pt);
         update();
+    } else if (dragging_node_idx_.has_value()) {
+        if (const auto vid = find_target_vector_layer()) {
+            if (auto* vl = doc_.find_layer(*vid); vl && !vl->vector.paths.empty()) {
+                const auto inv_xform = vl->common.transform.invert();
+                const DocumentCoord local_pt =
+                    inv_xform ? inv_xform->map_point(doc_pt.x, doc_pt.y) : doc_pt;
+                auto ed = tools::from_vector_path(vl->vector.paths.front());
+                tools::NodeEditor::move_anchor(ed, *dragging_node_idx_,
+                                               local_pt.x - node_last_doc_.x,
+                                               local_pt.y - node_last_doc_.y);
+                vl->vector.paths.front() = tools::to_vector_path(ed);
+                node_last_doc_ = local_pt;
+                ++doc_.revision;
+                update();
+            }
+        }
     } else if (transform_tool_.is_active()) {
         const bool constrain = (event->modifiers() & Qt::ShiftModifier) != 0;
         if (auto res = transform_tool_.update(doc_, dispatcher_, doc_pt, viewport_.zoom, snap_cfg_,
@@ -322,6 +649,10 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
                           doc_pt.x - crop_start_doc_.x, doc_pt.y - crop_start_doc_.y};
         last_snap_ = crop_tool_.set_rect(doc_, rect, viewport_.zoom, snap_cfg_);
         update();
+    } else if (pen_active_ || active_tool_ == ActiveTool::Brush ||
+               active_tool_ == ActiveTool::Eraser || active_tool_ == ActiveTool::CloneStamp ||
+               active_tool_ == ActiveTool::Heal) {
+        update();
     }
 }
 
@@ -330,6 +661,12 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
     const DocumentCoord doc_pt =
         viewport_.viewport_to_doc({event->position().x() - offset, event->position().y() - offset});
 
+    dragging_split_ = false;
+    if (dragging_node_idx_.has_value()) {
+        dragging_node_idx_.reset();
+        if (on_state_changed) on_state_changed();
+        update();
+    }
     if (brush_engine_.is_stroking()) {
         (void)brush_engine_.end_stroke(doc_, dispatcher_);
         if (on_state_changed) on_state_changed();
@@ -343,34 +680,46 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
             const int32_t dw = static_cast<int32_t>(std::max<int64_t>(1, doc_.pixel_dimensions.width));
             const int32_t dh = static_cast<int32_t>(std::max<int64_t>(1, doc_.pixel_dimensions.height));
             tools::SelectionMask mask(dw, dh);
-            mask.select_rect(r, tools::SelectionOp::Replace);
+            if (selecting_ellipse_) mask.select_ellipse(r, tools::SelectionOp::Replace);
+            else mask.select_rect(r, tools::SelectionOp::Replace);
             selection_ = std::move(mask);
         } else {
             selection_.reset();
         }
         update();
     }
-    if (drawing_vector_) {
+    if (drawing_shape_) {
         const Rect2d r = normalize_rect(drag_start_doc_, doc_pt);
-        drawing_vector_ = false;
+        drawing_shape_ = false;
         drag_preview_rect_ = Rect2d{};
         if (r.w >= 2.0 && r.h >= 2.0) {
-            doc::Layer vl;
-            vl.common.name = "Vector Shape";
-            vl.common.kind = doc::LayerKind::Vector;
+            const DocumentCoord center{r.x + r.w * 0.5, r.y + r.h * 0.5};
+            const double rad = std::min(r.w, r.h) * 0.5;
             doc::VectorPath vp;
-            vp.move_to(r.x, r.y);
-            vp.line_to(r.right(), r.y);
-            vp.line_to(r.right(), r.bottom());
-            vp.line_to(r.x, r.bottom());
-            vp.close();
-            vp.fill = doc::FillStyle{{0.90f, 0.30f, 0.24f, 1.0f}, doc::FillRule::NonZero};
-            vp.stroke = doc::StrokeStyle{{0.12f, 0.14f, 0.18f, 1.0f}, 1.5};
-            vl.vector.paths.push_back(std::move(vp));
-            const Uuid id = vl.common.id;
-            (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(vl)));
-            selected_layer_id_ = id;
-            if (on_state_changed) on_state_changed();
+            std::string label = "Shape";
+            switch (shape_kind_) {
+            case ShapeToolKind::Rectangle:
+                vp = tools::make_rectangle(r, 0.0);
+                label = "Rectangle";
+                break;
+            case ShapeToolKind::RoundedRect:
+                vp = tools::make_rectangle(r, std::min(16.0, rad * 0.35));
+                label = "Rounded Rect";
+                break;
+            case ShapeToolKind::Ellipse:
+                vp = tools::make_ellipse(r);
+                label = "Ellipse";
+                break;
+            case ShapeToolKind::Polygon:
+                vp = tools::make_regular_polygon(center, rad, 6);
+                label = "Polygon";
+                break;
+            case ShapeToolKind::Star:
+                vp = tools::make_star(center, rad, rad * 0.45, 5);
+                label = "Star";
+                break;
+            }
+            commit_vector_layer(std::move(vp), label);
         }
         update();
     }
@@ -380,9 +729,50 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
     transform_tool_.end();
 }
 
+void CanvasViewportWidget::mouseDoubleClickEvent(QMouseEvent*) {
+    if (active_tool_ == ActiveTool::Pen && pen_active_) {
+        finish_pen_path();
+    }
+}
+
 void CanvasViewportWidget::wheelEvent(QWheelEvent* event) {
     const double factor = (event->angleDelta().y() > 0) ? 1.15 : (1.0 / 1.15);
     set_zoom(viewport_.zoom * factor);
+}
+
+void CanvasViewportWidget::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        if (pen_active_) {
+            finish_pen_path();
+            return;
+        }
+    } else if (event->key() == Qt::Key_Escape) {
+        if (pen_active_) {
+            cancel_pen_path();
+            return;
+        }
+        clear_selection();
+        return;
+    } else if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        space_pan_ = true;
+        return;
+    } else if (event->key() == Qt::Key_BracketLeft) {
+        set_brush_size(brush_settings_.size_px - 4.0);
+        return;
+    } else if (event->key() == Qt::Key_BracketRight) {
+        set_brush_size(brush_settings_.size_px + 4.0);
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void CanvasViewportWidget::keyReleaseEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        space_pan_ = false;
+        panning_ = false;
+        return;
+    }
+    QWidget::keyReleaseEvent(event);
 }
 
 } // namespace omega::ui

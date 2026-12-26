@@ -89,11 +89,18 @@ namespace {
 }
 
 #ifdef OMEGA_HAS_JPEG
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 struct JpegErrorMgr {
     jpeg_error_mgr pub{};
     std::jmp_buf jmp_buf{};
     char msg[JMSG_LENGTH_MAX]{};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 void jpeg_error_exit_cb(j_common_ptr cinfo) {
     auto* err = reinterpret_cast<JpegErrorMgr*>(cinfo->err);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/compositor/adjustments.hpp"
+#include "omega/compositor/develop_pipeline.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,6 +76,11 @@ void apply_adjustment(render::RenderSurface& surface, const doc::AdjustmentPaylo
         return;
     }
     const std::string& id = adj.filter_id;
+    if (id == "develop") {
+        DevelopPipeline::apply(surface, DevelopSettings::from_json(adj.parameters), opacity,
+                               mask_surface);
+        return;
+    }
 
     // Precompute parameters once per adjustment pass.
     const float brightness = static_cast<float>(std::clamp(param_num(adj.parameters, "brightness", 0.0), -1.0, 1.0));

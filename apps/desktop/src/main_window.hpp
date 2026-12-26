@@ -2,17 +2,26 @@
 #pragma once
 
 #include "canvas_viewport_widget.hpp"
+#include "studio_widgets.hpp"
+#include "omega/compositor/develop_pipeline.hpp"
 #include "omega/document/document.hpp"
 #include "omega/history/undo_stack.hpp"
 #include "omega/recovery/session_recovery.hpp"
 #include "omega/settings/settings_store.hpp"
 
+#include <QComboBox>
+#include <QDockWidget>
 #include <QLabel>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QPushButton>
+#include <QSlider>
 #include <filesystem>
+#include <vector>
 
 namespace omega::ui {
+
+enum class StudioPersona : uint8_t { Photo, Develop, Vector, Prepress };
 
 class MainWindow final : public QMainWindow {
 public:
@@ -20,14 +29,18 @@ public:
                recovery::SessionRecoveryManager& recovery, QWidget* parent = nullptr);
     ~MainWindow() override;
 
-    // Exercises layer creation, brush stroke undo/redo, theme switch, preflight, and canvas grab.
+    void switch_persona(StudioPersona persona);
     bool run_smoke_test();
 
 private:
     void build_menus_and_bars();
     void build_docks();
+    void build_command_palette();
     void refresh_panels();
     void apply_theme(settings::ThemeKind theme);
+    void apply_develop_preset(const std::string& preset_id);
+    void open_command_palette();
+    void run_pathfinder(int op_kind);
 
     void on_new_document();
     void on_open_ogd();
@@ -42,11 +55,37 @@ private:
     recovery::SessionRecoveryManager& recovery_;
     std::filesystem::path current_path_;
 
+    StudioPersona persona_ = StudioPersona::Photo;
+    compositor::DevelopSettings develop_settings_{};
+    std::vector<StudioCommandEntry> commands_;
+    bool syncing_layers_ui_ = false;
+
+    QPushButton* persona_btns_[4]{};
     CanvasViewportWidget* canvas_ = nullptr;
+    HistogramWidget* histogram_ = nullptr;
+    NavigatorWidget* navigator_ = nullptr;
     QListWidget* layers_list_ = nullptr;
+    QComboBox* blend_combo_ = nullptr;
+    QSlider* opacity_slider_ = nullptr;
     QListWidget* history_list_ = nullptr;
     QLabel* properties_label_ = nullptr;
     QLabel* status_label_ = nullptr;
+    QLabel* cursor_label_ = nullptr;
+
+    QDockWidget* layers_dock_ = nullptr;
+    QDockWidget* adjustments_dock_ = nullptr;
+    QDockWidget* develop_dock_ = nullptr;
+    QDockWidget* vector_dock_ = nullptr;
+    QDockWidget* trace_dock_ = nullptr;
+    QDockWidget* histogram_dock_ = nullptr;
+    QDockWidget* nav_dock_ = nullptr;
+    QDockWidget* props_dock_ = nullptr;
+    QDockWidget* history_dock_ = nullptr;
+    QDockWidget* colour_dock_ = nullptr;
+    QDockWidget* char_dock_ = nullptr;
+    QDockWidget* para_dock_ = nullptr;
+    QDockWidget* preflight_dock_ = nullptr;
+    std::vector<QSlider*> develop_sliders_;
 };
 
 } // namespace omega::ui

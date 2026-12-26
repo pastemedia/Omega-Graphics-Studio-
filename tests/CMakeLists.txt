@@ -137,3 +137,9 @@ target_include_directories(test_codecs_jpeg_webp PRIVATE "${CMAKE_CURRENT_SOURCE
 target_link_libraries(test_codecs_jpeg_webp PRIVATE omega_formats omega_document omega_history)
 omega_apply_warnings(test_codecs_jpeg_webp)
 add_test(NAME unit.codecs_jpeg_webp COMMAND test_codecs_jpeg_webp)
+
+add_executable(test_develop_pipeline unit/test_develop_pipeline.cpp)
+target_include_directories(test_develop_pipeline PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_develop_pipeline PRIVATE omega_compositor omega_render_software omega_formats omega_history)
+omega_apply_warnings(test_develop_pipeline)
+add_test(NAME unit.develop_pipeline COMMAND test_develop_pipeline)

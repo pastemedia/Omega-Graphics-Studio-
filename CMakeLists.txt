@@ -199,6 +199,7 @@ endif()
 add_library(omega_compositor STATIC
     core/compositor/src/tile_pyramid.cpp
     core/compositor/src/adjustments.cpp
+    core/compositor/src/develop_pipeline.cpp
     core/compositor/src/compositor.cpp
 )
 target_include_directories(omega_compositor PUBLIC core/compositor/include)
@@ -341,6 +342,8 @@ if(OMEGA_HAS_QT6_WIDGETS)
     add_executable(omega-desktop
         apps/desktop/main.cpp
         apps/desktop/src/theme_manager.cpp
+        apps/desktop/src/studio_icons.cpp
+        apps/desktop/src/studio_widgets.cpp
         apps/desktop/src/canvas_viewport_widget.cpp
         apps/desktop/src/main_window.cpp
     )
