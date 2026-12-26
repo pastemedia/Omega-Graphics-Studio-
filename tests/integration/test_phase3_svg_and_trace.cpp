@@ -13,6 +13,17 @@
 int main() {
     using namespace omega;
 
+    {
+        doc::VectorPath curve;
+        curve.move_to(123456.123456789, 1.e-7);
+        curve.cubic_to(200001.12345, 0.000123456789, 3.4, -9.8, 240000.025, 210000.125);
+        auto round=formats::import_svg(formats::serialize_paths_to_svg({curve},250000,250000));
+        OMEGA_CHECK(round.paths.size()==1 && round.paths[0].segments.size()==2);
+        const auto& pts=round.paths.front().segments;
+        OMEGA_CHECK(pts[0].x1==curve.segments[0].x1 && pts[0].y1==curve.segments[0].y1);
+        OMEGA_CHECK(pts[1].x1==curve.segments[1].x1 && pts[1].y1==curve.segments[1].y1);
+        OMEGA_CHECK(pts[1].x3==curve.segments[1].x3 && pts[1].y3==curve.segments[1].y3);
+    }
     for(float alpha:{0.f,.5f,.9f,1.f}){
         auto path=tools::make_rectangle(Rect2d{0,0,12,12});
         path.fill=doc::FillStyle{{1,0,0,alpha},doc::FillRule::NonZero};

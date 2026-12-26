@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <limits>
+#include <locale>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -475,6 +477,11 @@ std::vector<doc::VectorPath> parse_svg_paths(std::string_view sanitized_svg) {
 std::string svg_path_fragment(const std::vector<doc::VectorPath>& paths, std::size_t& grad_idx) {
     std::ostringstream defs;
     std::ostringstream body;
+    // OGD stores editable paths as SVG. Keep even subpixel edits on large pages.
+    for (auto* stream : {&body, &defs}) {
+        stream->imbue(std::locale::classic());
+        stream->precision(std::numeric_limits<double>::max_digits10);
+    }
     const auto start_idx = grad_idx;
 
     for (const auto& vp : paths) {

@@ -360,8 +360,10 @@ void MainWindow::build_menus_and_bars() {
     auto* edit_menu = menuBar()->addMenu("&Edit");
     edit_menu->addAction("&Undo", [this] { (void)undo_.undo(doc_); refresh_panels(); canvas_->update(); },
                          QKeySequence::Undo);
-    edit_menu->addAction("&Redo", [this] { (void)undo_.redo(doc_); refresh_panels(); canvas_->update(); },
-                         QKeySequence::Redo);
+    auto* redoAction=edit_menu->addAction("&Redo",this,[this] {
+        (void)undo_.redo(doc_);refresh_panels();canvas_->update();
+    });
+    redoAction->setShortcuts({QKeySequence("Ctrl+Shift+Z"),QKeySequence("Ctrl+Y")});
     edit_menu->addAction("Cut objects",this,[this]{clipboard_objects(false,true);},QKeySequence::Cut);
     edit_menu->addAction("Copy objects",this,[this]{clipboard_objects(false);},QKeySequence::Copy);
     edit_menu->addAction("Paste objects or image",this,[this]{clipboard_objects(true);},QKeySequence::Paste);
