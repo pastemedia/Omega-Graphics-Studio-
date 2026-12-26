@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "editions.hpp"
+#include "safe_output.hpp"
 #include "main_window.hpp"
 #include "studio_art.hpp"
 #include "omega/formats/ogd_format.hpp"
@@ -48,6 +49,7 @@ doc::ColorRgba colour(QColor c) {
 // The document's sparse raster tiles remain shared until written.
 class LayerEdit final : public cmd::ICommand {
     doc::Layer alternate_;
+    std::optional<doc::Layer> original_;
     std::string label_;
 public:
     LayerEdit(doc::Layer layer, const char* label) : alternate_(std::move(layer)),label_(label) {}
@@ -57,9 +59,12 @@ public:
         return {};
     }
     void execute(doc::Document& d) override {
-        if (auto* layer = d.find_layer(alternate_.common.id)) std::swap(*layer, alternate_);
+        if(auto* layer=d.find_layer(alternate_.common.id)){
+            if(!original_)original_=layer->snapshot();
+            *layer=alternate_.snapshot();
+        }
     }
-    void undo(doc::Document& d) override { execute(d); }
+    void undo(doc::Document& d) override {if(original_)d.layers.at(alternate_.common.id)=original_->snapshot();}
 };
 
 bool supported(const QString& file) {
@@ -80,13 +85,25 @@ void MainWindow::insert_layer(doc::Layer layer) {
 }
 
 void MainWindow::edit_layer(const Uuid& id, const std::function<void(doc::Layer&)>& change,
-                            const char* label) {
+                            const char* label,bool backup) {
     const auto* active = doc_.find_layer(id);
     if (!active) return;
     auto next = active->snapshot();
     next.vector.raw_svg.clear();
     change(next);
-    auto result = dispatcher_.dispatch(doc_, std::make_unique<LayerEdit>(std::move(next),label));
+    std::unique_ptr<cmd::ICommand> command=std::make_unique<LayerEdit>(std::move(next),label);
+    if(backup){
+        auto source=active->snapshot();
+        source.common.id=generate_uuid_v4();
+        source.common.name+=" · Original";
+        source.common.visible=false;
+        source.common.clipping_base_id.reset();
+        std::vector<std::unique_ptr<cmd::ICommand>> steps;
+        steps.push_back(std::move(command));
+        steps.push_back(std::make_unique<cmd::AddLayerCommand>(std::move(source)));
+        command=std::make_unique<cmd::TransactionCommand>(label,std::move(steps));
+    }
+    auto result = dispatcher_.dispatch(doc_,std::move(command),false);
     if (!result) statusBar()->showMessage(QString::fromStdString(result.error().message),5000);
     refresh_panels();
     canvas_->update();
@@ -106,7 +123,14 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
     }
     QDialog dlg(this);
     dlg.setWindowTitle(existing ? "Edit text" : "Add text");
-    QFormLayout form(&dlg);
+    QHBoxLayout textLayout(&dlg);
+    QFormLayout form;
+    textLayout.addLayout(&form);
+    QLabel preview;
+    preview.setFixedSize(226,296);
+    preview.setAlignment(Qt::AlignCenter);
+    preview.setAccessibleName("Live page preview");
+    textLayout.addWidget(&preview);
     QPlainTextEdit content(QString::fromStdString(text.text_utf8));
     content.setPlaceholderText("Type your message");
     content.setMinimumSize(365,120);
@@ -178,7 +202,7 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
     if(text.layout_mode!=doc::TextLayoutMode::Point)fit.setCurrentIndex(2);
     if(text.layout_mode==doc::TextLayoutMode::OnPath)fit.setEnabled(false);
     QLabel feedback;
-    feedback.setWordWrap(true);
+    feedback.setWordWrap(true);feedback.setMaximumWidth(390);
     form.addRow("Long text",&fit);
     form.addRow(&feedback);
     auto world=original?original->common.transform:Transform2d{};
@@ -234,7 +258,44 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
             }
         }
         feedback.setText(QString("%1 px · ").arg(candidate.font_size_px)+
-            (report.findings.empty()?"Fits the page":QString::fromStdString(report.findings.front().message)));
+            (report.findings.empty()?"Within page edges":QString::fromStdString(report.findings.front().message)));
+        auto draft=doc_.snapshot();
+        auto id=existing.value_or(generate_uuid_v4());
+        if(!existing){
+            doc::Layer added;
+            added.common.kind=doc::LayerKind::Text;
+            added.common.id=id;
+            draft.layers.emplace(id,std::move(added));
+            draft.root_layer_ids.push_back(id);
+        }
+        auto& layer=draft.layers.at(id);
+        layer.text=candidate;
+        auto warning=layout_conflict(draft,id);
+        auto thumb=artwork_preview(draft,226);
+        preview.setPixmap(thumb.scaled(226,296,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        if(!warning.isEmpty())feedback.setText(feedback.text()+"\n"+warning);
+        auto bounds=object_box(draft,layer);
+        layer.common.visible=false;
+        auto background=artwork_preview(draft,226).toImage();
+        auto luminance=[](QColor c){
+            auto channel=[](double n){return n<=.04045?n/12.92:std::pow((n+.055)/1.055,2.4);};
+            return .2126*channel(c.redF())+.7152*channel(c.greenF())+.0722*channel(c.blueF());
+        };
+        const auto& ink=candidate.fill_color;
+        double fg=luminance(QColor::fromRgbF(ink.r,ink.g,ink.b));
+        double scale=std::min(background.width()/double(draft.pixel_dimensions.width),
+                              background.height()/double(draft.pixel_dimensions.height));
+        int low=0;
+        for(int i=0;i<15;++i)for(int j=0;j<7;++j){
+            int x=int(scale*(bounds.x+bounds.w*(i+.5)/15));
+            int y=int(scale*(bounds.y+bounds.h*(j+.5)/7));
+            if(!background.valid(x,y))continue;
+            auto color=background.pixelColor(x,y);
+            if(color.alpha()<200)continue;
+            auto bg=luminance(color);
+            if((std::max(fg,bg)+.05)/(std::min(fg,bg)+.05)<3)++low;
+        }
+        if(low>=5)feedback.setText(feedback.text()+"\nLow contrast in part of this area. Try a different ink.");
         return candidate;
     };
     QTimer debounce;
@@ -430,6 +491,7 @@ void MainWindow::load_asset() {
     const auto& source=result.value();
     auto layer=source.layers.at(source.root_layer_ids.front()).snapshot();
     layer.common.id=generate_uuid_v4();
+    layer.common.extra_metadata["libraryAsset"]=file.toStdString();
     layer.common.visible=true;
     if(source.pixel_dimensions.width<1 || source.pixel_dimensions.height<1) return;
     const double sx=double(doc_.pixel_dimensions.width)/double(source.pixel_dimensions.width);
@@ -663,6 +725,54 @@ void MainWindow::build_library() {
     layout->addLayout(actions);
     connect(save,&QPushButton::clicked,this,&MainWindow::save_asset);
     connect(insert,&QPushButton::clicked,this,&MainWindow::load_asset);
+    auto* linked=new QPushButton("Refresh linked layer");
+    linked->setToolTip("Select an inserted asset to reload its library artwork and keep its position.");
+    auto* publish=new QPushButton("Update library artwork…");
+    layout->addWidget(linked);
+    layout->addWidget(publish);
+    auto transfer=[this](bool write){
+        auto id=canvas_->selected_layer();
+        auto* layer=id?doc_.find_layer(*id):nullptr;
+        auto* ref=layer?layer->common.extra_metadata.find("libraryAsset"):nullptr;
+        if(!layer||!ref||!ref->is_string()||layer->common.lock_flags){
+            statusBar()->showMessage("Select an unlocked layer inserted from My assets.",6000);return;
+        }
+        auto name=QString::fromStdString(ref->as_string());
+        refresh_assets();
+        if(assets_->findData(name)<0||QFileInfo(name).fileName()!=name){
+            statusBar()->showMessage("The linked asset is unavailable on this computer.",6000);return;
+        }
+        const auto path=library_path_/name.toStdU16String();
+        if(QFileInfo(QString::fromStdU16String(path.u16string())).isSymLink())return;
+        auto loaded=formats::load_ogd(path);
+        if(!loaded||loaded.value().root_layer_ids.size()!=1||loaded.value().layers.size()!=1){
+            statusBar()->showMessage("Cannot read the linked artwork.",6000);return;
+        }
+        auto& asset=loaded.value();
+        auto& stored=asset.layers.at(asset.root_layer_ids.front());
+        auto replace=[](auto& target,const auto& source){
+            auto common=target.common;
+            target=source.snapshot();
+            target.common.id=common.id;
+            target.common.transform=common.transform;
+            target.common.visible=common.visible;
+            target.common.clipping_base_id=common.clipping_base_id;
+        };
+        if(write){
+            if(QMessageBox::question(this,"Update library artwork",
+                "Replace the saved artwork for "+assets_->itemText(assets_->findData(name))+"? Other documents can refresh this link.",
+                QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+            replace(stored,*layer);
+            statusBar()->showMessage(formats::save_ogd(asset,path)?"Updated library artwork":"Could not update asset",5000);
+        }else{
+            edit_layer(*id,[&](auto& target){
+                replace(target,stored);
+                target.common.extra_metadata["libraryAsset"]=name.toStdString();
+            },"Refresh linked layer");
+        }
+    };
+    connect(linked,&QPushButton::clicked,this,[transfer]{transfer(false);});
+    connect(publish,&QPushButton::clicked,this,[transfer]{transfer(true);});
     layout->addStretch();
     scroll->setWidget(body);
     library_->setWidget(scroll);

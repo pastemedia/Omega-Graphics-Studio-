@@ -48,11 +48,43 @@ std::string hex_rgb(doc::ColorRgba c) {
     return std::string(buf);
 }
 
+void base64_png(std::ostream& os,const std::vector<uint8_t>& data){
+    constexpr char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for(size_t i=0;i<data.size();i+=3){
+        const auto remaining=data.size()-i;
+        unsigned n=unsigned(data[i])<<16;
+        if(remaining>1)n|=unsigned(data[i+1])<<8;
+        if(remaining>2)n|=data[i+2];
+        os<<alphabet[n>>18]<<alphabet[(n>>12)&63]
+          <<(remaining>1?alphabet[(n>>6)&63]:'=')<<(remaining>2?alphabet[n&63]:'=');
+    }
+}
+
+Result<void> svg_tiles(std::ostream& os,const doc::SparseTileBuffer& tiles){
+    constexpr auto size=doc::TileData::kSize;
+    render::RenderSurface surface(size,size);
+    for(auto key:tiles.tile_keys()){
+        auto tile=tiles.get_tile(key);
+        if(!tile||tile->pixels.size()!=surface.rgba8.size())
+            return Error{ErrorCode::InvalidArgument,"Invalid image tile"};
+        surface.rgba8=tile->pixels;
+        auto encoded=encode_png_rgba(surface);
+        if(!encoded)return encoded.error();
+        os<<"    <image x=\""<<int64_t(key.tx)*size<<"\" y=\""<<int64_t(key.ty)*size
+          <<"\" width=\""<<size<<"\" height=\""<<size<<"\" xlink:href=\"data:image/png;base64,";
+        base64_png(os,encoded.value());
+        os<<"\"/>\n";
+    }
+    return {};
+}
+
 Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc::Layer& layer,
                      typo::TextShaper& shaper, bool outline_text, std::size_t& grad_idx) {
     if (!layer.common.visible || layer.common.opacity <= 0.0f) {
         return {};
     }
+    if(layer.raster_mask||layer.vector_mask||layer.common.clipping_base_id||layer.common.blend_mode!=doc::BlendMode::Normal)
+        return Error{ErrorCode::Unsupported,"SVG cannot preserve masks, clipping or blend modes. Use PNG or PDF."};
     const Transform2d& t = layer.common.transform;
     os << "  <g opacity=\"" << layer.common.opacity << "\" transform=\"matrix(" << t.a << " "
        << t.c << " " << t.b << " " << t.d << " " << t.tx << " " << t.ty << ")\">\n";
@@ -81,6 +113,7 @@ Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, c
             auto laid = typo::TextLayoutEngine::layout_payload(layer.text,shaper,
                 typo::FontFallbackChain::system_default());
             if (!laid) return laid.error();
+            if(laid.value().has_overflow)return Error{ErrorCode::InvalidArgument,"Text overflows its frame."};
             {
                 auto paths = typo::TextLayoutEngine::outlines(laid.value(),layer.text.fill_color);
                 os << "    <g transform=\"translate(" << layer.text.origin_x << " " << layer.text.origin_y
@@ -94,10 +127,12 @@ Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, c
         }
         break;
     case doc::LayerKind::Raster:
-    case doc::LayerKind::Adjustment:
-    case doc::LayerKind::SmartObject:
-    case doc::LayerKind::Reference:
+        if(auto r=svg_tiles(os,layer.raster.tiles);!r)return r;
         break;
+    case doc::LayerKind::SmartObject:
+    case doc::LayerKind::Adjustment:
+    case doc::LayerKind::Reference:
+        return Error{ErrorCode::Unsupported,"SVG cannot preserve smart objects, adjustments or references. Use PNG or PDF."};
     }
 
     os << "  </g>\n";
@@ -127,7 +162,7 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
         typo::TextShaper shaper;
         std::ostringstream os;
         os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-           << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << doc.pixel_dimensions.width
+           << "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns=\"http://www.w3.org/2000/svg\" width=\"" << doc.pixel_dimensions.width
            << "\" height=\"" << doc.pixel_dimensions.height << "\" viewBox=\"0 0 "
            << doc.pixel_dimensions.width << " " << doc.pixel_dimensions.height << "\">\n";
         std::size_t grad_idx=0;

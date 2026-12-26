@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "canvas_viewport_widget.hpp"
 #include <QPushButton>
 #include "omega/prepress/preflight.hpp"
 #include <QApplication>
@@ -38,6 +39,8 @@ inline QString choose_output(QWidget* parent,QString title,QString initial,QStri
             for(auto key:{"projectFile","bookFile"}){
                 auto path=w->property(key).toString();
                 if(path.isEmpty()||(w==parent&&ext=="ogd"&&path==file))continue;
+                if(ext=="ogbook"&&!parent->property("editingBook").toString().isEmpty()&&
+                   parent->property("editingBook")==w->property("bookGroup")&&path==file)continue;
                 if(same_file(raw,path)||same_file(file,path))blocked=true;
             }
         }
@@ -55,11 +58,34 @@ inline QString open_error(const QString& file){
         return "This file is not an editable Omega project. For a picture, use Place image. If it was replaced, restore an earlier copy.";
     return "Cannot read "+QFileInfo(file).fileName()+". Check file permissions or restore a backup.";
 }
+// Conservative bounds test. Keep full-page backgrounds out of the warnings.
+inline QString layout_conflict(const doc::Document& d,Uuid target){
+    auto* layer=d.find_layer(target);
+    if(!layer||!layer->common.visible||layer->common.kind!=doc::LayerKind::Text)return {};
+    auto text=object_box(d,*layer);
+    if(text.empty())return {};
+    for(auto id:d.root_layer_ids){
+        auto* item=d.find_layer(id);
+        if(id==target||!item||!item->common.visible||item->common.opacity<=0)continue;
+        auto b=object_box(d,*item);
+        if(b.empty()||(b.w>=.95*double(d.pixel_dimensions.width)&&b.h>=.95*double(d.pixel_dimensions.height)))continue;
+        if(std::min(text.right(),b.right())-std::max(text.x,b.x)>2&&
+           std::min(text.bottom(),b.bottom())-std::max(text.y,b.y)>2)
+            return "Possible overlap with "+QString::fromStdString(item->common.name)+". Check the preview.";
+    }
+    return {};
+}
 inline QStringList text_warnings(const doc::Document& doc,bool print){
     QStringList lines;
     for(auto& f:prepress::PreflightEngine::run(doc).findings){
         if(f.code.rfind("TEXT_",0)!=0||(!print&&f.code=="TEXT_SAFE"))continue;
         lines<<QString::fromStdString(f.layer_name+" — "+f.message);
+    }
+    for(auto id:doc.root_layer_ids){
+        auto* layer=doc.find_layer(id);
+        if(!layer||layer->common.kind!=doc::LayerKind::Text||layer->text.layout_mode!=doc::TextLayoutMode::Frame)continue;
+        auto warning=layout_conflict(doc,id);
+        if(!warning.isEmpty())lines<<QString::fromStdString(layer->common.name)+" — "+warning;
     }
     return lines;
 }

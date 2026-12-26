@@ -168,6 +168,62 @@ QPixmap artwork_preview(const doc::Document& doc, int width) {
 
 namespace omega::ui {
 doc::Document catalogue_art(int index,int palette,int variant){
+    if(index>=10){
+        Artwork a{doc::Document::create_from_physical(
+            index==10?"Birthday party":index==11?"Cafe menu":index==12?"Workshop certificate":"Market day",
+            index==12?PhysicalSize{1800,1240,PhysicalUnit::Pixels}:PhysicalSize{1240,1754,PhysicalUnit::Pixels},300,300)};
+        constexpr unsigned navy=0x172643,coral=0xf76647,gold=0xffc740,cream=0xfff4de,green=0x135748;
+        a.layer("Paper");
+        a.box(0,0,index==12?1800:1240,index==12?1240:1754,index==10?navy:cream);
+        if(index==10){
+            a.layer("Confetti");
+            for(int i=0;i<42;++i)a.oval(98+(i*187)%1030,700+(i*97)%460,23,23,i%2?gold:coral);
+            a.layer("Birthday cake");
+            a.box(300,872,640,270,coral);a.box(300,941,640,46,cream);a.box(260,1142,720,22,gold);
+            for(int i=0;i<5;++i){a.box(398+i*106,723,20,149,cream);a.oval(408+i*106,677,38,65,gold);}
+            a.type("YOU ARE INVITED",105,185,46,gold);
+            a.type("Birthday",91,405,202,cream);a.type("Party",91,592,192,cream);
+            a.type("Saturday, 12 July",98,1390,91,gold);
+            a.type("4 PM    /    GARDEN HALL",103,1550,52,cream);
+        }else if(index==11){
+            a.layer("Menu rules");
+            for(int i=0;i<5;++i)a.box(90,502+i*222,1060,4,green);
+            a.layer("Cup and saucer");
+            a.oval(1000,243,209,209,green);a.oval(1000,243,163,163,cream);
+            a.oval(1000,243,120,120,coral);a.box(1068,227,68,33,cream);
+            a.type("THE COURTYARD",90,174,49,green);a.type("Lunch",82,394,195,green);
+            const char* items[]{"Ginger tea","Citrus cooler","Garden toast","Lemon cake"};
+            const char* prices[]{"60","90","150","120"};
+            for(int i=0;i<4;++i){a.type(items[i],97,642+i*222,70,navy);a.type(prices[i],980,642+i*222,70,green);}
+            a.type("OPEN DAILY     /     9 AM TO 4 PM",94,1570,42,green);
+        }else if(index==12){
+            a.layer("Double border");
+            for(int i:{49,69}){
+                a.box(i,i,1800-2*i,4,navy);a.box(i,1240-i,1800-2*i,4,navy);
+                a.box(i,i,4,1240-2*i,navy);a.box(1800-i,i,4,1240-2*i,navy);
+            }
+            a.layer("Seal");a.oval(1440,867,300,300,gold);a.oval(1440,867,240,240,navy);
+            a.type("DESIGN WORKSHOP",158,216,50,green);
+            a.type("Certificate",148,451,179,navy);a.type("Presented to",160,605,56,green);
+            a.type("Your Name",150,791,124,navy);a.type("2026",1362,889,59,cream);
+            a.type("For completing the foundation course",160,1002,51,green);
+        }else{
+            a.layer("Awning");
+            for(int i=0;i<10;++i){
+                auto colour=i%2?gold:coral;
+                a.box(i*124,0,124,210,colour);a.oval(i*124+62,210,124,124,colour);
+            }
+            a.layer("Fruit");
+            for(int i=0;i<3;++i){
+                a.oval(260+350*i,1100,314,300,i==1?gold:coral);
+                a.oval(311+350*i,924,158,61,green);
+            }
+            a.type("LOCAL GROWERS",93,446,54,green);a.type("Market",81,709,237,green);
+            a.type("Fresh produce and flowers",100,1430,69,navy);
+            a.type("SUNDAY     /     8 AM     /     TOWN SQUARE",100,1578,42,green);
+        }
+        return std::move(a.page);
+    }
     struct Design{const char* name;int width,height;const char* title;const char* caption;const char* detail;};
     static constexpr Design designs[]{
         {"Poster",1200,1800,"Orbit","LIVE AT THE HALL","SATURDAY   /   19:00"},

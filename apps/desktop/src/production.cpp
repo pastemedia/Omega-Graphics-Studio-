@@ -92,7 +92,7 @@ void MainWindow::show_catalogue(){
     auto* heading=new QLabel("Template gallery");
     heading->setStyleSheet("font-size:21px;font-weight:600");
     form.addRow(heading);
-    form.addRow(new QLabel("10 formats   /   10 colourways   /   10 artwork styles     ·     Each design opens as editable layers."));
+    form.addRow(new QLabel("10 customisable formats and 4 original layouts with fixed colours. All layers are editable."));
     form.addRow("Colourway",&mood);form.addRow("Artwork",&style);form.addRow(&search);
     QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
     list.setResizeMode(QListView::Adjust);list.setIconSize({158,156});list.setGridSize({181,198});
@@ -117,7 +117,11 @@ void MainWindow::show_catalogue(){
         for(int i=0;i<list.count();++i){
             auto* item=list.item(i);
             auto tags=item->text();
-            if(tags.contains("Flyer",Qt::CaseInsensitive))tags+=" birthday party invitation celebration event wedding";
+            if(tags.contains("Flyer",Qt::CaseInsensitive))tags+=" event promotion";
+            if(tags.contains("Birthday"))tags+=" flyer invitation celebration cake";
+            if(tags.contains("Cafe"))tags+=" coffee restaurant lunch price list";
+            if(tags.contains("Market"))tags+=" food produce farmers sale";
+            if(tags.contains("Invitation"))tags+=" wedding";
             if(tags.contains("Post",Qt::CaseInsensitive))tags+=" social instagram promotion";
             if(tags.contains("Label",Qt::CaseInsensitive))tags+=" packaging sticker";
             bool match=true;
@@ -131,9 +135,9 @@ void MainWindow::show_catalogue(){
     auto refresh=[&]{
         int current=list.currentRow();
         list.clear();
-        for(int i=0;i<10;++i){
+        for(int i=0;i<14;++i){
             auto art=design(i);
-            auto title=QString::fromStdString(art.title+" · "+art.layers.at(art.root_layer_ids[4]).text.text_utf8);
+            auto title=i>=10?QString::fromStdString(art.title):QString::fromStdString(art.title+" · "+art.layers.at(art.root_layer_ids[4]).text.text_utf8);
             list.addItem(new QListWidgetItem(artwork_preview(art,186),title));
         }
         filter();
@@ -189,6 +193,9 @@ void MainWindow::preview_export(){
     form.addRow(&preview);form.addRow(&info);form.addRow("Format",&fmt);form.addRow("Quality",&quality);
     QCheckBox guides("Print guides · page edge and 5 mm safe area (preview only)");
     form.addRow(&guides);
+    QCheckBox compare("Compare original (left) with encoded image (right)");
+    form.addRow(&compare);
+    QPixmap reference;
     QByteArray bytes;
     auto render=[&]{
         quality.setEnabled(fmt.currentIndex()!=0);
@@ -201,6 +208,19 @@ void MainWindow::preview_export(){
         bytes=file.readAll();QPixmap p;
         if(p.loadFromData(bytes)){
             auto view=p.scaled(680,440,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+            if(compare.isChecked()){
+                if(reference.isNull()){
+                    QFile source(tmp.filePath("original.png"));
+                    if(formats::export_document(doc_,source.fileName().toStdU16String(),{formats::ExportFormat::Png}))
+                        reference=QPixmap(source.fileName()).scaled(view.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+                }
+                if(!reference.isNull()){
+                    QPainter split(&view);
+                    split.drawPixmap(0,0,reference,0,0,view.width()/2,view.height());
+                    split.setPen(QColor("#42d7ff"));
+                    split.drawLine(view.width()/2,0,view.width()/2,view.height());
+                }
+            }
             if(guides.isChecked()){
                 QPainter pen(&view);
                 pen.setPen(QPen(QColor("#df488c"),2));
@@ -215,6 +235,7 @@ void MainWindow::preview_export(){
         else preview.setText("Qt image decoder unavailable");
         info.setText(QString("%1 × %2 px    •    %3 KiB").arg(doc_.pixel_dimensions.width).arg(doc_.pixel_dimensions.height).arg(double(bytes.size())/1024.0,0,'f',1));
     };
+    connect(&compare,&QCheckBox::toggled,&d,render);
     connect(&guides,&QCheckBox::toggled,&d,render);
     connect(&fmt,&QComboBox::currentIndexChanged,&d,render);
     connect(&quality,&QSpinBox::editingFinished,&d,render);render();
@@ -354,8 +375,8 @@ bool MainWindow::pro_tests(){
     if(ean("400638133393")!="4006381333931"||bars("4006381333931").size()!=95)return false;
     QTemporaryDir tmp;
     if(!tmp.isValid())return false;
-    for(int i=0;i<10;++i){
-        auto art=catalogue_art(i,i,i%5);
+    for(int i=0;i<14;++i){
+        auto art=catalogue_art(i,i%10,i%5);
         if(!art.validate_invariants()||artwork_preview(art,96).isNull())return false;
         auto dir=qEnvironmentVariable("OMEGA_EXAMPLE_DIR");
         if(!dir.isEmpty()){
@@ -376,7 +397,7 @@ bool MainWindow::pro_tests(){
         auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
         if(!d)return;
         auto* list=d->findChild<QListWidget*>();
-        if(list&&list->count()==10){
+        if(list&&list->count()==14){
             gallery=true;
             auto out=qEnvironmentVariable("OMEGA_GALLERY_CAPTURE");
             if(!out.isEmpty()&&!QFileInfo::exists(out))gallery=d->grab().save(out);
@@ -385,7 +406,7 @@ bool MainWindow::pro_tests(){
             search->setText("unmatched phrase");
             gallery=gallery&&list->currentRow()<0&&!use->isEnabled();
             search->setText("Birthday Party");
-            gallery=gallery&&list->currentRow()==7&&use->isEnabled();
+            gallery=gallery&&list->currentRow()==10&&use->isEnabled();
             search->setText("Label");
             gallery=gallery&&list->currentRow()==6;
         }
@@ -542,6 +563,8 @@ bool MainWindow::studio_tests(){
     auto png=tmp.filePath("layout.png");
     if(!formats::export_document(reopened.value(),png.toStdU16String())||QImage(png).size()!=QSize(1440,1080))return false;
     auto svg=tmp.filePath("layout.svg");
+    if(formats::export_document(reopened.value(),svg.toStdU16String(),{formats::ExportFormat::Svg})||QFileInfo::exists(svg))return false;
+    reopened.value().layers.at(effect).common.visible=false;
     if(!formats::export_document(reopened.value(),svg.toStdU16String(),{formats::ExportFormat::Svg}))return false;
     QFile proof(svg);
     if(!proof.open(QIODevice::ReadOnly)||proof.readAll().contains(">LOKTAK</text>"))return false;

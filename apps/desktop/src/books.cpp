@@ -8,6 +8,9 @@
 #include "omega/formats/ogd_format.hpp"
 #include "omega/formats/zip_container.hpp"
 #include <QDialog>
+#include <QTabBar>
+#include <QLockFile>
+#include <QCryptographicHash>
 #include <QComboBox>
 #include <QSignalBlocker>
 #include <QFileDialog>
@@ -29,6 +32,12 @@ struct Book {
     int scope=-1;
     QString footer;
 };
+QByteArray book_digest(const QString& file){
+    QFile f(file);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if(!f.open(QIODevice::ReadOnly)||!hash.addData(&f))return {};
+    return hash.result();
+}
 std::optional<Book> read_book(const QString& file){
     QFile f(file);
     if(!f.open(QIODevice::ReadOnly)||f.size()<=0||f.size()>qint64(max_book))return {};
@@ -141,7 +150,10 @@ void Workspace::open_book(){
 bool Workspace::open_file(const QString& file){
     const QFileInfo info(file);
     if(info.suffix().compare("ogbook",Qt::CaseInsensitive)==0)return load_book(info.absoluteFilePath());
-    if(!info.suffix().isEmpty()&&info.suffix().compare("ogd",Qt::CaseInsensitive)!=0)return false;
+    if(!info.suffix().isEmpty()&&info.suffix().compare("ogd",Qt::CaseInsensitive)!=0){
+        QMessageBox::information(this,"Open","Choose a project or book. Use Place image for photos.");
+        return false;
+    }
     auto path=std::filesystem::path(info.absoluteFilePath().toStdU16String());
     auto doc=formats::load_ogd(path);
     if(!doc || !doc.value().validate_invariants()){
@@ -153,6 +165,7 @@ bool Workspace::open_file(const QString& file){
 }
 
 bool Workspace::load_book(const QString& file){
+    const auto digest=book_digest(file);
     auto book=read_book(file);
     if(!book){QMessageBox::warning(this,"Open book","Invalid or oversized book. No tabs were added.");return false;}
     auto group=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
@@ -178,6 +191,7 @@ bool Workspace::load_book(const QString& file){
         auto* w=page(currentIndex());
         w->setProperty("bookGroup",group);
         w->setProperty("bookFile",file);
+        w->setProperty("bookDigest",digest);
         w->setProperty("bookFooter",book->footer);
         w->setProperty("bookStart",book->start);
     }
@@ -215,13 +229,14 @@ void Workspace::pages_dialog(){
     auto* owner=page(currentIndex());
     auto group=owner->property("bookGroup").toString();
     QDialog d(owner);d.setWindowTitle("Pages and publishing");
+    d.setProperty("editingBook",group);
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(20,18,20,18);
     layout->setSpacing(11);
     auto* heading=new QLabel("Pages and publishing");
     heading->setStyleSheet("font-size:20px;font-weight:600;");
     layout->addWidget(heading);
-    layout->addWidget(new QLabel("Drag to reorder the output. Tick pages to include them. Your tabs stay in place."));
+    layout->addWidget(new QLabel("Tick pages and drag to reorder. Save book commits this order and creates independent duplicate tabs."));
     auto* master=new QComboBox;
     master->setObjectName("master");
     master->addItem("No master",-1);
@@ -407,24 +422,63 @@ void Workspace::pages_dialog(){
             QMessageBox::information(&d,"Pages","Choose at least one page. Editable books support up to 50 pages.");return;
         }
         if(pdf&&!checkPages(ids))return;
-        auto path=choose_output(&d,QString("%1 · %2 pages · First page %3").arg(pdf?"Publish proof":"Save editable copy").arg(ids.size()).arg(tabText(ids.front())),pdf?"Proof.pdf":"Project.ogbook",
+        const QString original=owner->property("bookFile").toString();
+        auto path=choose_output(&d,QString("%1 · %2 %3 · First page %4").arg(pdf?"Publish proof":"Save book")
+            .arg(ids.size()).arg(ids.size()==1?"page":"pages").arg(tabText(ids.front())),
+            pdf?"Proof.pdf":original.isEmpty()?QString("Project.ogbook"):original,
             pdf?"pdf":"ogbook");
         if(path.isEmpty())return;
         int source=master->currentData().toInt(),mode=scope->currentIndex();
+        QLockFile lock(path+".omega-lock");
+        lock.setStaleLockTime(0);
+        if(!pdf&&(!lock.tryLock()||(same_file(original,path)&&
+           (owner->property("bookDigest").toByteArray().isEmpty()||book_digest(path)!=owner->property("bookDigest").toByteArray())))){
+            QMessageBox::warning(&d,"Save stopped","This book is busy or changed on disk. Save under another name.");return;
+        }
         bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode)
                    :save_book(path,ids,start->value(),footer->text(),source,mode);
         if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not save the book. Limit 256 MiB.");return;}
         if(!pdf){
-            auto key=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
-            if(source>=0)ids.push_back(source);
+            const auto digest=book_digest(path);
+            const auto key=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
+            auto* masterTab=source<0?nullptr:page(source);
+            std::vector<MainWindow*> ordered;
             for(int i:ids){
+                auto* original=page(i);
+                if(std::find(ordered.begin(),ordered.end(),original)!=ordered.end()){
+                    auto copy=original->doc_.snapshot();
+                    copy.id=generate_uuid_v4();
+                    add_project(std::move(copy));
+                    ordered.push_back(page(currentIndex()));
+                }else ordered.push_back(original);
+            }
+            if(masterTab)ordered.push_back(masterTab);
+            // The workspace order is the order Pages will see on its next visit.
+            // Detach excluded tabs without discarding their edits.
+            if(!group.isEmpty())for(int i=0;i<count();++i){
                 auto* w=page(i);
+                if(w->property("bookGroup").toString()==group){
+                    for(auto k:{"bookGroup","bookFile","bookDigest","masterScope","bookFooter","bookStart"})
+                        w->setProperty(k,QVariant{});
+                }
+            }
+            int first=count();
+            for(auto* w:ordered)first=std::min(first,indexOf(w));
+            int position=first;
+            for(auto* w:ordered){
+                tabBar()->moveTab(indexOf(w),position++);
                 w->setProperty("bookGroup",key);
                 w->setProperty("bookFile",path);
-                w->setProperty("masterScope",i==source?QVariant(mode):QVariant());
+                w->setProperty("bookDigest",digest);
+                w->setProperty("masterScope",w==masterTab?QVariant(mode):QVariant());
                 w->setProperty("bookFooter",footer->text());
                 w->setProperty("bookStart",start->value());
+                if(w->current_path_.empty()){
+                    w->saved_revision_=w->doc_.revision;
+                    w->refresh_panels();
+                }
             }
+            setCurrentWidget(ordered.front());
         }
         owner->statusBar()->showMessage("Saved "+QFileInfo(path).fileName(),6000);
         d.accept();

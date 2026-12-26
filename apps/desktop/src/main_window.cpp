@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "safe_output.hpp"
+#include "workspace.hpp"
 #include <QSaveFile>
 #include "main_window.hpp"
 #include "studio_icons.hpp"
@@ -39,6 +40,7 @@
 #include <QFileDialog>
 #include <QCloseEvent>
 #include <QTimer>
+#include <QTime>
 #include <QApplication>
 #include <QAbstractButton>
 #include <QFormLayout>
@@ -92,8 +94,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     : QMainWindow(parent),
       library_path_(std::move(library_path)),
       doc_(std::move(doc)),
-      active_journal_(recovery.journal_for(doc_.id)),
-      dispatcher_(undo_, &active_journal_),
+      dispatcher_(undo_),
       settings_(settings),
       recovery_(recovery) {
     setWindowTitle(QStringLiteral("Omega Graphics Studio"));
@@ -105,6 +106,16 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
         QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
     }
     checkpoint_revision_ = doc_.revision;
+    auto* durable=new QLabel;
+    durable->setAccessibleName("Recovery status");
+    statusBar()->addPermanentWidget(durable);
+    undo_.on_commit=[this,durable](const doc::Document& changed){
+        if(&changed!=&doc_)return;
+        if(recovery_.checkpoint(changed)){
+            checkpoint_revision_=changed.revision;
+            durable->setText("Recovery copy "+QTime::currentTime().toString("HH:mm:ss"));
+        }else durable->setText("Recovery unavailable · Save now");
+    };
     auto* checkpoint = new QTimer(this);
     connect(checkpoint, &QTimer::timeout, this, [this] {
         if (doc_.revision == checkpoint_revision_ || saved_revision_ == doc_.revision) return;
@@ -146,6 +157,11 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     build_production();
     build_context();
     build_suite();
+    canvas_->on_curve=[this](Uuid id,doc::VectorPath path){
+        auto* l=doc_.find_layer(id);
+        if(!l||l->common.lock_flags||l->vector.paths.empty())return;
+        edit_layer(id,[&](auto& layer){layer.vector.paths.front()=std::move(path);},"Reshape curve");
+    };
     canvas_->on_edit_text=[this](Uuid id){ edit_type({},id); };
     for (auto* dock : {vector_dock_,char_dock_,para_dock_,preflight_dock_,colour_dock_,
                        trace_dock_,adjustments_dock_}) {
@@ -259,14 +275,12 @@ void MainWindow::switch_persona(StudioPersona persona) {
 void MainWindow::build_menus_and_bars() {
     auto* file_menu = menuBar()->addMenu("&File");
     file_menu->addAction("&New Document...", this, &MainWindow::new_project_dialog, QKeySequence::New);
-    file_menu->addAction("&Open .ogd...", this, &MainWindow::on_open_ogd, QKeySequence::Open);
+    file_menu->addAction("&Open project or book…", this, &MainWindow::on_open_ogd, QKeySequence::Open);
     file_menu->addAction("&Save .ogd...", this, &MainWindow::on_save_ogd, QKeySequence::Save);
     file_menu->addAction("Version history…",this,&MainWindow::versions);
     commands_.push_back({"Version history","File",[this]{versions();}});
     file_menu->addAction("Save &As...", [this] {
-        const auto before=current_path_;
-        current_path_.clear();
-        if (!on_save_ogd()) current_path_=before;
+        save_project(true);
     }, QKeySequence::SaveAs);
     file_menu->addSeparator();
     file_menu->addAction("Export PDF for sharing…",[this]{on_export("share");});
@@ -287,6 +301,9 @@ void MainWindow::build_menus_and_bars() {
                          QKeySequence::Undo);
     edit_menu->addAction("&Redo", [this] { (void)undo_.redo(doc_); refresh_panels(); canvas_->update(); },
                          QKeySequence::Redo);
+    edit_menu->addAction("Cut objects",this,[this]{clipboard_objects(false,true);},QKeySequence::Cut);
+    edit_menu->addAction("Copy objects",this,[this]{clipboard_objects(false);},QKeySequence::Copy);
+    edit_menu->addAction("Paste objects or image",this,[this]{clipboard_objects(true);},QKeySequence::Paste);
     edit_menu->addAction("Clear &Selection", [this] { canvas_->clear_selection(); });
     edit_menu->addSeparator();
     edit_menu->addAction("Quick &Command Palette...", [this] { open_command_palette(); },
@@ -406,7 +423,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.1.3\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.1.4\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -416,7 +433,7 @@ void MainWindow::build_menus_and_bars() {
     top_bar->setObjectName("Studio");
     auto* brand = new QLabel("  Ω   OMEGA   ");
     brand->setStyleSheet("font-size:15px; font-weight:700; letter-spacing:1px; color:#9583ef;");
-    top_bar->addWidget(brand);
+    top_bar->addWidget(brand)->setObjectName("railBrand");
     auto* persona_container = new QWidget(top_bar);
     auto* p_layout = new QHBoxLayout(persona_container);
     p_layout->setContentsMargins(4, 2, 8, 2);
@@ -460,10 +477,10 @@ void MainWindow::build_menus_and_bars() {
     project_title_->setObjectName("project");
     project_title_->setAlignment(Qt::AlignCenter);
     project_title_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
-    top_bar->addWidget(project_title_);
+    top_bar->addWidget(project_title_)->setObjectName("railTitle");
     auto* cmd_btn=new QPushButton("Search   Ctrl+K");
     connect(cmd_btn,&QPushButton::clicked,this,[this]{ open_command_palette(); });
-    top_bar->addWidget(cmd_btn);
+    top_bar->addWidget(cmd_btn)->setObjectName("railSearch");
     auto* save=new QPushButton("Save");
     connect(save,&QPushButton::clicked,this,&MainWindow::on_save_ogd);
     top_bar->addWidget(save);
@@ -518,6 +535,32 @@ void MainWindow::build_menus_and_bars() {
     auto* fit=new QPushButton("Fit page");
     fit->setShortcut(QKeySequence("Ctrl+0"));
     connect(fit,&QPushButton::clicked,canvas_,&CanvasViewportWidget::fit_page);
+    auto* customize=window_menu->addMenu("Tool rail");
+    auto* large=customize->addAction("Large tools with labels");
+    large->setCheckable(true);
+    connect(large,&QAction::toggled,this,[this,left_bar](bool on){
+        left_bar->setIconSize(on?QSize(26,26):QSize(20,20));
+        left_bar->setToolButtonStyle(on?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonIconOnly);
+        (void)settings_.set_preference("rail.labels",on?"1":"0");
+    });
+    large->setChecked(settings_.get_preference("rail.labels")=="1");
+    auto* essentials=customize->addAction("Show essentials only");
+    essentials->setCheckable(true);
+    auto* visibility=customize->addMenu("Choose visible tools");
+    for(auto* tool:tool_group->actions()){
+        auto* choice=visibility->addAction(tool->icon(),tool->text());
+        choice->setCheckable(true);
+        choice->setChecked(true);
+        if(auto* button=left_bar->widgetForAction(tool))button->setAccessibleName(tool->text());
+        connect(choice,&QAction::toggled,tool,&QAction::setVisible);
+        connect(essentials,&QAction::toggled,choice,[choice,tool](bool simple){
+            choice->setChecked(!simple||QStringList{"Move","Text","Brush","Eraser","Shape","Crop","Zoom","Hand","Pen"}.contains(tool->text()));
+        });
+    }
+    canvas_->setAccessibleName("Design canvas");
+    save->setAccessibleName("Save editable project");
+    export_btn->setAccessibleName("Export a copy");
+    project_title_->setMinimumWidth(0);
     statusBar()->addPermanentWidget(fit);
     for(auto label:QStringList{"−","100%","+"}) {
         auto* btn=new QPushButton(label);
@@ -529,6 +572,7 @@ void MainWindow::build_menus_and_bars() {
     // Status bar
     cursor_label_ = new QLabel(QStringLiteral("X: 0  Y: 0"), this);
     status_label_ = new QLabel(this);
+    cursor_label_->setMaximumWidth(175);
     statusBar()->addWidget(cursor_label_);
     statusBar()->addWidget(status_label_,1);
 }
@@ -596,7 +640,7 @@ void MainWindow::build_docks() {
 
     auto* btn_row = new QHBoxLayout();
     auto* add_r_btn = new QPushButton("+", lw);
-    auto* dup_btn = new QPushButton("Copy", lw);
+    auto* dup_btn = new QPushButton("Duplicate", lw);
     auto* del_btn = new QPushButton("Del", lw);
     auto* up_btn = new QPushButton("↑", lw);
     auto* dn_btn = new QPushButton("↓", lw);
@@ -1359,7 +1403,7 @@ void MainWindow::replace_document(doc::Document next, std::filesystem::path path
     saved_revision_ = doc_.revision;
     checkpoint_revision_ = doc_.revision;
     undo_.reset(doc_.id);
-    active_journal_ = recovery_.journal_for(doc_.id);
+
     if (!recovery_.begin_session(doc_, current_path_)) {
         QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
     }
@@ -1377,8 +1421,10 @@ void MainWindow::on_new_document() {
 }
 
 void MainWindow::on_open_ogd() {
-    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega Document (*.ogd *.OGD);;All files (*)");
-    if (!file.isEmpty()) open_project(std::filesystem::path(file.toStdU16String()));
+    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
+    if(file.isEmpty())return;
+    if(open_any_){open_any_(file);return;}
+    open_project(std::filesystem::path(file.toStdU16String()));
 }
 
 void MainWindow::open_project(const std::filesystem::path& path) {
@@ -1392,13 +1438,29 @@ void MainWindow::open_project(const std::filesystem::path& path) {
     else replace_document(std::move(loaded.value()), path);
 }
 
-bool MainWindow::on_save_ogd() {
-    auto path = current_path_;
+bool MainWindow::on_save_ogd() {return save_project(false);}
+
+bool MainWindow::save_project(bool asCopy) {
+    if(!asCopy&&!property("bookGroup").toString().isEmpty()&&current_path_.empty()){
+        QMessageBox choice(QMessageBox::Question,"Save book page","Save the whole book or just this page?",
+                           QMessageBox::Cancel,this);
+        auto* book=choice.addButton("Save book…",QMessageBox::AcceptRole);
+        auto* single=choice.addButton("Save page as…",QMessageBox::ActionRole);
+        choice.exec();
+        if(choice.clickedButton()==book){
+            auto* workspace=window();
+            if(auto* tabs=dynamic_cast<Workspace*>(workspace))tabs->pages_dialog();
+            return saved_revision_==doc_.revision;
+        }
+        if(choice.clickedButton()!=single)return false;
+    }
+    auto path = asCopy?std::filesystem::path{}:current_path_;
     if (path.empty()) {
         const QString file =
             choose_output(this,"Save editable project",{},"ogd");
         if (file.isEmpty()) return false;
         path = std::filesystem::path(file.toStdU16String());
+        if(same_file(file,property("projectFile").toString()))path=current_path_;
     }
     if (path_busy_ && path_busy_(path)) {
         QMessageBox::warning(this,"Save project","That file is already open in another tab.");
@@ -1416,18 +1478,9 @@ bool MainWindow::on_save_ogd() {
 
 void MainWindow::on_export(const std::string& ext) {
     if(!confirm_text(this,text_warnings(doc_,ext=="share"||ext.starts_with("pdf"))))return;
-    if(ext=="svg"){
-        for(const auto& [id,layer]:doc_.layers){
-            if(layer.common.visible && layer.common.kind==doc::LayerKind::Adjustment){
-                if(QMessageBox::question(this,"Export vector artwork",
-                    "SVG omits adjustment layers. Use PNG or PDF to keep the effects. Continue with SVG?",
-                    QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
-                break;
-            }
-        }
-    }
     const bool pdf = ext == "pdf" || ext == "pdfx1a";
     formats::ExportOptions opts;
+    opts.outline_text_in_svg=true;
     if (pdf) {
         const auto profile = QFileDialog::getOpenFileName(
             this, "Select printer CMYK profile", {}, "Printer ICC (*.icc *.icm *.ICC *.ICM)");
@@ -1616,7 +1669,7 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if (close() || doc_.id != original) return false;
 
     // A directory cannot be replaced with a project file.
-    current_path_ = sandbox / "recovery";
+    current_path_ = recovery_.root_dir();
     replies.append(QMessageBox::Save);
     replies.append(QMessageBox::Ok);
     on_new_document();

@@ -489,7 +489,7 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
     if (active_tool_ == ActiveTool::NodeEdit) {
         if (const auto vid = find_target_vector_layer()) {
             if (const auto* vl = doc_.find_layer(*vid); vl && !vl->vector.paths.empty()) {
-                const auto& vp = vl->vector.paths.front();
+                const auto& vp = dragging_node_idx_&&node_layer_==*vid?node_preview_:vl->vector.paths.front();
                 p.setPen(QPen(QColor(96, 165, 250), 1.2));
                 p.setBrush(Qt::NoBrush);
                 p.drawPath(to_qpainter_path(vp, vl->common.transform, viewport_));
@@ -497,6 +497,13 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
                 for (std::size_t i = 0; i < ed.nodes.size(); ++i) {
                     const auto np = viewport_.doc_to_viewport(
                         vl->common.transform.map_point(ed.nodes[i].anchor.x, ed.nodes[i].anchor.y));
+                    for(auto handle:{ed.nodes[i].handle_in,ed.nodes[i].handle_out}){
+                        if(!handle)continue;
+                        auto tip=viewport_.doc_to_viewport(vl->common.transform.map_point(handle->x,handle->y));
+                        p.drawLine(QPointF(np.x,np.y),QPointF(tip.x,tip.y));
+                        p.setBrush(QColor("#64ebe1"));
+                        p.drawEllipse(QPointF(tip.x,tip.y),4,4);
+                    }
                     p.setBrush((dragging_node_idx_ && *dragging_node_idx_ == i)
                                    ? QColor(250, 204, 21)
                                    : Qt::white);
@@ -738,8 +745,32 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
                 const auto inv_xform = vl->common.transform.invert();
                 const DocumentCoord local_pt =
                     inv_xform ? inv_xform->map_point(doc_pt.x, doc_pt.y) : doc_pt;
-                dragging_node_idx_ = tools::NodeEditor::hit_test_anchor(
-                    ed, local_pt, 10.0 / std::max(0.1, viewport_.zoom));
+                auto map=[&](DocumentCoord pt){
+                    return viewport_.doc_to_viewport(vl->common.transform.map_point(pt.x,pt.y));
+                };
+                auto pointer=viewport_.doc_to_viewport(doc_pt);
+                double nearest=10.;
+                dragging_node_idx_.reset();
+                if(vl->common.lock_flags)return;
+                for(size_t i=0;i<ed.nodes.size();++i){
+                    auto hit=[&](DocumentCoord point,int part){
+                        auto view=map(point);
+                        auto distance=std::hypot(pointer.x-view.x,pointer.y-view.y);
+                        if(distance<nearest){
+                            nearest=distance;
+                            dragging_node_idx_=i;
+                            node_part_=part;
+                        }
+                    };
+                    hit(ed.nodes[i].anchor,0);
+                    if(ed.nodes[i].handle_in)hit(*ed.nodes[i].handle_in,1);
+                    if(ed.nodes[i].handle_out)hit(*ed.nodes[i].handle_out,2);
+                }
+                if(dragging_node_idx_){
+                    node_preview_=vl->vector.paths.front();
+                    node_layer_=*vid;
+                    node_changed_=false;
+                }
                 node_last_doc_ = local_pt;
                 update();
             }
@@ -802,13 +833,16 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
                 const auto inv_xform = vl->common.transform.invert();
                 const DocumentCoord local_pt =
                     inv_xform ? inv_xform->map_point(doc_pt.x, doc_pt.y) : doc_pt;
-                auto ed = tools::from_vector_path(vl->vector.paths.front());
-                tools::NodeEditor::move_anchor(ed, *dragging_node_idx_,
-                                               local_pt.x - node_last_doc_.x,
-                                               local_pt.y - node_last_doc_.y);
-                vl->vector.paths.front() = tools::to_vector_path(ed);
-                node_last_doc_ = local_pt;
-                ++doc_.revision;
+                if(*vid!=node_layer_||vl->common.lock_flags)return;
+                auto ed=tools::from_vector_path(node_preview_);
+                auto idx=*dragging_node_idx_;
+                if(idx>=ed.nodes.size())return;
+                if(node_part_==1)tools::NodeEditor::move_handle_in(ed,idx,local_pt);
+                else if(node_part_==2)tools::NodeEditor::move_handle_out(ed,idx,local_pt);
+                else tools::NodeEditor::move_anchor(ed,idx,local_pt.x-node_last_doc_.x,local_pt.y-node_last_doc_.y);
+                node_preview_=tools::to_vector_path(ed);
+                node_changed_=true;
+                node_last_doc_=local_pt;
                 update();
             }
         }
@@ -852,6 +886,8 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
     dragging_split_ = false;
     if (dragging_node_idx_.has_value()) {
         dragging_node_idx_.reset();
+        if(node_changed_&&on_curve)on_curve(node_layer_,std::move(node_preview_));
+        node_changed_=false;
         if (on_state_changed) on_state_changed();
         update();
     }

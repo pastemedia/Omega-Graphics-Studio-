@@ -46,6 +46,7 @@ private:
     void remember_file();
     bool save_protected(const std::filesystem::path& path);
     void versions();
+    void clipboard_objects(bool paste,bool cut=false);
     void asset_browser();
     void brand_kits();
     void vector_lab();
@@ -87,7 +88,7 @@ private:
     QComboBox* assets_ = nullptr;
     void start_art(int index);
     void insert_layer(doc::Layer layer);
-    void edit_layer(const Uuid& id, const std::function<void(doc::Layer&)>& change, const char* label);
+    void edit_layer(const Uuid& id, const std::function<void(doc::Layer&)>& change, const char* label,bool backup=false);
     void edit_type(DocumentCoord point, std::optional<Uuid> existing = {});
     void place_image(const QString& file);
     void choose_ink(QColor colour);
@@ -120,7 +121,8 @@ private:
 
     doc::Document doc_;
     history::UndoStack undo_;
-    history::RecoveryJournal active_journal_;
+    std::function<void(QString)> open_any_;
+    bool save_project(bool asCopy);
     history::CommandDispatcher dispatcher_;
     settings::SettingsStore& settings_;
     recovery::SessionRecoveryManager& recovery_;

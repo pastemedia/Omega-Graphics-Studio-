@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QSpinBox>
 #include "main_window.hpp"
+#include "safe_output.hpp"
+#include "omega/formats/ogd_format.hpp"
+#include <QSaveFile>
+#include <QTemporaryDir>
 #include "editions.hpp"
 #include "suite_paths.hpp"
 #include "studio_art.hpp"
@@ -315,6 +319,33 @@ QImage grade(QImage image,int look,double strength){
     return image;
 }
 
+// Keep the largest foreground region after border flood fill. A conservative
+// matte for a single product against an approximately uniform background.
+QImage dominant_subject(QImage mask){
+    if(mask.isNull())return {};
+    int w=mask.width(),h=mask.height();
+    std::vector<int> best,component;
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+        if(!mask.constScanLine(y)[x])continue;
+        component.clear();
+        auto visit=[&](int u,int v){
+            auto& pixel=mask.scanLine(v)[u];
+            if(pixel){pixel=0;component.push_back(v*w+u);}
+        };
+        visit(x,y);
+        for(size_t i=0;i<component.size();++i){
+            int u=component[i]%w,v=component[i]/w;
+            if(u>0)visit(u-1,v);
+            if(u+1<w)visit(u+1,v);
+            if(v>0)visit(u,v-1);
+            if(v+1<h)visit(u,v+1);
+        }
+        if(component.size()>best.size())best.swap(component);
+    }
+    if(best.empty())return {};
+    for(int i:best)mask.scanLine(i/w)[i%w]=255;
+    return mask;
+}
 QImage border_mask(const QImage& img,int tolerance){
     int w=img.width(),h=img.height();
     int hist[4096]{};
@@ -376,13 +407,21 @@ void MainWindow::image_lab(){
         double strength=d.value.value()/100;
         return d.mode.currentIndex()==5?grade(source,look.currentIndex(),strength):enhance(source,d.mode.currentIndex(),strength);
     };
+    QCheckBox isolate("Isolate largest connected subject"),backup("Keep original pixels in a hidden layer");
+    backup.setChecked(true);
+    d.form.addRow(&isolate);d.form.addRow(&backup);
+    isolate.setToolTip("For single products on plain backgrounds");
     auto matte=[&](const QImage& source){
         int radius=int(std::round(feather.value()*double(source.width())/img.width()));
-        return refine(border_mask(source,int(d.value.value())),std::min(radius,64),invert.isChecked());
+        auto mask=border_mask(source,int(d.value.value()));
+        if(isolate.isChecked())mask=dominant_subject(std::move(mask));
+        if(mask.isNull())return QImage{};
+        return refine(mask,std::min(radius,64),invert.isChecked());
     };
     QCheckBox before("Show original");d.form.addRow(&before);
     auto refresh=[&]{
         bool cut=d.mode.currentIndex()==2;
+        d.form.setRowVisible(&backup,!cut);d.form.setRowVisible(&isolate,cut);
         d.form.setRowVisible(&feather,cut);d.form.setRowVisible(&invert,cut);
         d.form.setRowVisible(&look,d.mode.currentIndex()==5);
         auto view=sample;
@@ -408,6 +447,7 @@ void MainWindow::image_lab(){
         static_cast<QLabel*>(d.form.labelForField(&d.value))->setText(i==2?"Tolerance":"Strength");
         d.value.setSuffix(i==2?"":"%");d.value.setMinimum(i==2?8:0);d.value.setValue(i==2?24:85);refresh();
     });
+    connect(&isolate,&QCheckBox::toggled,&d,refresh);
     connect(&feather,&QSpinBox::valueChanged,&d,refresh);
     connect(&invert,&QCheckBox::toggled,&d,refresh);
     connect(&look,&QComboBox::currentIndexChanged,&d,refresh);
@@ -427,7 +467,7 @@ void MainWindow::image_lab(){
                 if(!cut&&p[4*x+3])tiles.set_pixel(origin.x()+x,origin.y()+y,{p[4*x],p[4*x+1],p[4*x+2],p[4*x+3]});
             }
         }
-    },cut?"Mask background":"Enhance image");
+    },cut?"Mask background":"Enhance image",!cut&&backup.isChecked());
 }
 }
 
@@ -491,6 +531,7 @@ void MainWindow::brand_kits(){
     auto* actions=new QHBoxLayout;layout.addLayout(actions);
     for(auto* b:{&save,&use,&place,&head,&body})actions->addWidget(b);
     QLabel status;status.setWordWrap(true);layout.addWidget(&status);
+    int symbolIndex=-1;
     auto populate=[&]{
         auto obj=picker.currentIndex()?kits.value(picker.currentText()).toObject():QJsonObject{};
         const int starter=picker.currentData().isValid()?picker.currentData().toInt():-1;
@@ -500,7 +541,9 @@ void MainWindow::brand_kits(){
             obj["bodySize"]=18+starter%5*2;
         }
         name.setText(starter>=0?editionName(starter*3):picker.currentIndex()?picker.currentText():QString());
-        place.setText(starter>=0?"Insert symbol":"Insert logo");
+        symbolIndex=starter>=0?starter:obj["symbol"].toInt(-1);
+        if(symbolIndex>=100)symbolIndex=-1;
+        place.setText(symbolIndex>=0?"Insert symbol":"Insert logo");
         colors.clear();
         for(auto color:obj["colors"].toArray())if(QColor(color.toString()).isValid())colors<<color.toString();
         if(colors.size()!=6)colors=palette->currentData().toStringList();
@@ -526,6 +569,7 @@ void MainWindow::brand_kits(){
             QString prefix=i?"body":"heading";
             obj[prefix+"Font"]=fonts[i];obj[prefix+"Size"]=sizes[i]->value();obj[prefix+"Ink"]=inks[i]->currentIndex();
         }
+        if(!logo.currentIndex()&&symbolIndex>=0)obj["symbol"]=symbolIndex;
         auto next=kits;next[key]=obj;
         if(!settings_.set_preference("studio.brandkits",QJsonDocument(next).toJson(QJsonDocument::Compact).toStdString())){
             status.setText("Could not save this kit.");return;
@@ -533,13 +577,83 @@ void MainWindow::brand_kits(){
         kits=next;if(picker.findText(key)<0)picker.addItem(key);
         picker.setCurrentText(key);status.setText("Kit saved on this computer.");
     });
+    auto* exchange=new QHBoxLayout;
+    auto* share=new QPushButton("Export saved kit…");
+    auto* importKit=new QPushButton("Import kit…");
+    exchange->addWidget(share);exchange->addWidget(importKit);layout.addLayout(exchange);
+    share->setToolTip("Includes palette, styles, symbol and linked logo. Font files are not distributed.");
+    connect(share,&QPushButton::clicked,&d,[&]{
+        auto key=picker.currentText();
+        if(!kits.contains(key)){status.setText("Save the kit before exporting.");return;}
+        auto obj=kits[key].toObject();
+        auto filename=obj.take("logo").toString();
+        if(!filename.isEmpty()){
+            if(assets_->findData(filename)<0){status.setText("Relink the missing logo.");return;}
+            QFile image(QString::fromStdU16String((library_path_/filename.toStdU16String()).u16string()));
+            if(!image.open(QIODevice::ReadOnly)||image.size()>16*1024*1024){status.setText("Cannot read logo. Limit 16 MiB.");return;}
+            obj["logoData"]=QString::fromLatin1(image.readAll().toBase64());
+        }
+        for(auto k:{"headingFont","bodyFont"})obj[k]=QFileInfo(obj[k].toString()).fileName();
+        obj["version"]=1;obj["name"]=key;
+        auto path=choose_output(&d,"Export kit with logo and style settings","Brand.ogkit","ogkit");
+        if(path.isEmpty())return;
+        QSaveFile output(path);
+        auto data=QJsonDocument(obj).toJson();
+        status.setText(output.open(QIODevice::WriteOnly)&&output.write(data)==data.size()&&output.commit()
+            ?"Kit exported. Fonts remain on this computer.":"Could not save kit.");
+    });
+    connect(importKit,&QPushButton::clicked,&d,[&]{
+        auto path=QFileDialog::getOpenFileName(&d,"Import brand kit",{},"Omega kit (*.ogkit)");
+        if(path.isEmpty())return;
+        QFile input(path);
+        status.setText("Invalid kit. Check the file and its logo.");
+        if(!input.open(QIODevice::ReadOnly)||input.size()>24*1024*1024)return;
+        auto src=QJsonDocument::fromJson(input.readAll()).object();
+        auto key=src["name"].toString().trimmed().left(50);
+        if(src["version"].toInt()!=1||key.isEmpty()||key.startsWith("Starter  /  ")||picker.findText(key)>=0){
+            status.setText("Check the kit name and version. Existing kits cannot be replaced by import.");return;
+        }
+        auto colours=src["colors"].toArray();
+        if(colours.size()!=6)return;
+        for(auto c:colours)if(!QColor(c.toString()).isValid())return;
+        QJsonObject obj{{"colors",colours},{"symbol",src["symbol"].toInt(-1)}};
+        bool fallback=false;
+        for(QString role:{"heading","body"}){
+            auto basename=src[role+"Font"].toString();
+            QString resolved=QString::fromStdString(typo::TextShaper::find_default_system_font());
+            if(QFileInfo(resolved).fileName()!=basename){
+                fallback=true;
+            }
+            obj[role+"Font"]=resolved;
+            obj[role+"Size"]=std::clamp(src[role+"Size"].toDouble(24),1.,4096.);
+            obj[role+"Ink"]=std::clamp(src[role+"Ink"].toInt(),0,5);
+        }
+        if(src.contains("logoData")){
+            QTemporaryDir tmp;
+            if(!tmp.isValid())return;
+            auto bytes=QByteArray::fromBase64(src["logoData"].toString().toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+            QFile logoFile(tmp.filePath("logo.ogd"));
+            if(bytes.isEmpty()||!logoFile.open(QIODevice::WriteOnly)||logoFile.write(bytes)!=bytes.size())return;
+            logoFile.close();
+            auto asset=formats::load_ogd(logoFile.fileName().toStdU16String());
+            if(!asset||!asset.value().validate_invariants()||asset.value().root_layer_ids.size()!=1||asset.value().layers.size()!=1)return;
+            auto filename=QString::fromStdString(uuid_to_string(generate_uuid_v4()))+"_Imported logo.ogd";
+            if(!formats::save_ogd(asset.value(),library_path_/filename.toStdU16String()))return;
+            obj["logo"]=filename;
+            refresh_assets();logo.addItem("Imported logo",filename);
+        }
+        auto next=kits;next[key]=obj;
+        if(!settings_.set_preference("studio.brandkits",QJsonDocument(next).toJson(QJsonDocument::Compact).toStdString()))return;
+        kits=next;picker.addItem(key);picker.setCurrentText(key);
+        status.setText(fallback?"Imported with default fonts. Re-select local fonts and save the kit.":"Imported kit.");
+    });
     connect(&use,&QPushButton::clicked,&d,[&]{
         palette->setItemData(4,colors);palette->setCurrentIndex(4);emit palette->currentIndexChanged(4);
         choose_ink(QColor(colors.front()));d.accept();
     });
     connect(&place,&QPushButton::clicked,&d,[&]{
-        if(!logo.currentIndex()&&picker.currentData().isValid()){
-            int i=picker.currentData().toInt();
+        if(!logo.currentIndex()&&symbolIndex>=0){
+            int i=symbolIndex;
             auto symbol=library_art(168+(i%12)*400+(i*37)%400,QColor(colors[0]),true);
             double w=double(doc_.pixel_dimensions.width),h=double(doc_.pixel_dimensions.height),s=std::min(w,h)/400;
             symbol.common.transform=Transform2d::scale(s,s).compose(Transform2d::translate(w/2-50*s,h/2-50*s));
@@ -658,6 +772,17 @@ bool MainWindow::suite_tests(){
     auto& mask=doc_.layers.at(uid).raster_mask;
     if(!mask||mask->alpha_tiles.get_pixel(0,0).a||!mask->alpha_tiles.get_pixel(50,40).a||
         !undo_.undo(doc_)||doc_.layers.at(uid).raster_mask)return false;
+    QImage testMask(6,4,QImage::Format_Grayscale8);
+    testMask.fill(0);
+    testMask.scanLine(0)[0]=testMask.scanLine(3)[4]=testMask.scanLine(3)[5]=255;
+    auto isolated=dominant_subject(testMask);
+    if(isolated.isNull()||isolated.constScanLine(0)[0]||!isolated.constScanLine(3)[4])return false;
+    const auto previousCount=doc_.layers.size();
+    const auto previousPixel=doc_.layers.at(uid).raster.tiles.get_pixel(50,30);
+    edit_layer(uid,[](auto& l){l.raster.tiles.set_pixel(50,30,{2,4,6,255});},"Test original",true);
+    if(doc_.layers.size()!=previousCount+1||doc_.layers.at(uid).raster.tiles.get_pixel(50,30).r!=2||
+       doc_.layers.at(doc_.root_layer_ids.back()).common.visible||!undo_.undo(doc_)||
+       doc_.layers.size()!=previousCount||doc_.layers.at(uid).raster.tiles.get_pixel(50,30)!=previousPixel)return false;
     QImage edge(7,3,QImage::Format_Grayscale8);edge.fill(0);
     for(int y=0;y<3;++y)for(int x=3;x<7;++x)edge.scanLine(y)[x]=255;
     if(refine(edge,1,false).constScanLine(1)[2]!=85||refine(edge,1,true).constScanLine(1)[2]!=170)return false;

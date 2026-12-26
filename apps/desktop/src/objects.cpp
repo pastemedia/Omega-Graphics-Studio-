@@ -376,7 +376,8 @@ void MainWindow::update_context(){
         tool_picker_->setIcon(a->icon());
     }
     QString section,hint;
-    if(tool==T::Move||tool==T::NodeEdit)section="object";
+    if(tool==T::Move)section="object";
+    else if(tool==T::NodeEdit)hint="Drag white anchors or turquoise curve handles on the first path. Release to commit.";
     else if(tool==T::Text){section="type";hint="Click the page to add text";}
     else if(tool==T::Shape){section="shape";hint="Shift-drag for equal sides";}
     else if((tool>=T::SelectRect&&tool<=T::MagicWand)||(tool>=T::Lasso&&tool<=T::SelectBrush))section="selection";

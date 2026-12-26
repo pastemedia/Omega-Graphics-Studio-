@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(OmegaGraphicsStudio
-    VERSION 0.1.3
+    VERSION 0.1.4
     DESCRIPTION "Offline-first desktop raster-vector graphics editor"
     LANGUAGES CXX
 )
@@ -363,6 +363,7 @@ if(OMEGA_HAS_QT6_WIDGETS)
         apps/desktop/src/asset_browser.cpp
         apps/desktop/src/creative_suite.cpp
         apps/desktop/src/versions.cpp
+        apps/desktop/src/clipboard.cpp
         apps/desktop/src/precision.cpp
         apps/desktop/src/pixel_tools.cpp
     )

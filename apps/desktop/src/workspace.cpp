@@ -94,9 +94,7 @@ void Workspace::welcome(){
     case 2:w->show_catalogue();break;
     case 3:w->start_art(0);break;
     case 4:selected=QFileDialog::getOpenFileName(this,"Open project or book",{},"Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
-        if(!selected.isEmpty()&&!open_file(selected)&&!QFileInfo(selected).suffix().isEmpty()&&
-           !QStringList{"ogd","ogbook"}.contains(QFileInfo(selected).suffix().toLower()))
-            QMessageBox::information(this,"Open","Choose an Omega project. To use a photo, choose Place image.");
+        if(!selected.isEmpty())open_file(selected);
         break;
     case 5:open_file(selected);break;
     case 6:guide_first_design();break;
@@ -142,11 +140,25 @@ void Workspace::guide_first_design(){
     steps.setCurrentRow(0);
     QDialogButtonBox buttons(QDialogButtonBox::Close);
     auto* gallery=buttons.addButton("Browse templates",QDialogButtonBox::AcceptRole);
+    const QStringList actions{"Browse templates","Add a headline","Place a photo","Save project","Preview export","Find tools"};
+    connect(&steps,&QListWidget::currentRowChanged,&d,[&](int i){
+        gallery->setEnabled(i>=0);
+        if(i>=0)gallery->setText(actions[i]);
+    });
     connect(gallery,&QPushButton::clicked,&d,&QDialog::accept);
     connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
     layout.addWidget(&buttons);
     d.resize(480,410);
-    if(d.exec())page(currentIndex())->show_catalogue();
+    if(!d.exec())return;
+    auto* w=page(currentIndex());
+    switch(steps.currentRow()){
+    case 0:w->show_catalogue();break;
+    case 1:w->edit_type({90,160});break;
+    case 2:w->place_image(QFileDialog::getOpenFileName(w,"Place image",{},"Pictures (*.png *.jpg *.jpeg *.webp *.bmp)"));break;
+    case 3:w->on_save_ogd();break;
+    case 4:w->preview_export();break;
+    case 5:w->open_command_palette();break;
+    }
 }
 
 Workspace::Workspace(doc::Document doc,settings::SettingsStore& settings,
@@ -195,6 +207,7 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     w->setWindowFlags(Qt::Widget);
     w->current_path_=std::move(path);
     w->remember_file();
+    w->open_any_=[this](QString file){open_file(file);};
     w->launch_=[this](doc::Document next,std::filesystem::path file){add_project(std::move(next),std::move(file));};
     w->path_busy_=[this,w](const auto& file){
         for(int i=0;i<count();++i) {
@@ -229,6 +242,7 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     });
     file->addAction("Open editable book…",this,&Workspace::open_book);
     file->addAction("Pages and publishing…",this,&Workspace::pages_dialog);
+    file->addAction("Save book…",this,&Workspace::pages_dialog,QKeySequence("Ctrl+Alt+S"));
     w->findChild<QToolBar*>("Studio")->addAction("Pages",this,&Workspace::pages_dialog);
     w->commands_.push_back({"Pages and publishing","Book",[this]{pages_dialog();}});
     w->commands_.push_back({"Open editable book","Book",[this]{open_book();}});
@@ -267,6 +281,8 @@ void Workspace::resizeEvent(QResizeEvent* event){
 void Workspace::adapt_panels(){
     if(currentIndex()<0)return;
     auto* w=page(currentIndex());
+    for(auto key:{"railBrand","railTitle","railSearch"})
+        if(auto* action=w->findChild<QAction*>(key))action->setVisible(width()>=1160);
     const bool compact=height()<820;
     if(w->property("compactPanels").toBool()==compact)return;
     w->setProperty("compactPanels",compact);
@@ -294,14 +310,15 @@ void Workspace::close_tab(int i) {
         QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
     if(!w->confirm_unsaved())return;
     (void)recovery_.end_session_clean(w->doc_.id);
-    removeTab(i);
+    removeTab(indexOf(w));
     w->deleteLater();
 }
 void Workspace::closeEvent(QCloseEvent* e) {
-    for(int i=0;i<count();++i) {
-        auto* p=page(i);
+    std::vector<MainWindow*> pending;
+    for(int i=0;i<count();++i)pending.push_back(page(i));
+    for(auto* p:pending){
         if(p->saved_revision_==p->doc_.revision)continue;
-        setCurrentIndex(i);
+        setCurrentWidget(p);
         if(!p->confirm_unsaved()){e->ignore();return;}
     }
     for(int i=0;i<count();++i)(void)recovery_.end_session_clean(page(i)->doc_.id);

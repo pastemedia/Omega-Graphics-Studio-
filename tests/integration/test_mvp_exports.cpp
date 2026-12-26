@@ -95,6 +95,7 @@ int main() {
         oss << s_in.rdbuf();
         svg_text = oss.str();
     }
+    OMEGA_CHECK(svg_text.find("data:image/png;base64,")!=std::string::npos);
     OMEGA_CHECK(svg_text.find("<svg") != std::string::npos);
     OMEGA_CHECK(svg_text.find("<path") != std::string::npos);
     OMEGA_CHECK(svg_text.find("<text") != std::string::npos);

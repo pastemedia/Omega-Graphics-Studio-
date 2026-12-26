@@ -72,7 +72,7 @@ bool MainWindow::save_protected(const std::filesystem::path& path){
     QFileInfo info(file);
     if(info.isSymLink()||(info.exists()&&!info.isFile()))return fail("Choose a regular project file.");
     auto digest=info.exists()?fingerprint(file):QByteArray{};
-    if(!current_path_.empty()&&digest!=saved_digest_)return fail("The project changed outside this tab.");
+    if(path==current_path_&&!current_path_.empty()&&digest!=saved_digest_)return fail("The project changed outside this tab.");
     if(info.exists()){
         if(digest.isEmpty()||!archive(file,archivePath(library_path_,file),digest))
             return fail("Could not preserve the previous version. Check free space and file permissions.");

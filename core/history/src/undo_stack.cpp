@@ -35,6 +35,7 @@ Result<void> UndoStack::undo(doc::Document& doc) {
     cmd_ptr->undo(doc);
     ++doc.revision;
     redo_stack_.push_back(std::move(cmd_ptr));
+    if(on_commit)on_commit(doc);
     return {};
 }
 
@@ -50,6 +51,7 @@ Result<void> UndoStack::redo(doc::Document& doc) {
     cmd_ptr->execute(doc);
     ++doc.revision;
     undo_stack_.push_back(std::move(cmd_ptr));
+    if(on_commit)on_commit(doc);
     return {};
 }
 
@@ -87,6 +89,7 @@ Result<void> CommandDispatcher::dispatch(doc::Document& doc,
         return inv;
     }
     history_.push_executed(doc.id, std::move(command), allow_coalesce);
+    if(history_.on_commit)history_.on_commit(doc);
     if (journal_) {
         (void)journal_->append(WalRecord{doc.revision, cmd_name, wal_payload});
     }

@@ -5,6 +5,7 @@
 
 namespace omega::ui {
 class Workspace final : public QTabWidget {
+    friend class MainWindow;
     settings::SettingsStore& settings_;
     recovery::SessionRecoveryManager& recovery_;
     std::filesystem::path library_;

@@ -5,6 +5,7 @@
 #include "omega/history/recovery_journal.hpp"
 
 #include <memory>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -14,6 +15,7 @@ class UndoStack {
 public:
     explicit UndoStack(std::size_t max_entries = 200) : max_entries_(max_entries) {}
 
+    std::function<void(const doc::Document&)> on_commit;
     void reset(const Uuid& document_id);
     void push_executed(const Uuid& document_id, std::unique_ptr<cmd::ICommand> command, bool allow_coalesce);
     Result<void> undo(doc::Document& doc);

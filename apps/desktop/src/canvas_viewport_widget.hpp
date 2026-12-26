@@ -70,6 +70,7 @@ public:
     void fit_page();
     void centre_on(DocumentCoord point);
     std::function<void(Uuid)> on_edit_text;
+    std::function<void(Uuid,doc::VectorPath)> on_curve;
     void zoom_at(double level, QPointF anchor);
     std::function<void(DocumentCoord)> on_add_text;
 
@@ -176,6 +177,10 @@ private:
     tools::PenTool pen_tool_;
     tools::EditableBezierPath pen_preview_{};
     std::optional<std::size_t> dragging_node_idx_;
+    doc::VectorPath node_preview_;
+    Uuid node_layer_{};
+    int node_part_=0;
+    bool node_changed_=false;
     DocumentCoord node_last_doc_{};
 
     QPointF last_mouse_pos_;
