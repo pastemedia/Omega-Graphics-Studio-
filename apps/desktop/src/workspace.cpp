@@ -3,6 +3,8 @@
 #include "studio_art.hpp"
 #include "omega/prepress/pdf_writer.hpp"
 #include <QApplication>
+#include <QDialog>
+#include <QSpinBox>
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -86,12 +88,11 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
         copy.title+=" copy";
         add_project(std::move(copy),{},true);
     });
-    file->addAction("Publish tabs as PDF…",[this]{
-        auto fileName=QFileDialog::getSaveFileName(this,"Publish pages in tab order",{},"PDF (*.pdf)");
-        if(fileName.isEmpty())return;
-        const bool numbers=QMessageBox::question(this,"Page numbers","Add a page number at the foot of each page?")==QMessageBox::Yes;
-        if(!publish(fileName,numbers)) QMessageBox::warning(this,"Publish","Could not write the multipage proof.");
-    });
+    file->addAction("Open editable book…",this,&Workspace::open_book);
+    file->addAction("Pages and publishing…",this,&Workspace::pages_dialog);
+    w->findChild<QToolBar*>("Studio")->addAction("Pages",this,&Workspace::pages_dialog);
+    w->commands_.push_back({"Pages and publishing","Book",[this]{pages_dialog();}});
+    w->commands_.push_back({"Open editable book","Book",[this]{open_book();}});
     file->addAction("Save all",[this]{
         for(int i=0;i<count();++i) {
             auto* p=page(i);
@@ -165,19 +166,43 @@ void Workspace::closeEvent(QCloseEvent* e) {
     e->accept();
 }
 
-bool Workspace::publish(const QString& file,bool numbers) {
+bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer) {
     try {
         QPDF book;
         book.emptyPDF();
-        for(int i=0;i<count();++i) {
+        int number=start;
+        for(int i:order) {
             auto d=page(i)->doc_.snapshot();
-            if(numbers){
+            if(start>0||!footer.isEmpty()){
                 doc::Layer label;
                 label.common.kind=doc::LayerKind::Text;
-                label.text.text_utf8=std::to_string(i+1);
-                label.text.font_size_px=d.dpi_y/8.;
-                label.text.origin_x=double(d.pixel_dimensions.width)/2;
-                label.text.origin_y=double(d.pixel_dimensions.height)-d.dpi_y/8.;
+                QString content=footer;
+                if(start>0){
+                    if(!content.isEmpty())content+="    /    ";
+                    content+=QString::number(number++);
+                }
+                label.text.text_utf8=content.toStdString();
+                label.text.align=doc::TextAlign::Center;
+                label.text.font_path=typo::TextShaper::find_default_system_font();
+                const double w=double(d.pixel_dimensions.width),h=double(d.pixel_dimensions.height);
+                double size=std::min(d.dpi_y/8.,h*.045);
+                label.text.font_size_px=size;
+                const auto width=object_box(d,label).w;
+                if(width>.85*w)label.text.font_size_px*=.85*w/width;
+                label.text.origin_x=w/2;
+                label.text.origin_y=h-size;
+                // Sample the area behind the footer before adding it to the proof.
+                auto sample=artwork_preview(d,144).toImage();
+                if(!sample.isNull()){
+                    const double scale=std::min(sample.width()/w,sample.height()/h);
+                    const int y=std::clamp(int((h-size*1.4)*scale),0,sample.height()-1);
+                    int sum=0;
+                    for(int j=-5;j<=5;++j){
+                        const int x=std::clamp(int((.5+.012*j)*w*scale),0,sample.width()-1);
+                        sum+=qGray(sample.pixel(x,y));
+                    }
+                    if(sum<11*125)label.text.fill_color={1,1,1,1};
+                }
                 d.root_layer_ids.push_back(label.common.id);
                 d.layers.emplace(label.common.id,std::move(label));
             }
@@ -192,6 +217,7 @@ bool Workspace::publish(const QString& file,bool numbers) {
             book.addPage(src.getAllPages().at(0),false);
         }
         QPDFWriter writer(book);
+        writer.setMinimumPDFVersion("1.6");
         writer.setOutputMemory();
         writer.write();
         auto bytes=writer.getBufferSharedPointer();
@@ -211,7 +237,23 @@ bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
     if(count()!=3 || first->doc_.root_layer_ids.size()!=0)return false;
     setCurrentIndex(1);
     auto name=QString::fromStdU16String((sandbox/"book.pdf").u16string());
-    if(!publish(name,true))return false;
+    if(!book_test(QString::fromStdU16String((sandbox/"project.ogbook").u16string())))return false;
+    auto samples=qEnvironmentVariable("OMEGA_SUITE_SAMPLES");
+    if(!samples.isEmpty()){
+        auto example=samples+"/Studio.ogbook";
+        auto proof=samples+"/Studio.pdf";
+        if(QFileInfo::exists(example)||QFileInfo::exists(proof)||!save_book(example,{1,2},1,"OMEGA")||
+           !publish(proof,{1,2},1,"OMEGA"))return false;
+        QTimer::singleShot(0,this,[&]{
+            if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                auto* list=d->findChild<QListWidget*>();list->item(0)->setCheckState(Qt::Unchecked);
+                d->findChild<QLineEdit*>()->setText("OMEGA");d->findChild<QSpinBox*>()->setValue(1);
+                d->grab().save(samples+"/Pages.png");d->reject();
+            }
+        });
+        pages_dialog();
+    }
+    if(!publish(name,{0,1,2},1,"Proof"))return false;
     QFile file(name);
     if(!file.open(QIODevice::ReadOnly))return false;
     auto data=file.readAll();

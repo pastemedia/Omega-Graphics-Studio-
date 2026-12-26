@@ -41,6 +41,12 @@ private:
     std::function<bool(const std::filesystem::path&)> path_busy_;
     void build_menus_and_bars();
     void build_production();
+    void build_suite();
+    void asset_browser();
+    void brand_kits();
+    void vector_lab();
+    void image_lab();
+    bool suite_tests();
     void build_effects(QVBoxLayout* layout);
     void effect_dialog(std::string key,std::optional<Uuid> id={});
     void layout_dialog();

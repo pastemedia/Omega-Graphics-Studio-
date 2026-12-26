@@ -142,6 +142,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     build_library();
     build_production();
     build_context();
+    build_suite();
     canvas_->on_edit_text=[this](Uuid id){ edit_type({},id); };
     for (auto* dock : {vector_dock_,char_dock_,para_dock_,preflight_dock_,colour_dock_,
                        trace_dock_,adjustments_dock_}) {
@@ -1461,7 +1462,7 @@ void MainWindow::on_export(const std::string& ext) {
 
 bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     start_art(0);
-    if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests()) return false;
+    if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests() || !suite_tests()) return false;
     if (height()>1000 || width()>1540) return false;
     const auto type_id = *canvas_->selected_layer();
     save_asset();

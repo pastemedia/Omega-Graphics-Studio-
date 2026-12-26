@@ -355,6 +355,12 @@ void MainWindow::update_context(){
     if(!context_)return;
     using T=ActiveTool;
     auto tool=canvas_->active_tool();
+    const auto selected=canvas_->selected_layer();
+    auto* active=selected?doc_.find_layer(*selected):nullptr;
+    if(auto* action=context_->findChild<QAction*>("pathWorkshop"))
+        action->setVisible(active&&!active->vector.paths.empty()&&canvas_->objects().size()==1);
+    if(auto* action=context_->findChild<QAction*>("imageAssistant"))
+        action->setVisible(active&&active->common.kind==doc::LayerKind::Raster);
     auto* group=findChild<QToolBar*>("Tools")->actions().front()->actionGroup();
     if(auto* a=group->checkedAction()){
         tool_picker_->setText(a->text());

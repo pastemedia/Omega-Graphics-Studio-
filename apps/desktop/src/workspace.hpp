@@ -13,7 +13,11 @@ class Workspace final : public QTabWidget {
     void resizeEvent(QResizeEvent* event) override;
     void adapt_panels();
     void closeEvent(QCloseEvent* event) override;
-    bool publish(const QString& file, bool numbers);
+    void pages_dialog();
+    bool book_test(const QString& file);
+    void open_book();
+    bool publish(const QString& file, const std::vector<int>& order, int start, const QString& footer);
+    bool save_book(const QString& file, const std::vector<int>& order, int start, const QString& footer);
 public:
     void add_project(doc::Document doc, std::filesystem::path path={}, bool recovered=false);
     Workspace(doc::Document doc, settings::SettingsStore& settings,

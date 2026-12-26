@@ -362,6 +362,9 @@ void MainWindow::build_library() {
         connect(btn,&QToolButton::clicked,this,[this,i]{ start_art(i); });
     }
     heading("ELEMENTS");
+    auto* browse=new QPushButton("Browse 168 vectors…");
+    connect(browse,&QPushButton::clicked,this,&MainWindow::asset_browser);
+    layout->addWidget(browse);
     auto* elements=new QHBoxLayout;
     layout->addLayout(elements);
     for (int i=0;i<4;++i) {
