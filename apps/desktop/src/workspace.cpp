@@ -61,7 +61,7 @@ void Workspace::welcome(){
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    0.6");
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    0.7");
     brand->setObjectName("eyebrow");
     layout->addWidget(brand);
     int action=0;
@@ -334,6 +334,9 @@ void Workspace::guide_first_design(){
     step("8   Bengali · বাংলা","Type aami bangla. Press Space to see what could come next. F6 changes the language. Right-click an underline for a correction. Ctrl+Enter finishes. Esc cancels.");
     step("9   Hindi · हिन्दी हिंदी","Type namaste. Paste stays literal. Select the pasted words and press Ctrl+E to convert. Ctrl+Enter finishes. Esc cancels.");
     step("10   Find and replace text · খুঁজুন खोजें","Press Ctrl+H to search editable text in open pages. Review each match before replacing. Locked text is skipped.");
+    step("11   Inspect a selection","Select a layer and press F4. Change text size or leading, or enter a width. Keep proportions resizes from the top-left corner. Use Ctrl+Z to undo.");
+    step("12   Flow a story","Start each article with # and a space followed by a heading. Edit the sample, choose a layout, then save a new book. Use Compose pages for longer manuscripts.");
+    step("13   Link two masters","Create two transparent master tabs. In Pages choose a linked master and Odd positions. Pick the second tab as Alternate for even pages. Use Save book to keep both.");
     QLabel detail;
     detail.setWordWrap(true);
     detail.setMinimumHeight(95);
@@ -354,7 +357,7 @@ void Workspace::guide_first_design(){
     steps.setCurrentRow(0);
     QDialogButtonBox buttons(QDialogButtonBox::Close);
     auto* gallery=buttons.addButton("Browse templates",QDialogButtonBox::AcceptRole);
-    const QStringList actions{"Browse templates","Add a headline","Place a photo","Save project","Preview export","Find tools","Try Mayek","Try Bengali","Try Hindi","Search text"};
+    const QStringList actions{"Browse templates","Add a headline","Place a photo","Save project","Preview export","Find tools","Try Mayek","Try Bengali","Try Hindi","Search text","Inspect layer","Compose a book","Open Pages"};
     connect(&steps,&QListWidget::currentRowChanged,&d,[&](int i){
         gallery->setVisible(i>=0);
         gallery->setEnabled(i>=0);
@@ -381,6 +384,9 @@ void Workspace::guide_first_design(){
         w->canvas_type({double(w->doc_.pixel_dimensions.width)*.12,double(w->doc_.pixel_dimensions.height)*.35},{});
         break;
     case 9:replace_text();break;
+    case 10:w->props_dock_->show();w->props_dock_->raise();break;
+    case 11:publication_dialog();break;
+    case 12:pages_dialog();break;
     }
 }
 
@@ -473,6 +479,52 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
         add_project(doc::Document::create_from_physical("Master",base.physical_size,base.dpi_x,base.dpi_y));
         page(currentIndex())->statusBar()->showMessage("Add artwork, then choose this tab as the master in Pages.",9000);
     });
+    auto jump=[this]{
+        QDialog dialog(page(currentIndex()));
+        dialog.setWindowTitle("Jump to page");
+        dialog.resize(560,430);
+        QVBoxLayout layout(&dialog);
+        QLineEdit search;search.setPlaceholderText("Find a tab by number, title or text…");search.setClearButtonEnabled(true);
+        layout.addWidget(&search);
+        QListWidget tabs;layout.addWidget(&tabs);
+        QLabel summary;layout.addWidget(&summary);
+        QStringList terms;
+        for(int i=0;i<count();++i){
+            auto* w=page(i);
+            auto& doc=w->doc_;
+            QString title=QString("%1    %2").arg(i+1,2,10,QChar('0')).arg(tabText(i));
+            if(w->property("masterScope").isValid())title+="   ·   Master";
+            auto* row=new QListWidgetItem(title,&tabs);
+            row->setSizeHint(QSize(0,34));
+            QString text=title+" "+QString::fromStdString(doc.title);
+            for(auto id:doc.root_layer_ids){
+                const auto* l=doc.find_layer(id);
+                if(!l||!l->common.visible||l->common.kind!=doc::LayerKind::Text)continue;
+                text+=" "+QString::fromUtf8(l->text.text_utf8.data(),qsizetype(std::min<size_t>(l->text.text_utf8.size(),8192)));
+                if(text.size()>32000)break;
+            }
+            terms<<text.simplified().normalized(QString::NormalizationForm_C);
+        }
+        auto filter=[&]{
+            auto words=search.text().simplified().normalized(QString::NormalizationForm_C).split(' ',Qt::SkipEmptyParts);
+            int first=-1,hits=0;
+            for(int i=0;i<tabs.count();++i){
+                bool ok=std::all_of(words.begin(),words.end(),[&](auto& word){return terms[i].contains(word,Qt::CaseInsensitive);});
+                tabs.item(i)->setHidden(!ok);
+                if(ok){++hits;if(first<0)first=i;}
+            }
+            tabs.setCurrentRow(words.isEmpty()?currentIndex():first);
+            summary.setText(QString("%1 of %2 tabs    ·    Enter to open    ·    Esc to close").arg(hits).arg(count()));
+        };
+        connect(&search,&QLineEdit::textChanged,&dialog,filter);
+        auto open=[&]{if(tabs.currentItem()&&!tabs.currentItem()->isHidden())dialog.accept();};
+        connect(&search,&QLineEdit::returnPressed,&dialog,open);
+        connect(&tabs,&QListWidget::itemActivated,&dialog,open);
+        filter();search.setFocus();
+        if(dialog.exec()==QDialog::Accepted)setCurrentIndex(tabs.currentRow());
+    };
+    file->addAction("Jump to page…",this,jump,QKeySequence("Ctrl+Shift+K"));
+    w->commands_.push_back({"Jump to page · search open tabs","Book",jump});
     file->addAction("Publication composer…",this,&Workspace::publication_dialog);
     w->commands_.push_back({"Publication composer · flow story, columns and contents","Book",[this]{publication_dialog();}});
     file->addAction("Open editable book…",this,&Workspace::open_book);
@@ -510,7 +562,7 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
             w->library_->hide();
         }
         w->resizeDocks({w->library_,w->layers_dock_},{235,300},Qt::Horizontal);
-        w->resizeDocks({w->histogram_dock_,w->layers_dock_,w->props_dock_},{180,430,165},Qt::Vertical);
+        w->resizeDocks({w->histogram_dock_,w->layers_dock_,w->props_dock_},{135,295,295},Qt::Vertical);
         w->canvas_->fit_page();
     });
 }
@@ -621,7 +673,7 @@ static void extend_background(doc::Document& d,const prepress::BleedMargins& ble
     a[2].y1=a[3].y1=h+bleed.bottom_mm*d.dpi_y/25.4;
 }
 
-bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled) {
+bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled,int alternate) {
     if(cancelled)*cancelled=false;
     try {
         QPDF book;
@@ -632,7 +684,7 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
         int number=start;
         int position=0;
         for(int i:order) {
-            auto d=compose_page(i,master,scope,++position,int(order.size()),start);
+            auto d=compose_page(i,master,scope,++position,int(order.size()),start,alternate);
             if(start>0||!footer.isEmpty()){
                 doc::Layer label;
                 label.common.kind=doc::LayerKind::Text;

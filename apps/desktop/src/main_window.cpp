@@ -200,6 +200,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     switch_persona(StudioPersona::Photo);
     if (!doc_.root_layer_ids.empty()) canvas_->set_selected_layer(doc_.root_layer_ids.back());
     refresh_panels();
+    standard_layout_=saveState();
     // Qt resolves hidden dock tabs during the first layout pass.
     QTimer::singleShot(0,this,[this]{
         if(!isWindow() || isMaximized() || isFullScreen()) return;
@@ -209,7 +210,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
         resize(initial);
         if(initial.width()<1050) library_->hide();
         resizeDocks({library_,layers_dock_},{235,300},Qt::Horizontal);
-        resizeDocks({histogram_dock_,layers_dock_,props_dock_},{180,430,165},Qt::Vertical);
+        resizeDocks({histogram_dock_,layers_dock_,props_dock_},{135,295,295},Qt::Vertical);
         canvas_->fit_page();
     });
 }
@@ -470,13 +471,20 @@ void MainWindow::build_menus_and_bars() {
     window_menu->addAction("Vector Persona", [this] { switch_persona(StudioPersona::Vector); });
     window_menu->addAction("Prepress Persona", [this] { switch_persona(StudioPersona::Prepress); });
     window_menu->addSeparator();
+    auto inspect=[this]{props_dock_->show();props_dock_->raise();if(refresh_inspector_)refresh_inspector_();};
+    window_menu->addAction("Selection inspector",this,inspect,QKeySequence("F4"));
+    commands_.push_back({"Selection inspector","Window",inspect});
+    window_menu->addAction("Reset panel layout",this,&MainWindow::reset_layout);
+    commands_.push_back({"Reset panel layout","Window",[this]{reset_layout();}});
     window_menu->addAction("Save Workspace &Preset...", [this] {
         bool ok = false;
         const QString name = QInputDialog::getText(this, "Save Workspace Preset",
                                                    "Preset name:", QLineEdit::Normal, "Default", &ok);
         if (ok && !name.isEmpty()) {
             const QByteArray state = saveState().toBase64();
-            (void)settings_.save_workspace_preset(name.toStdString(), state.toStdString());
+            if(!settings_.save_workspace_preset(name.toStdString(), state.toStdString()))
+                statusBar()->showMessage("Could not save the layout",5000);
+            else statusBar()->showMessage("Saved layout · "+name,3500);
         }
     });
 
@@ -511,7 +519,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.6.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.7.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -693,6 +701,11 @@ void MainWindow::build_menus_and_bars() {
     cursor_label_->setMaximumWidth(175);
     statusBar()->addWidget(cursor_label_);
     statusBar()->addWidget(status_label_,1);
+    // A book may open before the status bar receives its first show event.
+    connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message){
+        cursor_label_->setVisible(message.isEmpty());
+        status_label_->setVisible(message.isEmpty());
+    });
 }
 
 void MainWindow::build_docks() {
@@ -1081,10 +1094,7 @@ void MainWindow::build_docks() {
 
     // 8. Properties & History
     props_dock_ = new QDockWidget("Properties", this);
-    properties_label_ = new QLabel(props_dock_);
-    properties_label_->setMargin(8);
-    properties_label_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    props_dock_->setWidget(properties_label_);
+    build_inspector();
     addDockWidget(Qt::RightDockWidgetArea, props_dock_);
 
     history_dock_ = new QDockWidget("History", this);
@@ -1587,17 +1597,6 @@ void MainWindow::refresh_panels() {
                                .arg(undo_.redo_count()));
 
     for (const auto& name:undo_.undo_names()) history_list_->addItem(QString::fromStdString(name));
-    properties_label_->setText(
-        QString("Title: %1\nSize: %2 x %3 px\nDPI: %4 x %5\nArtboards: %6\nGuides: %7\nLayers: %8")
-            .arg(QString::fromStdString(doc_.title))
-            .arg(doc_.pixel_dimensions.width)
-            .arg(doc_.pixel_dimensions.height)
-            .arg(doc_.dpi_x)
-            .arg(doc_.dpi_y)
-            .arg(doc_.artboards.size())
-            .arg(doc_.guides.size())
-            .arg(doc_.root_layer_ids.size()));
-
     const char* p_label = (persona_ == StudioPersona::Develop)   ? "Develop"
                           : (persona_ == StudioPersona::Vector)  ? "Vector"
                           : (persona_ == StudioPersona::Prepress) ? "Prepress"
@@ -1997,6 +1996,13 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         !undo_.undo(doc_)||doc_.layers.size()!=before)return false;
     typing_language_->setCurrentIndex(0);
     canvas_->set_selected_layer(type_id);
+    refresh_panels();
+    auto* sizeField=props_dock_->findChild<QDoubleSpinBox*>("inspectSize");
+    if(!sizeField||!sizeField->isEnabled())return false;
+    const auto previousSize=doc_.layers.at(type_id).text.font_size_px;
+    sizeField->setValue(82.25);
+    if(doc_.layers.at(type_id).text.font_size_px!=82.25||!undo_.undo(doc_)||
+       doc_.layers.at(type_id).text.font_size_px!=previousSize)return false;
     refresh_panels();
     save_asset();
     if (assets_->count()!=1) return false;

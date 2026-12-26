@@ -2,6 +2,15 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Studio workflow in 0.7.0
+
+- **F4** opens the Properties inspector. Select a layer to see relevant commands. Edit text size, alignment, leading and tracking directly. Enter a width or height to scale the selection around its top-left corner. Disable Keep proportions to stretch one axis. Drag with Move to see the position, size or angle on the canvas. Use Ctrl+Z for undo.
+- **Window → Reset panel layout** restores the default arrangement. Use Save Workspace Preset to keep a custom dock arrangement. F1 includes guided steps for the inspector, publishing and paired masters.
+- **Ctrl+Shift+K** jumps between open tabs. Search by tab number, page title or words in visible top-level text layers. For large pages this quick search uses excerpts. Use Ctrl+H for a full text search.
+- **Vector library → Recently inserted** lists the last 32 distinct vectors used on this device. Thumbnails are cached while the library is open.
+- **Publication composer → Live preview** automatically reflows the manuscript after a short pause for up to 4,000 UTF-16 units. Use Compose pages for larger stories. Saving still creates a separate edition.
+- **Pages → Linked master** supports an alternate master for the remaining positions. Choose Odd positions for the first master and a second tab for even pages. After cover puts the alternate on the cover. Positions follow output order, independent of the starting folio. The preview, preflight, proof, review ZIP and press set use the same selection. Save book keeps both masters in an OGBOOK version 3 archive. Use Omega 0.7.0 or later to open it.
+
 ## Publication composer in 0.6.0
 
 Open **File → Publication composer**, or search for publication with Ctrl+K. Replace the sample with your text or load a UTF-8 .txt or .md manuscript. Begin a section with a line such as `# Along the lake`. Only these headings have special meaning. Each starts a fresh page. Use Save text to keep an independent copy before closing the dialog.
@@ -121,9 +130,9 @@ Conversion is rule-based. Type lowercase words. In Bengali and Hindi use `aa`, `
 
 **Linked masters** — Use File → New transparent master and add a logo, rule or text. Open Pages and pick that tab under Linked master. Apply it to all pages, skip the cover or select odd or even output positions. The master fits centrally at a uniform scale above the artwork. Text tokens `{page}` and `{pages}` follow the selected output order. With footer numbering off, the first token starts at 1. The master itself is excluded. Check the composite thumbnails in Pages. Individual canvas tabs show the editable originals.
 
-Save book stores one master with its scope in a version 2 archive. Save book commits the selected order to the tab strip and creates independent tabs for duplicates. Closing the organizer without saving leaves tabs unchanged. Ctrl+O opens projects and books. Ctrl+Alt+S opens the book organizer. Edit the master tab once and reopen Pages to refresh. Save the updated book before closing the master. Individual OGD saves and recovery checkpoints do not preserve book links. Books without a master still use version 1.
+A single linked master uses a version 2 archive. A pair uses version 3. Save book commits the selected order to the tab strip and creates independent tabs for duplicates. Closing the organizer without saving leaves tabs unchanged. Ctrl+O opens projects and books. Ctrl+Alt+S opens the book organizer. Edit the master tab once and reopen Pages to refresh. Save the updated book before closing the master. Individual OGD saves and recovery checkpoints do not preserve book links. Books without a master still use version 1.
 
-**Pages → Preflight** reviews selected artwork and linked masters in output order. Export the findings for correction. Inspect the generated footers and final PDF separately. **Review ZIP** creates a local handoff with an editable book (including hidden layers), PDF proof and per-page feedback sheet. Only share this package with recipients who may see the source. Use Publish PDF for a proof alone.
+**Pages → Preflight** reviews selected artwork and linked masters in output order. Export the findings for correction. Inspect the generated footers and final PDF separately. **Review ZIP** creates a local handoff with an editable book (including hidden layers), PDF proof, preflight report and per-page feedback sheet. Only share this package with recipients who may see the source. Use Publish PDF for a proof alone.
 
 **Pages → PDF/X-4 set** — Choose a CMYK printer profile to export a ZIP containing one numbered candidate PDF per selected page. Solid canvas-sized vector background rectangles can extend into the default 3 mm bleed. Inspect all other edges manually. The 256 MiB limit applies to the combined PDFs. See the [press review procedure](docs/press-review.md) and [offline professional study form](docs/study.html). External production approval is pending.
 

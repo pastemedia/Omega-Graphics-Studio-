@@ -4,6 +4,7 @@
 #include "omega/formats/document_exporter.hpp"
 #include "omega/tools/vector_shapes.hpp"
 #include <QCheckBox>
+#include <QCache>
 #include <QColorDialog>
 #include <QTimer>
 #include <QDialog>
@@ -375,6 +376,11 @@ void MainWindow::asset_browser(){
     auto* bar=new QHBoxLayout;layout.addLayout(bar);
     QLineEdit search;search.setPlaceholderText("Search 5,620 vectors · Try Manipur, शादी or print");
     QComboBox filter;filter.addItems({"All collections","Favourites","Icons"});filter.addItems(series);filter.addItems(editions);filter.addItems(scenes);
+    const int recentIndex=filter.count();
+    filter.addItem("Recently inserted");
+    auto recent=QString::fromStdString(settings_.get_preference("vector.recent")).split(',',Qt::SkipEmptyParts);
+    QCache<QString,QPixmap> thumbnails(144);
+    search.setClearButtonEnabled(true);
     QCheckBox grouped("Group variants");grouped.setChecked(true);
     grouped.setToolTip("Show one example per family. Choose a collection to see its variations.");
     search.setAccessibleName("Find vectors by name, theme or use");
@@ -418,7 +424,9 @@ void MainWindow::asset_browser(){
                 i=baseCount+(offset%12)*400+rank;
             }
             auto category=filter.currentIndex();
-            if((category==1&&!stars.contains(title(i)))||(category==2&&collection(i)!=-1)||
+            if(category==recentIndex){
+                if(!recent.contains(QString::number(i)))continue;
+            }else if((category==1&&!stars.contains(title(i)))||(category==2&&collection(i)!=-1)||
                (category>=3&&collection(i)!=category-3))continue;
             const int family=collection(i);
             if(family>=0&&category==0&&grouped.isChecked()&&seen.contains(family))continue;
@@ -439,11 +447,18 @@ void MainWindow::asset_browser(){
             seen.insert(family);
             matches.push_back(i);
         }
+        if(filter.currentIndex()==recentIndex)
+            std::sort(matches.begin(),matches.end(),[&](int a,int b){
+                return recent.indexOf(QString::number(a))<recent.indexOf(QString::number(b));
+            });
         int pages=std::max(1,(int(matches.size())+limit-1)/limit);
         page=std::clamp(page,0,pages-1);
         prev.setEnabled(page>0);next.setEnabled(page+1<pages);
         for(int row=page*limit;row<std::min(int(matches.size()),(page+1)*limit);++row){
             int i=matches[size_t(row)];
+            QString cacheKey=QString::number(i)+colour.name(QColor::HexArgb)+(mono.isChecked()?"m":"c");
+            auto thumbnail=[&]{
+            if(auto* cached=thumbnails.object(cacheKey))return *cached;
             QPixmap icon(106,96);icon.fill(colour.lightness()>190?QColor("#292c38"):QColor("#f5f1eb"));
             QPainter painter(&icon);painter.setRenderHint(QPainter::Antialiasing);painter.translate(10,5);painter.scale(.86,.86);
             auto layer=library_art(i,colour,mono.isChecked());
@@ -455,7 +470,10 @@ void MainWindow::asset_browser(){
                 painter.drawPath(curve(path));
             }
             painter.end();
-            auto* item=new QListWidgetItem(icon,title(i),&list);item->setData(Qt::UserRole,i);
+            thumbnails.insert(cacheKey,new QPixmap(icon));
+            return icon;
+            };
+            auto* item=new QListWidgetItem(thumbnail(),title(i),&list);item->setData(Qt::UserRole,i);
             if(selected==i)list.setCurrentItem(item);
         }
         if(list.count()&&!list.currentItem())list.setCurrentRow(0);
@@ -486,6 +504,10 @@ void MainWindow::asset_browser(){
     refresh();
     if(d.exec()!=QDialog::Accepted||current()<0)return;
     auto layer=library_art(current(),colour,mono.isChecked());
+    auto token=QString::number(current());
+    recent.removeAll(token);recent.prepend(token);
+    if(!settings_.set_preference("vector.recent",recent.mid(0,32).join(',').toStdString()))
+        statusBar()->showMessage("Could not save recent vectors",4000);
     double w=double(doc_.pixel_dimensions.width),h=double(doc_.pixel_dimensions.height),s=std::min(w,h)/300;
     if(current()>=baseCount+studyCount&&current()<legacyCount){
         layer.common.transform=Transform2d::scale(w/100,h/100);

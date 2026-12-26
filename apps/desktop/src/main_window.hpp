@@ -81,6 +81,10 @@ private:
     QToolBar* context_ = nullptr;
     QLabel* context_text_ = nullptr;
     void build_docks();
+    void build_inspector();
+    std::function<void()> refresh_inspector_;
+    QByteArray standard_layout_;
+    void reset_layout();
     void build_library();
     void new_project_dialog();
     void refresh_assets();

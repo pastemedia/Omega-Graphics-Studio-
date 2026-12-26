@@ -4,7 +4,7 @@
 ; Zero network dependency; Ghostscript (AGPL-3.0-or-later) is NOT bundled (see ADR-001).
 
 #define AppName "Omega Graphics Studio"
-#define AppVersion "0.6.0"
+#define AppVersion "0.7.0"
 #define AppPublisher "Omega Graphics Studio Contributors"
 #define AppURL "https://github.com/pastemedia/Omega-Graphics-Studio-"
 #define AppExeName "omega-desktop.exe"

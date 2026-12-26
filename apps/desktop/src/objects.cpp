@@ -170,6 +170,20 @@ void CanvasViewportWidget::overlay(QPainter& p){
     p.setBrush(Qt::white);
     for(int i=0;i<8;++i)p.drawRect(QRectF(poly[i]-QPointF(3.5,3.5),QSizeF(7,7)));
     p.drawEllipse(poly[8],4,4);
+    if(handle_>=0){
+        const auto box=preview_.map_rect(start_box_);
+        QString label=handle_==8?QString::number(std::atan2(preview_.b,preview_.a)*180./3.141592653589793,'f',1)+"°":
+            handle_==9?QString("X %1    Y %2").arg(box.x,0,'f',1).arg(box.y,0,'f',1):
+            QString("%1 × %2 px").arg(box.w,0,'f',1).arg(box.h,0,'f',1);
+        const int w=p.fontMetrics().horizontalAdvance(label)+22,h=p.fontMetrics().height()+10;
+        auto point=poly[handle_==9?4:handle_];
+        int x=std::clamp(int(point.x())+15,4,std::max(4,width()-w-5));
+        int y=std::clamp(int(point.y())-h-12,4,std::max(4,height()-h-5));
+        QRect badge(x,y,w,h);
+        p.setBrush(QColor("#282142"));p.setPen(QColor("#a89aff"));
+        p.drawRoundedRect(badge,6,6);
+        p.setPen(Qt::white);p.drawText(badge,Qt::AlignCenter,label);
+    }
     p.restore();
 }
 void CanvasViewportWidget::drag_objects(DocumentCoord pt,bool constrain){
@@ -434,6 +448,7 @@ void MainWindow::build_context(){
     });
 }
 void MainWindow::update_context(){
+    if(refresh_inspector_)refresh_inspector_();
     if(!context_)return;
     using T=ActiveTool;
     auto tool=canvas_->active_tool();

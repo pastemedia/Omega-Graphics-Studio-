@@ -444,9 +444,18 @@ void Workspace::publication_dialog(){
     auto* save=buttons.addButton("Save and open book…",QDialogButtonBox::AcceptRole);
     right.addWidget(&buttons);
     Edition edition;
+    QCheckBox live("Live preview");
+    live.setChecked(true);
+    live.setToolTip("Recompose after a pause for stories up to 4,000 characters. Longer manuscripts use Compose pages.");
+    controls.insertWidget(2,&live);
+    QTimer debounce;
+    debounce.setSingleShot(true);
     auto stale=[&]{
         save->setEnabled(false);which.setEnabled(false);
-        preview.setText("Choose Compose pages");
+        debounce.stop();
+        const bool automatic=live.isChecked()&&editor.document()->characterCount()<=4001;
+        if(automatic)debounce.start(450);
+        preview.setText(automatic?"Updating preview…":"Choose Compose pages");
         status.setText(QString("%1 characters   ·   Up to 50 pages").arg(editor.toPlainText().size()));
     };
     auto refresh=[&]{
@@ -462,6 +471,7 @@ void Workspace::publication_dialog(){
         preview.setPixmap(artwork_preview(copy,332).scaled(preview.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
     };
     connect(&which,&QSpinBox::valueChanged,&d,refresh);
+    connect(&live,&QCheckBox::toggled,&d,stale);
     connect(&editor,&QPlainTextEdit::textChanged,&d,stale);
     connect(&name,&QLineEdit::textChanged,&d,stale);
     for(auto* field:{&cols,&size,&leading})connect(field,&QSpinBox::valueChanged,&d,stale);
@@ -492,20 +502,24 @@ void Workspace::publication_dialog(){
         status.setText(f.open(QIODevice::WriteOnly)&&f.write(data)==data.size()&&f.commit()?
             "Manuscript saved.":"Could not save manuscript.");
     });
-    auto generate=[&]{
-        stale();
+    auto generate=[&](bool automatic){
+        debounce.stop();
+        save->setEnabled(false);
+        which.setEnabled(false);
         QProgressDialog progress("Measuring text frames…","Cancel",0,51,&d);
-        progress.setWindowModality(Qt::WindowModal);progress.setMinimumDuration(0);progress.show();
+        progress.setWindowModality(Qt::WindowModal);progress.setMinimumDuration(0);
+        if(!automatic)progress.show();
         edition=compose(editor.toPlainText(),{name.text().trimmed(),cols.value(),size.value(),leading.value(),
-            style.currentIndex(),toc.isChecked(),align.currentIndex()==1,art.isChecked()},&progress);
-        if(!edition.error.isEmpty()){status.setText(edition.error);return;}
+            style.currentIndex(),toc.isChecked(),align.currentIndex()==1,art.isChecked()},automatic?nullptr:&progress);
+        if(!edition.error.isEmpty()){preview.setText("Review manuscript");status.setText(edition.error);return;}
         int n=int(edition.pages.size())-1;
         which.setRange(1,n);which.setSuffix(QString(" of %1").arg(n));which.setEnabled(true);
         refresh();
         status.setText(QString("%1 pages   ·   %2 linked frames   ·   Check the proof after local edits.").arg(n).arg(edition.frames));
         save->setEnabled(true);
     };
-    connect(&build,&QPushButton::clicked,&d,generate);
+    connect(&debounce,&QTimer::timeout,&d,[&]{generate(true);});
+    connect(&build,&QPushButton::clicked,&d,[&]{generate(false);});
     connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
     QString saved;
     connect(save,&QPushButton::clicked,&d,[&]{
@@ -517,7 +531,7 @@ void Workspace::publication_dialog(){
         saved=file;d.accept();
     });
     stale();
-    if(linked.isEmpty())QTimer::singleShot(0,&d,generate);
+    if(debounce.isActive())debounce.start(0);
     if(d.exec()==QDialog::Accepted&&!saved.isEmpty())load_book(saved);
 }
 
@@ -558,6 +572,22 @@ bool Workspace::publication_test(const QString& folder){
         if(QFileInfo::exists(pack)||!review_pack(pack,{old,old+1,old+2,old+3},0,"",old+4,0))return false;
         auto pdf=samples+"/Publication.pdf";
         if(QFileInfo::exists(pdf)||!publish(pdf,{old,old+1,old+2,old+3},0,"",old+4))return false;
+        auto verso=page(old+4)->doc_.snapshot();
+        verso.id=generate_uuid_v4();
+        verso.title="Verso master";
+        for(auto& [id,l]:verso.layers){
+            if(l.common.name=="Publication"){
+                l.text.text_utf8="FIELD NOTES    /    {side}";
+                l.text.fill_color=teal;
+            }
+            if(l.common.name=="Running title")l.text.origin_x=320;
+            if(l.common.name=="Folio"){l.text.origin_x=176;l.text.fill_color=teal;}
+            for(auto& path:l.vector.paths)if(path.fill)path.fill->color=teal;
+        }
+        add_project(std::move(verso));
+        auto paired=samples+"/Facing-pages.zip";
+        if(QFileInfo::exists(paired)||!review_pack(paired,{old,old+1,old+2,old+3},0,"",old+4,2,old+5))return false;
+        close_tab(old+5);
     }
     auto& changed=page(old+1)->doc_;
     for(auto& [id,l]:changed.layers)

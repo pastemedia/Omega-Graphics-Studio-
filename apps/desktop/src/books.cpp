@@ -34,6 +34,7 @@ struct Book {
     std::vector<doc::Document> pages;
     int start=0;
     int scope=-1;
+    bool paired=false;
     QString footer;
 };
 QByteArray book_digest(const QString& file){
@@ -47,7 +48,7 @@ std::optional<Book> read_book(const QString& file){
     if(!f.open(QIODevice::ReadOnly)||f.size()<=0||f.size()>qint64(max_book))return {};
     auto bytes=f.readAll();
     auto zip=formats::extract_zip_bytes({reinterpret_cast<const uint8_t*>(bytes.constData()),size_t(bytes.size())},
-        {max_pages+2,max_book,max_book});
+        {max_pages+3,max_book,max_book});
     if(!zip)return {};
     const auto& entries=zip.value();
     if(!entries.contains("book.json"))return {};
@@ -58,10 +59,12 @@ std::optional<Book> read_book(const QString& file){
     Book book;
     int version=meta["version"].toInt();
     if(count<1||count>max_pages)return {};
-    if(version==2){
+    if(version==2||version==3){
         book.scope=meta["masterScope"].toInt(-1);
         if(book.scope<0||book.scope>3)return {};
-        ++count; // The final embedded document is the master, never an output page.
+        book.paired=version==3;
+        if(book.paired&&book.scope==0)return {};
+        count+=book.paired?2:1;
     }else if(version!=1)return {};
     if(entries.size()!=size_t(count+1))return {};
     book.footer=meta["footer"].toString().left(80);
@@ -82,10 +85,11 @@ std::optional<Book> read_book(const QString& file){
 
 // Build an isolated publication snapshot. A duplicated page may share every
 // original layer ID with the master, so remap the entire master graph first.
-doc::Document Workspace::compose_page(int index,int master,int scope,int position,int total,int start) const {
+doc::Document Workspace::compose_page(int index,int master,int scope,int position,int total,int start,int alternate) const {
     auto out=page(index)->doc_.snapshot();
-    if(master<0 || index==master || (scope==1 && position==1) ||
-       (scope==2 && position%2==0) || (scope==3 && position%2==1))return out;
+    if((scope==1 && position==1) ||
+       (scope==2 && position%2==0) || (scope==3 && position%2==1))master=alternate;
+    if(master<0||index==master)return out;
     const auto& original=page(master)->doc_;
     std::optional<doc::Document> converted;
     const auto target=color::ColorManager::profile_from_name(out.icc_profile_name);
@@ -140,29 +144,33 @@ doc::Document Workspace::compose_page(int index,int master,int scope,int positio
     return out;
 }
 
-bool Workspace::save_book(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope){
+bool Workspace::save_book(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,int alternate){
     if(order.empty()||order.size()>max_pages)return false;
     std::vector<const doc::Document*> docs;
     for(int i:order){
-        if(i<0||i>=count()||i==master)return false;
+        if(i<0||i>=count()||i==master||i==alternate)return false;
         docs.push_back(&page(i)->doc_);
     }
     if(master>=0){
         if(master>=count()||scope<0||scope>3)return false;
         docs.push_back(&page(master)->doc_);
     }
-    return write_book(file,docs,start,footer,master>=0?scope:-1);
+    if(alternate>=0){
+        if(master<0||alternate>=count()||master==alternate||scope==0)return false;
+        docs.push_back(&page(alternate)->doc_);
+    }
+    return write_book(file,docs,start,footer,master>=0?scope:-1,alternate>=0);
 }
 
 bool Workspace::write_book(const QString& file,const std::vector<const doc::Document*>& docs,
-                           int start,const QString& footer,int scope){
-    int pages=int(docs.size())-(scope>=0?1:0);
+                           int start,const QString& footer,int scope,bool paired){
+    int pages=int(docs.size())-(paired?2:scope>=0?1:0);
     if(pages<1||pages>max_pages||scope>3)return false;
     QTemporaryDir dir;
     if(!dir.isValid())return false;
     auto temp=dir.filePath("page.ogd");
     std::map<std::string,std::vector<uint8_t>> entries;
-    QJsonObject manifest{{"version",scope>=0?2:1},{"count",pages},{"footer",footer},{"start",start}};
+    QJsonObject manifest{{"version",paired?3:scope>=0?2:1},{"count",pages},{"footer",footer},{"start",start}};
     if(scope>=0)manifest["masterScope"]=scope;
     auto meta=QJsonDocument(manifest).toJson();
     entries["book.json"]={meta.begin(),meta.end()};
@@ -243,7 +251,8 @@ bool Workspace::load_book(const QString& file){
         w->setProperty("bookFooter",book->footer);
         w->setProperty("bookStart",book->start);
     }
-    if(book->scope>=0)page(count()-1)->setProperty("masterScope",book->scope);
+    if(book->scope>=0)page(count()-(book->paired?2:1))->setProperty("masterScope",book->scope);
+    if(book->paired)page(count()-1)->setProperty("masterScope",-1);
     setCurrentIndex(first);
     home::remember(settings_,file,page(first)->doc_);
     page(first)->statusBar()->showMessage("Book opened as editable copies. Use Pages to save an updated book.",9000);
@@ -251,11 +260,11 @@ bool Workspace::load_book(const QString& file){
 }
 
 bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int start,
-                            const QString& footer,int source,int scope){
+                            const QString& footer,int source,int scope,int alternate){
     QTemporaryDir dir;
     if(!dir.isValid()||ids.empty()||ids.size()>max_pages)return false;
-    if(!save_book(dir.filePath("Source.ogbook"),ids,start,footer,source,scope)||
-       !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope))return false;
+    if(!save_book(dir.filePath("Source.ogbook"),ids,start,footer,source,scope,alternate)||
+       !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope,{},nullptr,alternate))return false;
     std::map<std::string,std::vector<uint8_t>> entries;
     QByteArray notes="OMEGA   /   Review copy\n\nReviewer, revision and date\n\n";
     for(size_t i=0;i<ids.size();++i)
@@ -264,7 +273,7 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
     QByteArray report="OMEGA   /   Artwork preflight\nCheck generated footers, final PDF and press conditions separately.\n";
     int position=0;
     for(int i:ids){
-        auto composed=compose_page(i,source,scope,++position,int(ids.size()),start);
+        auto composed=compose_page(i,source,scope,++position,int(ids.size()),start,alternate);
         auto result=prepress::PreflightEngine::run(composed);
         report+="\nPage "+QByteArray::number(position)+"   "+QByteArray::fromStdString(composed.title)
             +"   errors "+QByteArray::number(int(result.error_count()))
@@ -309,14 +318,19 @@ void Workspace::pages_dialog(){
     auto* master=new QComboBox;
     master->setObjectName("master");
     master->addItem("No master",-1);
+    auto* alternate=new QComboBox;
+    alternate->setObjectName("alternateMaster");
+    alternate->addItem("No alternate",-1);
+    alternate->setToolTip("Choose a different master for the cover or the opposite page positions.");
     auto* scope=new QComboBox;
     scope->addItems({"All pages","After cover","Odd positions","Even positions"});
     auto* links=new QHBoxLayout;
     links->addWidget(new QLabel("Linked master"));
     links->addWidget(master,1);
     links->addWidget(scope);
+    links->addWidget(alternate,1);
     layout->addLayout(links);
-    layout->addWidget(new QLabel("Overlays fit to page. Use {title}, {page}, {pages}, {folio} or {side}. The master tab is excluded."));
+    layout->addWidget(new QLabel("Alternate covers remaining positions. Master fields include {title}, {page}, {pages}, {folio} and {side}."));
     auto* list=new QListWidget;
     list->setDragDropMode(QAbstractItemView::InternalMove);
     list->setDefaultDropAction(Qt::MoveAction);
@@ -324,9 +338,13 @@ void Workspace::pages_dialog(){
     for(int i=0;i<count();++i){
         auto* w=page(i);
         master->addItem(QString("%1   %2").arg(i+1).arg(tabText(i)),i);
+        alternate->addItem(master->itemText(i+1),i);
         if(w->property("bookGroup").toString()==group && w->property("masterScope").isValid()){
+            if(w->property("masterScope").toInt()<0)alternate->setCurrentIndex(i+1);
+            else{
             master->setCurrentIndex(i+1);
             scope->setCurrentIndex(w->property("masterScope").toInt());
+            }
         }
         const auto& doc=w->doc_;
         auto* item=new QListWidgetItem(
@@ -335,7 +353,8 @@ void Workspace::pages_dialog(){
                 .arg(doc.pixel_dimensions.height).arg(doc.root_layer_ids.size()),list);
         item->setFlags(item->flags()&~Qt::ItemIsDropEnabled);
         item->setData(Qt::UserRole,i);
-        item->setCheckState((group.isEmpty()?i==currentIndex():w->property("bookGroup").toString()==group)?Qt::Checked:Qt::Unchecked);
+        const bool selected=group.isEmpty()?i==currentIndex():w->property("bookGroup").toString()==group;
+        item->setCheckState(selected&&!w->property("masterScope").isValid()?Qt::Checked:Qt::Unchecked);
     }
     list->setCurrentRow(currentIndex());
     layout->addWidget(list);
@@ -380,11 +399,12 @@ void Workspace::pages_dialog(){
         qDeleteAll(items);
         master->setCurrentIndex(plan.value("master").toInt());
         scope->setCurrentIndex(plan.value("scope").toInt());
+        alternate->setCurrentIndex(plan.value("alternate").toInt());
         footer->setText(plan.value("footer").toString());
         start->setValue(plan.value("start").toInt());
         for(int row=0;row<list->count();++row){
             auto* item=list->item(row);
-            if(item->checkState()==Qt::Checked&&item->data(Qt::UserRole)!=master->currentData()){
+            if(item->checkState()==Qt::Checked&&item->data(Qt::UserRole)!=master->currentData()&&item->data(Qt::UserRole)!=alternate->currentData()){
                 list->setCurrentRow(row);
                 break;
             }
@@ -406,15 +426,20 @@ void Workspace::pages_dialog(){
             rows.append(item->data(Qt::UserRole).toInt()*2+int(item->checkState()==Qt::Checked));
         }
         QVariantMap value{{"tabs",identity},{"rows",rows},{"master",master->currentIndex()},
-                          {"scope",scope->currentIndex()},{"footer",footer->text()},{"start",start->value()}};
+                          {"alternate",alternate->currentIndex()},{"scope",scope->currentIndex()},{"footer",footer->text()},{"start",start->value()}};
         for(int i=0;i<count();++i)
             if(page(i)==owner||(!group.isEmpty()&&page(i)->property("bookGroup").toString()==group))
                 page(i)->setProperty("proofPlan",value);
     };
     auto* summary=new QLabel;
-    auto order=[list,master]{
+    auto other=[&]{
+        int alt=alternate->currentData().toInt();
+        int src=master->currentData().toInt();
+        return src>=0&&scope->currentIndex()>0&&alt!=src?alt:-1;
+    };
+    auto order=[&]{
         std::vector<int> ids;
-        for(int i=0;i<list->count();++i)if(list->item(i)->checkState()==Qt::Checked && list->item(i)->data(Qt::UserRole)!=master->currentData())
+        for(int i=0;i<list->count();++i)if(list->item(i)->checkState()==Qt::Checked && list->item(i)->data(Qt::UserRole)!=master->currentData() && list->item(i)->data(Qt::UserRole).toInt()!=other())
             ids.push_back(list->item(i)->data(Qt::UserRole).toInt());
         return ids;
     };
@@ -423,6 +448,13 @@ void Workspace::pages_dialog(){
         QSignalBlocker guard(list);
         const int source=master->currentData().toInt();
         scope->setEnabled(source>=0);
+        alternate->setEnabled(source>=0&&scope->currentIndex()>0);
+        alternate->setToolTip(scope->currentIndex()==1?"Alternate appears on the cover":
+            scope->currentIndex()==2?"Alternate appears on even positions":
+            scope->currentIndex()==3?"Alternate appears on odd positions":"Choose After cover, Odd or Even to enable an alternate");
+        if(alternate->currentIndex()>0&&alternate->currentIndex()==master->currentIndex()){
+            QSignalBlocker block(alternate);alternate->setCurrentIndex(0);
+        }
         int position=0,total=int(order().size());
         auto first=total?tabText(order().front()):QString{};
         summary->setText(total?QString("%1 selected").arg(total):"Select pages");
@@ -433,8 +465,9 @@ void Workspace::pages_dialog(){
         for(int row=0;row<list->count();++row){
             auto* item=list->item(row);
             const int i=item->data(Qt::UserRole).toInt();
-            item->setHidden(i==source);
-            if(i==source)continue;
+            if(i==source||i==other())item->setCheckState(Qt::Unchecked);
+            item->setHidden(i==source||i==other());
+            if(item->isHidden())continue;
             auto label=item->text().section("     ",1);
             item->setText(QString("%1     %2").arg(++visible,2,10,QChar('0')).arg(label));
             const bool included=item->checkState()==Qt::Checked;
@@ -443,9 +476,9 @@ void Workspace::pages_dialog(){
                 .arg(included?QString("Output page %1 of %2").arg(position).arg(total):"Excluded from output"));
             const bool linked=source>=0&&included;
             const QString key=linked?QString("%1/%2/%3/%4/%5").arg(source).arg(scope->currentIndex())
-                .arg(position).arg(total).arg(start->value()):QStringLiteral("base");
+                .arg(position).arg(total).arg(start->value())+"/"+QString::number(other()):QStringLiteral("base");
             if(item->data(Qt::UserRole+1)==key)continue;
-            auto art=linked?artwork_preview(compose_page(i,source,scope->currentIndex(),position,total,start->value()),120)
+            auto art=linked?artwork_preview(compose_page(i,source,scope->currentIndex(),position,total,start->value(),other()),120)
                            :artwork_preview(page(i)->doc_,120);
             item->setIcon(art);
             item->setData(Qt::UserRole+1,key);
@@ -456,6 +489,7 @@ void Workspace::pages_dialog(){
         if(list->currentItem()&&list->currentItem()->isHidden())list->setCurrentRow(-1);
     });
     connect(scope,&QComboBox::currentIndexChanged,&d,update);
+    connect(alternate,&QComboBox::currentIndexChanged,&d,update);
     connect(start,&QSpinBox::valueChanged,&d,update);
     connect(list->model(),&QAbstractItemModel::rowsMoved,&d,update);
     connect(list,&QListWidget::itemChanged,&d,update);
@@ -468,7 +502,7 @@ void Workspace::pages_dialog(){
         QStringList problems;
         int number=0;
         for(int i:ids){
-            auto doc=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++number,int(ids.size()),start->value());
+            auto doc=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++number,int(ids.size()),start->value(),other());
             for(auto line:text_warnings(doc,true))problems<<QString("Page %1 · ").arg(number)+line;
         }
         return confirm_text(&d,problems);
@@ -479,7 +513,7 @@ void Workspace::pages_dialog(){
         QStringList report;
         int pos=0,errors=0,warnings=0;
         for(int i:ids){
-            auto art=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++pos,int(ids.size()),start->value());
+            auto art=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++pos,int(ids.size()),start->value(),other());
             auto result=prepress::PreflightEngine::run(art);
             errors+=int(result.error_count());warnings+=int(result.warning_count());
             report<<QString("PAGE %1    /    %2    /    %3 errors, %4 warnings").arg(pos).arg(QString::fromStdString(art.title))
@@ -515,7 +549,7 @@ void Workspace::pages_dialog(){
         auto path=choose_output(&d,"Include editable layers, hidden content, proof and feedback sheet",
             "Review.zip","zip");
         if(path.isEmpty())return;
-        if(!review_pack(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex()))
+        if(!review_pack(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex(),other()))
             QMessageBox::warning(&d,"Review","Could not build the review package. Check file permissions and the 256 MiB limit.");
         else{owner->statusBar()->showMessage("Review package saved locally. Includes editable source files.",7000);d.accept();}
     });
@@ -529,7 +563,7 @@ void Workspace::pages_dialog(){
             "Press.zip","zip");
         if(path.isEmpty())return;
         bool cancelled=false;
-        if(!publish(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex(),profile,&cancelled)){
+        if(!publish(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex(),profile,&cancelled,other())){
             if(cancelled)return;
             QMessageBox::warning(&d,"PDF/X-4","Export failed. Check CMYK profile, artwork, output permissions and 256 MiB limit.");
             return;
@@ -560,8 +594,8 @@ void Workspace::pages_dialog(){
            (owner->property("bookDigest").toByteArray().isEmpty()||book_digest(path)!=owner->property("bookDigest").toByteArray())))){
             QMessageBox::warning(&d,"Save stopped","This book is busy or changed on disk. Save under another name.");return;
         }
-        bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode)
-                   :save_book(path,ids,start->value(),footer->text(),source,mode);
+        bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode,{},nullptr,other())
+                   :save_book(path,ids,start->value(),footer->text(),source,mode,other());
         if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not save the book. Limit 256 MiB.");return;}
         if(pdf)remember();
         if(!pdf){
@@ -570,6 +604,7 @@ void Workspace::pages_dialog(){
             const auto digest=book_digest(path);
             const auto key=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
             auto* masterTab=source<0?nullptr:page(source);
+            auto* alternateTab=other()<0?nullptr:page(other());
             std::vector<MainWindow*> ordered;
             for(int i:ids){
                 auto* original=page(i);
@@ -581,6 +616,7 @@ void Workspace::pages_dialog(){
                 }else ordered.push_back(original);
             }
             if(masterTab)ordered.push_back(masterTab);
+            if(alternateTab)ordered.push_back(alternateTab);
             // The workspace order is the order Pages will see on its next visit.
             // Detach excluded tabs without discarding their edits.
             if(!group.isEmpty())for(int i=0;i<count();++i){
@@ -599,7 +635,7 @@ void Workspace::pages_dialog(){
                 w->setProperty("bookGroup",key);
                 w->setProperty("bookFile",path);
                 w->setProperty("bookDigest",digest);
-                w->setProperty("masterScope",w==masterTab?QVariant(mode):QVariant());
+                w->setProperty("masterScope",w==masterTab?QVariant(mode):w==alternateTab?QVariant(-1):QVariant());
                 w->setProperty("bookFooter",footer->text());
                 w->setProperty("bookStart",start->value());
                 if(w->current_path_.empty()){
@@ -651,6 +687,13 @@ bool Workspace::book_test(const QString& file){
     if(first.layers.at(first.root_layer_ids.back()).text.text_utf8!="Issue 1"||
        compose_page(previous+1,previous+2,2,2,2,0).layers.size()!=page(previous+1)->doc_.layers.size())return false;
     page(previous+2)->setProperty("masterScope",QVariant());
+    while(count()>previous)close_tab(count()-1);
+    setCurrentIndex(1);
+    if(!save_book(file,{1,1},0,"",0,2,2)||!load_book(file)||count()!=previous+4)return false;
+    if(page(previous+2)->property("masterScope").toInt()!=2||page(previous+3)->property("masterScope").toInt()!=-1)return false;
+    auto even=compose_page(previous+1,previous+2,2,2,2,0,previous+3);
+    if(!even.validate_invariants()||even.layers.size()!=before+page(2)->doc_.layers.size())return false;
+    for(int i=previous+2;i<previous+4;++i)page(i)->setProperty("masterScope",QVariant());
     while(count()>previous)close_tab(count()-1);
     setCurrentIndex(1);
     if(!save_book(file,{2,1,2},7,"Studio"))return false;

@@ -21,14 +21,14 @@ class Workspace final : public QTabWidget {
     void pages_dialog();
     void publication_dialog();
     bool publication_test(const QString& folder);
-    static bool write_book(const QString&,const std::vector<const doc::Document*>&,int,const QString&,int);
+    static bool write_book(const QString&,const std::vector<const doc::Document*>&,int,const QString&,int,bool paired=false);
     bool book_test(const QString& file);
-    bool review_pack(const QString& path,const std::vector<int>& ids,int start,const QString& footer,int source,int scope);
+    bool review_pack(const QString& path,const std::vector<int>& ids,int start,const QString& footer,int source,int scope,int alternate=-1);
     void open_book();
     bool load_book(const QString& file);
-    doc::Document compose_page(int index, int master, int scope, int position, int total, int start) const;
-    bool publish(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0, const QString& profile={}, bool* cancelled=nullptr);
-    bool save_book(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0);
+    doc::Document compose_page(int index, int master, int scope, int position, int total, int start,int alternate=-1) const;
+    bool publish(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0, const QString& profile={}, bool* cancelled=nullptr,int alternate=-1);
+    bool save_book(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0,int alternate=-1);
 public:
     void welcome();
     bool open_file(const QString& file);
