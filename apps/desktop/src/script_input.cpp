@@ -70,14 +70,14 @@ void edit_typing_words(QWidget* parent,int language){
     QDialog dlg(parent);
     dlg.setWindowTitle("My spellings");
     QVBoxLayout box(&dlg);
-    auto* intro=new QLabel("Enter a Roman key and one word per line. Your entries take priority on this device. "
+    auto* intro=new QLabel("Enter one Roman key followed by up to eight words per line. Your entries take priority on this device. "
                            "Delete a line to restore the built-in spelling.");
     intro->setWordWrap(true);
     box.addWidget(intro);
     auto* tabs=new QTabWidget;
     box.addWidget(tabs);
     QSettings settings;
-    const QString samples[]={"meitei ꯃꯤꯇꯩ","bhalo ভাল","hindi हिंदी"};
+    const QString samples[]={"mm ꯃꯩꯇꯩ ꯃꯌꯦꯛ","ny শুভ নববর্ষ","hello आपका स्वागत है"};
     for(int i=0;i<3;++i){
         auto* edit=new QPlainTextEdit(settings.value(storageKey(i)).toString());
         edit->setPlaceholderText("Example    "+samples[i]);
@@ -437,7 +437,7 @@ public:
             settings.sync();
             if(settings.status()==QSettings::NoError)typing::setWords(data,id);
             else QMessageBox::warning(this,"My spellings","Could not save the shortcut.");
-        })->setEnabled(id>=0&&cursor.hasSelection()&&source.size()<=48&&!source.contains('\n'));
+        })->setEnabled(id>=0&&cursor.hasSelection()&&source.size()<=96&&!source.contains('\n'));
         auto toggle=[&](QString title,bool& value,QString key){
             auto* a=menu.addAction(title);
             a->setCheckable(true);a->setChecked(value);
@@ -501,7 +501,10 @@ private:
         int last=begin;
         while(last>0&&block[last-1].isSpace())--last;
 
-        choices_=typing::suggest(id,roman_,block.mid(begin,end-begin),block.left(last).right(128));
+        QTextCursor prefix(document());
+        prefix.setPosition(cursor.block().position()+last);
+        prefix.setPosition(std::max(0,prefix.position()-2048),QTextCursor::KeepAnchor);
+        choices_=typing::suggest(id,roman_,block.mid(begin,end-begin),prefix.selectedText());
         if(choices_.isEmpty())return;
         auto reason=choices_.front().reason;
         reading_->setText(scripts[id].name+"\n"+(roman_.isEmpty()?reason:roman_.left(14)));
@@ -574,6 +577,7 @@ private:
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->matches(QKeySequence::Undo)||key->matches(QKeySequence::Redo)||
                (key->key()==Qt::Key_E&&key->modifiers()==Qt::ControlModifier)||
+               (key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_0 && !roman_.isEmpty()) ||
                (key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_M && mode_->currentIndex()==1 && !roman_.isEmpty()) ||
                (key->modifiers()==Qt::AltModifier && key->key()>=Qt::Key_1 && key->key()<=Qt::Key_3 && !choices_.isEmpty()) ||
                (key->key()==Qt::Key_Space && key->modifiers()==Qt::ControlModifier && mode_->currentIndex()>0) ||
@@ -617,6 +621,13 @@ private:
     void keyPressEvent(QKeyEvent* e) override {
         if(e->key()==Qt::Key_Shift||e->key()==Qt::Key_Alt||e->key()==Qt::Key_Control||
            e->key()==Qt::Key_Meta||e->key()==Qt::Key_AltGr)return;
+        if(e->modifiers()==Qt::AltModifier && e->key()==Qt::Key_0 && !roman_.isEmpty()){
+            choices_={{roman_,"Roman"}};
+            from_=start_;
+            until_=textCursor().position();
+            choose(0);
+            return;
+        }
         if(e->modifiers()==Qt::AltModifier && e->key()==Qt::Key_M &&
            mode_->currentIndex()==1 && !roman_.isEmpty()){
             auto reading=typing::mayekReading(roman_);
@@ -801,6 +812,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
                 font.setStyleName(face.styleName());
             }
             font.setPixelSize(px);
+            font.setLetterSpacing(QFont::AbsoluteSpacing,style.tracking_em*px);
             field->setFont(font);
             field->setProperty("face",path);
         }
@@ -923,6 +935,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     auto hint=[this]{
         int id=typing_language_->currentIndex()-1;
         QString example=id<0?"System keyboard":QString("Try %1 → %2").arg(scripts[id].example,convert(scripts[id].example,id));
+        if(id>=0)example+="   Alt+0  Keep Roman";
         if(id==0)example+="   Alt+M  Mayek AI reading";
         statusBar()->showMessage("Editing  ·  "+example+"   Ctrl+E  Tools   F6  Language   Ctrl+Enter  Done   Esc  Cancel");
     };

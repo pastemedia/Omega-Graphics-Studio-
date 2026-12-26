@@ -479,7 +479,7 @@ void MainWindow::update_context(){
             auto* field=context_->findChild<QDoubleSpinBox*>("typeField"+QString::number(i));
             QSignalBlocker block(field);
             field->setEnabled(enabled||i==0);
-            if(!enabled&&i==0)field->setValue(new_type_size_);
+            if(!enabled)field->setValue(i==0?new_type_size_:i==1?0.:1.25);
             if(enabled)field->setValue(i==0?l->text.font_size_px:i==1?l->text.tracking_em:l->text.leading_multiplier);
         }
         bool editing=canvas_->findChild<QWidget*>("canvasText")!=nullptr;

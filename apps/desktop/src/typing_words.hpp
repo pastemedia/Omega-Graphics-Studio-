@@ -171,6 +171,25 @@ phanek ꯐꯅꯦꯛ
 che ꯆꯦ
 irabot ꯏꯔꯥꯕꯠ
 lan ꯂꯥꯟ
+maiyek ꯃꯌꯦꯛ
+meitey,meite,meiteei ꯃꯩꯇꯩ
+imfal,emphal ꯏꯝꯐꯥꯜ
+laireek ꯂꯥꯏꯔꯤꯛ
+eema ꯏꯃꯥ
+keithal,kheithel ꯀꯩꯊꯦꯜ
+laireeba ꯂꯥꯏꯔꯤꯕ
+lairiksang ꯂꯥꯏꯔꯤꯛꯁꯪ
+lairikshang ꯂꯥꯏꯔꯤꯛꯁꯪ
+tamliba ꯇꯝꯂꯤꯕ
+tambiba ꯇꯝꯕꯤꯕ
+oija,oja ꯑꯣꯖꯥ
+thabal ꯊꯥꯕꯜ
+chongba ꯆꯣꯡꯕ
+nongma ꯅꯣꯡꯃ
+nongthang ꯅꯣꯡꯊꯥꯡ
+nungaiba ꯅꯨꯡꯉꯥꯏꯕ
+sanaleibak ꯁꯅꯥꯂꯩꯕꯥꯛ
+andro ꯑꯟꯗ꯭ꯔꯣ
 )words",
 R"words(
 bangla,baanglaa,bangala বাংলা bhasha boi
@@ -417,6 +436,17 @@ thikana ঠিকানা
 binamulye বিনামূল্যে
 bikel বিকেল
 sondhya সন্ধ্যা
+pohela,poila পহেলা
+nababarsa নববর্ষ
+sampadana সম্পাদনা
+prachchhad প্রচ্ছদ
+suchipatra সূচিপত্র
+shongskoron সংস্করণ
+sangeet সংগীত
+sahitto সাহিত্য
+kormoshala কর্মশালা
+chitrokola চিত্রকলা
+pathagar পাঠাগার
 )words",
 R"words(
 hindi,hindii हिन्दी bhasha
@@ -687,6 +717,15 @@ karyashala कार्यशाला
 pramanpatra प्रमाणपत्र
 puraskar पुरस्कार
 dopahar दोपहर
+sangit संगीत
+sampadan संपादन
+avaran आवरण
+vishaysuchi विषयसूची
+chitrakala चित्रकला
+sahitya साहित्य
+kalakar कलाकार
+mahatva महत्व
+prastuti प्रस्तुति
 )words"
 };
 }

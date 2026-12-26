@@ -150,16 +150,18 @@ QString validateWords(QString data,int id){
         ++n;
         auto pair=line.simplified().split(' ');
         if(line.trimmed().isEmpty())continue;
-        if(pair.size()!=2||pair[0].size()>40||pair[1].size()>48||
+        if(pair.size()<2||pair.size()>9||pair[0].size()>40||pair.mid(1).join(" ").size()>96||
            !std::all_of(pair[0].begin(),pair[0].end(),asciiLetter))
-            return QString("Line %1 needs a Roman key and one word.").arg(n);
+            return QString("Line %1 needs a Roman key and one to eight words (96 characters maximum).").arg(n);
         if(seen.contains(pair[0].toLower()))return QString("Duplicate key on line %1.").arg(n);
         seen.insert(pair[0].toLower());
-        if(!pair[1].front().isLetter())return QString("Start the spelling with a letter on line %1.").arg(n);
-        for(QChar c:pair[1]){
-            if(c.unicode()==0x200c||c.unicode()==0x200d)continue;
-            if(c.script()!=script[id]||(!c.isLetter()&&!c.isMark()))
-                return QString("Check the %1 spelling on line %2.").arg(scripts[id].name).arg(n);
+        for(const auto& word:pair.mid(1)){
+            if(!word.front().isLetter())return QString("Start the spelling with a letter on line %1.").arg(n);
+            for(QChar c:word){
+                if(c.unicode()==0x200c||c.unicode()==0x200d)continue;
+                if(c.script()!=script[id]||(!c.isLetter()&&!c.isMark()))
+                    return QString("Check the %1 spelling on line %2.").arg(scripts[id].name).arg(n);
+            }
         }
     }
     return {};
@@ -168,7 +170,15 @@ QString validateWords(QString data,int id){
 void setWords(QString data,int id){
     Dictionary d;
     if(!data.isEmpty()&&!validateWords(data,id).isEmpty())data.clear();
-    data+='\n'+QString::fromUtf8(words[id]);
+    for(const auto& line:data.split('\n',Qt::SkipEmptyParts)){
+        auto fields=line.simplified().split(' ');
+        if(fields.size()<2)continue;
+        auto key=fields.takeFirst().toLower();
+        auto text=fields.join(' ').normalized(QString::NormalizationForm_C);
+        d.preferred.insert(key,text);
+        d.entries.append(Entry{key,text,{}});
+    }
+    data=QString::fromUtf8(words[id]);
     for(const auto& line:data.split('\n',Qt::SkipEmptyParts)){
         auto fields=line.simplified().split(' ');
         if(fields.size()<2)continue;
@@ -268,17 +278,18 @@ static QString derivedWord(const Dictionary& d,QStringView key,int id){
     if(key.size()<4||key.size()>48)return {};
     struct Suffix { QString roman, written; };
     static const QList<Suffix> endings[3]={
-        {{"singgi","ꯁꯤꯡꯒꯤ"},{"sing","ꯁꯤꯡ"},{"gi","ꯒꯤ"},{"ki","ꯀꯤ"},{"da","ꯗ"},
+        {{"singdagi","ꯁꯤꯡꯗꯒꯤ"},{"singda","ꯁꯤꯡꯗ"},{"singbu","ꯁꯤꯡꯕꯨ"},{"dagi","ꯗꯒꯤ"},
+         {"singgi","ꯁꯤꯡꯒꯤ"},{"sing","ꯁꯤꯡ"},{"gi","ꯒꯤ"},{"ki","ꯀꯤ"},{"da","ꯗ"},
          {"ta","ꯇ"},{"bu","ꯕꯨ"},{"pu","ꯄꯨ"},{"pa","ꯄ"},{"ba","ꯕ"},{"na","ꯅ"}},
-        {{"gulor","গুলোর"},{"gulo","গুলো"},{"guli","গুলি"},{"der","দের"},{"ke","কে"},
+        {{"guloke","গুলোকে"},{"gulote","গুলোতে"},{"gulir","গুলির"},{"gulor","গুলোর"},{"gulo","গুলো"},{"guli","গুলি"},{"der","দের"},{"ke","কে"},
          {"ra","রা"},{"ta","টা"},{"ti","টি"},{"er","ের"},{"r","র"}},
-        {{"wala","वाला"},{"wali","वाली"},{"wale","वाले"},{"kar","कार"},{"pan","पन"}}
+        {{"vaala","वाला"},{"vaali","वाली"},{"vaale","वाले"},{"wala","वाला"},{"wali","वाली"},{"wale","वाले"},{"kar","कार"},{"pan","पन"}}
     };
     for(const auto& tail:endings[id]){
         const auto size=key.size()-tail.roman.size();
         if(size<3||!key.endsWith(tail.roman))continue;
         auto stem=d.preferred.constFind(key.left(size).toString());
-        if(stem==d.preferred.cend())continue;
+        if(stem==d.preferred.cend()||stem.value().contains(' '))continue;
         if(id==1){
             const auto last=stem.value().back();
             const bool vowel=last.isMark()||QStringView(u"অআইঈউঊঋএঐওঔ").contains(last);
@@ -289,9 +300,9 @@ static QString derivedWord(const Dictionary& d,QStringView key,int id){
     // Join two known roots without accidentally adding a linking virama.
     for(qsizetype i=key.size()-3;i>=4;--i){
         auto stem=d.preferred.constFind(key.left(i).toString());
-        if(stem==d.preferred.cend())continue;
+        if(stem==d.preferred.cend()||stem.value().contains(' '))continue;
         auto tail=d.preferred.constFind(key.sliced(i).toString());
-        if(tail!=d.preferred.cend())return stem.value()+tail.value();
+        if(tail!=d.preferred.cend()&&!tail.value().contains(' '))return stem.value()+tail.value();
     }
     return {};
 }
@@ -385,10 +396,35 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
         {"आप सभी को","हार्दिक शुभकामनाएँ"},{"आप सभी का स्वागत","है"},{"पुस्तक मेले","में"},
         {"আমি বাংলা","ভালোবাসি"},{"আমাদের বিয়ের","অনুষ্ঠানে"},{"শুভ জন্মদিন","বন্ধু"},
         {"आप कैसे","हैं"},{"तुम कैसे","हो"},{"आप सभी","का"},{"आप सभी का","स्वागत है"},
+        {"ꯁꯨꯃꯥꯡ","ꯂꯤꯂꯥ"},{"ꯂꯥꯏꯔꯤꯛ","ꯑꯃ"},{"ꯈꯨꯃꯟ","ꯂꯝꯄꯥꯛ"},
+        {"শুভ","নববর্ষ"},{"বাংলা ভাষা","ও সাহিত্য"},{"সকলকে","স্বাগতম"},{"বইমেলা","উপলক্ষে"},
+        {"संगीत","संध्या"},{"नव वर्ष","की शुभकामनाएँ"},{"प्रवेश","निःशुल्क"},{"हार्दिक","स्वागत"},
         {"आपका स्वागत","है"},{"वार्षिक समारोह","में"},{"शुभ विवाह","के अवसर पर"}
     };
     for(auto& pair:phrases)if(detectScript(pair.first)==id&&(previous==pair.first||previous.endsWith(" "+pair.first)))
         context.prepend(pair.second);
+    // Rank continuations in this layer by context length, frequency, then recency.
+    const auto tokens=previous.right(2048).split(' ',Qt::SkipEmptyParts);
+    struct History {int count=0,last=0; bool pair=false;};
+    QHash<QString,History> counts;
+    QString recent;
+    int best=0,lastMatch=-1;
+    for(int i=int(tokens.size())-3;i>=0;--i){
+        if(tokens[i]!=tokens.last()||detectScript(tokens[i])!=id)continue;
+        const auto& next=tokens[i+1];
+        if(next.size()>48||detectScript(next)!=id||!next.front().isLetter()||
+           !std::all_of(next.begin(),next.end(),[script=next.front().script()](QChar c){
+               return c.script()==script&&(c.isLetter()||c.isMark());
+           }))continue;
+        auto& history=counts[next];
+        if(!history.count)history.last=i;
+        if(i>0&&tokens[i-1]==tokens[tokens.size()-2])history.pair=true;
+        int score=++history.count+(history.pair?2048:0);
+        if(score>best||(score==best&&history.last>lastMatch)){
+            recent=next;best=score;lastMatch=history.last;
+        }
+    }
+    if(!recent.isEmpty())context.prepend(recent);
     QList<Choice> output;
     auto add=[&](QString text,QString reason){
         if(text.isEmpty()||text==displayed||output.size()>=3)return;
@@ -396,7 +432,7 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
         output.append(Choice{text,reason});
     };
     if(roman.isEmpty()&&displayed.isEmpty()){
-        for(auto word:context)add(word,"Next");
+        for(auto word:context)add(word,word==recent?"In layer":"Next");
         return output;
     }
     const bool native=roman.isEmpty();
@@ -416,7 +452,7 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
         else if(key.startsWith(query)){
             int score=context.contains(e.text)?1:10+int(key.size()-query.size());
             matches.append({score,e.text,"Complete"});
-        }else if(!known&&query.size()>=3){
+        }else if(!known&&query.size()>=3&&!e.text.contains(' ')){
             const int limit=query.size()>=7?2:1;
             const int edits=distance(query,key,limit);
             if(edits<=limit)matches.append({25+10*edits+(key.front()!=query.front()),e.text,"Spelling"});
@@ -491,7 +527,16 @@ bool checkEngine(){
     auto native=suggest(2,{},"नमसते",{});
     if(native.isEmpty()||native.front().word!="नमस्ते")return false;
     if(validateWords("test wrong",2).isEmpty()||validateWords("same घर\nsame राम",2).isEmpty())return false;
-    setWords("hindi हिंदी",2);
+    if(!first(2,"","कला","नई कला पुरानी किताब नई")||
+       !first(2,"","कला","नई कला नई कला पुरानी किताब नई किताब फिर नई")||
+       !first(2,"","कला","यह नई कला नई किताब नई किताब यह नई")||
+       !first(1,"","মেলা","বই মেলা বই")||
+       !first(0,"","ꯂꯥꯏꯔꯤꯛ","ꯃꯩꯇꯩ ꯂꯥꯏꯔꯤꯛ ꯃꯩꯇꯩ")||
+       validateWords("abc राम বাংলা",2).isEmpty()||
+       validateWords("abc घर घर घर घर घर घर घर घर घर",2).isEmpty()||
+       convert(u"boigulote",1)!="বইগুলোতে"||convert(u"lairiksingda",0)!="ꯂꯥꯏꯔꯤꯛꯁꯤꯡꯗ")return false;
+    setWords("hindi हिंदी\nhello आपका स्वागत है",2);
+    if(convert(u"hello",2)!="आपका स्वागत है")return false;
     bool personal=convert(u"hindi",2)=="हिंदी";
     setWords({},2);
     if(mayekReading("2026")!="꯲꯰꯲꯶"||mayekReading("k")!="ꯀ"||mayekReading("kang")!="ꯀꯪ"||mayekReading("kaing")!="ꯀꯥꯏꯪ"||mayekReading("khwaai")!="ꯈ꯭ꯋꯥꯏ"||

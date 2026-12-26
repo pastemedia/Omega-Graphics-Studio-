@@ -132,7 +132,23 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
     preview.setFixedSize(226,296);
     preview.setAlignment(Qt::AlignCenter);
     preview.setAccessibleName("Live page preview");
-    textLayout.addWidget(&preview);
+    QVBoxLayout previewPanel;
+    textLayout.addLayout(&previewPanel);
+    previewPanel.addWidget(&preview);
+    QFormLayout paragraph;
+    previewPanel.addLayout(&paragraph);
+    QDoubleSpinBox leading;
+    leading.setRange(.1,10);leading.setSingleStep(.05);
+    leading.setValue(text.leading_multiplier);
+    paragraph.addRow("Leading",&leading);
+    QComboBox alignment;
+    alignment.addItems({"Left","Centre","Right","Justify"});
+    alignment.setCurrentIndex(int(text.align));
+    paragraph.addRow("Alignment",&alignment);
+    QPushButton balance("Balance headline");
+    balance.setToolTip("Split a single headline at a space to make two lines of similar width.");
+    previewPanel.addWidget(&balance);
+    previewPanel.addStretch();
     QPlainTextEdit content; load_ink(content,text);
     // The page preview carries the artwork colours. Keep the editing surface
     // readable in either theme without modifying the stored character runs.
@@ -151,6 +167,42 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
     QDoubleSpinBox size, spacing;
     size.setRange(1,4096); size.setSuffix(" px"); size.setValue(text.font_size_px);
     spacing.setRange(-0.5,2); spacing.setSingleStep(0.02); spacing.setValue(text.tracking_em);
+    auto allowBalance=[&]{
+        const auto title=content.toPlainText();
+        bool space=false;
+        for(int i=1;i+1<title.size()&&!space;++i)
+            space=title[i]==' '&&!title[i-1].isSpace()&&!title[i+1].isSpace();
+        balance.setEnabled(title.size()<=256&&!title.contains('\n')&&space&&title.count(' ')<=40);
+    };
+    connect(&content,&QPlainTextEdit::textChanged,&dlg,allowBalance);
+    allowBalance();
+    connect(&balance,&QPushButton::clicked,&dlg,[&]{
+        auto title=content.toPlainText();
+        doc::Layer probe;
+        probe.common.kind=doc::LayerKind::Text;
+        probe.text=text;
+        probe.text.layout_mode=doc::TextLayoutMode::Point;
+        probe.text.font_size_px=size.value();
+        probe.text.tracking_em=spacing.value();
+        auto width=[&](QString part){
+            probe.text.text_utf8=part.trimmed().toStdString();
+            return object_box(doc_,probe).w;
+        };
+        int split=-1;
+        double best=0;
+        for(int i=1;i+1<title.size();++i){
+            if(title[i]!=' '||title[i-1].isSpace()||title[i+1].isSpace())continue;
+            double delta=std::abs(width(title.left(i))-width(title.mid(i+1)));
+            if(split<0||delta<best){best=delta;split=i;}
+        }
+        if(split<0)return;
+        auto cursor=content.textCursor();
+        cursor.setPosition(split);
+        cursor.setPosition(split+1,QTextCursor::KeepAnchor);
+        cursor.insertBlock();
+        content.setTextCursor(cursor);
+        content.setFocus();
+    });
     QComboBox families;
     families.setMaximumWidth(350);
     auto addFont=[&](const QString& path){
@@ -206,8 +258,8 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
             const auto& style=preset.value();
             size.setValue(style.character.font_size_px);
             spacing.setValue(style.character.tracking_em);
-            text.leading_multiplier=style.character.leading_multiplier;
-            text.align=style.paragraph.align;
+            leading.setValue(style.character.leading_multiplier);
+            alignment.setCurrentIndex(int(style.paragraph.align));
             text.column_count=style.paragraph.column_count;
             text.column_gap_px=style.paragraph.column_gap_px;
         });
@@ -240,6 +292,8 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
         auto candidate=text;
         store_ink(content,candidate);
         candidate.tracking_em=spacing.value();
+        candidate.leading_multiplier=leading.value();
+        candidate.align=static_cast<decltype(candidate.align)>(alignment.currentIndex());
         candidate.font_size_px=size.value();
         if(fit.currentIndex()==1&&text.layout_mode==doc::TextLayoutMode::Point){
             candidate.layout_mode=doc::TextLayoutMode::Frame;
@@ -324,6 +378,8 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
     connect(&fit,&QComboBox::currentIndexChanged,&dlg,changed);
     connect(&size,&QDoubleSpinBox::valueChanged,&dlg,changed);
     connect(&spacing,&QDoubleSpinBox::valueChanged,&dlg,changed);
+    connect(&leading,&QDoubleSpinBox::valueChanged,&dlg,changed);
+    connect(&alignment,&QComboBox::currentIndexChanged,&dlg,changed);
     connect(&font,&QPushButton::clicked,&dlg,changed);
     connect(&families,&QComboBox::activated,&dlg,changed);
     prepare();

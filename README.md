@@ -2,6 +2,14 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Multilingual lettering in 0.5.0
+
+- Press **T**, click the canvas and use **F6** to change scripts. Press **Alt+0** before the space to restore the Roman letters you typed. Try a name or acronym inside a Hindi sentence.
+- **My spellings** accepts phrases. Try `mm ꯃꯩꯇꯩ ꯃꯌꯦꯛ`, `ny শুভ নববর্ষ` or `hello आपका स्वागत है` in the corresponding tab. Each shortcut accepts up to eight words and 96 UTF-16 units.
+- Next-word suggestions check the preceding 2,048 UTF-16 units of the active layer, including earlier lines. They favour matching two-word contexts, frequent continuations and recent uses. No separate prediction history is saved.
+- In **Edit text**, adjust leading and alignment alongside the preview. **Balance headline** replaces one ordinary space with a line break using the shaped widths of both lines. Use a single line up to 256 characters with at most 40 spaces. Check the overlap warning before applying.
+- Search **regional** in the template gallery for Mayek workshop, Bengali New Year and Hindi music evening. Each design has editable text and vector shapes.
+
 ## Live colour and Mask studio in 0.4.0
 
 Select a single unlocked raster in Layers. Commands are available from Studio, the selection toolbar and Ctrl+K.
@@ -42,7 +50,7 @@ Select a single unlocked raster in Layers. Commands are available from Studio, t
 - Press **F1**, search for Mayek, Bengali or Hindi and try the lesson in a separate tab. In Gallery, search for বিয়ে, समारोह or ꯃꯌꯦꯛ.
 - While typing, use **Ctrl+E** or right-click for Writing tools. Colour a selection, change the layer font or size, or fit it to the page. Selected colours are stored with the editable layer. Older versions can lose these colours on save.
 - Paste literally, then select words and use **Convert selected text** for a preview. Bengali-script Manipuri conversion is experimental and can be lossy. It does not translate Bengali. Verify names and endings. Use **System keyboard** for literal acronyms. Turn off **Native digits** for 0123. Optional script detection switches input for single-script native pastes. F6 overrides it.
-- Underlines flag possible spelling errors, repetitions and a few agreement patterns. Right-click a marked word to inspect the suggestion. Phrase prediction covers a small set of common contexts. Review suggestions before using them. Select one word and choose **Remember selected spelling** to teach a shortcut on this device.
+- Underlines flag possible spelling errors, repetitions and a few agreement patterns. Right-click a marked word to inspect the suggestion. Phrase prediction covers a small set of common contexts. Review suggestions before using them. Select a word or phrase and choose **Remember selected spelling** to teach a shortcut on this device.
 - **Ctrl+H** searches the current tab or all open tabs, including masters. Preview changes before confirming. Locked layers are skipped. Undo each affected layer in its tab. A single-page export warning can open Fit or Wrap when the affected text can be edited.
 - While editing point text, a separate local recovery copy updates about half a second after input starts, subject to disk speed. After a crash choose **Include draft** or **Last committed**. A normal finish or Escape clears the draft. OS input still in composition and changes since the last write may be lost. Save explicitly.
 
@@ -63,7 +71,7 @@ Press **T**, choose **Meitei Mayek**, **Bengali** or **Hindi** in the Text toolb
 - Type `mei` in Meitei Mayek. Press **Tab** to accept the first choice. Press **Space** after ꯃꯩꯇꯩ to see common followers including ꯃꯌꯦꯛ. A space keeps the current spelling.
 - Click a suggestion or press **Alt+1**, **Alt+2** or **Alt+3**. Check `banlga` in Bengali or `namatse` in Hindi. Suggestions can correct a swapped pair of letters without changing the text until you choose one.
 - Press **Ctrl+Space** at the end of a word to request suggestions. This works on existing Unicode text with the matching language selected. **F8** toggles hints for the current edit. The system keyboard stays under your operating system’s control.
-- Choose **My spellings** in the Text toolbar. Enter one key and word per line, for example `meitei ꯃꯤꯇꯩ` or `hindi हिंदी` on the corresponding tab. Save to give your spelling priority. Remove the line and save to restore the default. These explicit preferences stay in local app settings, separate from your project.
+- Choose **My spellings** in the Text toolbar. Enter one key followed by a word or phrase per line, for example `meitei ꯃꯤꯇꯩ` or `hindi हिंदी` on the corresponding tab. Save to give your spelling priority. Remove the line and save to restore the default. These explicit preferences stay in local app settings, separate from your project.
 - The offline dictionary includes over 600 entries. It uses prefixes, common word pairs, stem and suffix rules, vowel variants and bounded edit distance. Coverage varies by language. Check names and unfamiliar words before printing. Use the system keyboard for precise native spelling.
 
 **Enter** adds a line. **Ctrl+Enter** or **Done** commits an editable text layer. **Esc** cancels. Click existing point text to replace it or move the caret to revise a word. Alt-click to start another layer over it. Undo after committing reverses the whole edit. Finish typing before switching documents. Draft recovery covers on-canvas point text.

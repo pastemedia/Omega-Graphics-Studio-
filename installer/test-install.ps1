@@ -12,7 +12,7 @@ if ((Test-Path $appId) -or (Test-Path "$key.Document") -or (Test-Path "$key.Book
 $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 & $compiler /Qp "$PSScriptRoot\omega_graphics_studio.iss"
 if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }
-$setup = Get-Item "$output\OmegaGraphicsStudio-0.4.0-win-x64-offline.exe"
+$setup = Get-Item "$output\OmegaGraphicsStudio-0.5.0-win-x64-offline.exe"
 function Invoke-CheckedProgram([string]$file, [string]$arguments) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -NoNewWindow -Wait
     if ($process.ExitCode -ne 0) { throw "$file returned $($process.ExitCode)" }

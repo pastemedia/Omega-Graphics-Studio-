@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "studio_art.hpp"
+#include <cmath>
 #include "omega/tools/vector_shapes.hpp"
 #include "omega/typography/text_shaper.hpp"
 #include "omega/compositor/compositor.hpp"
 #include "omega/render/qpainter_backend.hpp"
 
 #include <QPainter>
-#include <cmath>
 #include <random>
 
 namespace omega::ui {
@@ -172,12 +172,52 @@ doc::Document catalogue_art(int index,int palette,int variant){
         Artwork a{doc::Document::create_from_physical(
             index==10?"Birthday party":index==11?"Cafe menu":index==12?"Workshop certificate":index==13?"Market day":
             index==14?"Bengali wedding":index==15?"Hindi annual programme":index==16?"Mayek book cover":index==17?"Loktak journal":
-            index==18?"Handloom market":index==19?"Tea label":"Bilingual book fair",
+            index==18?"Handloom market":index==19?"Tea label":index==20?"Bilingual book fair":
+            index==21?"Mayek workshop":index==22?"Bengali New Year":"Hindi music evening",
             index==12?PhysicalSize{1800,1240,PhysicalUnit::Pixels}:PhysicalSize{1240,1754,PhysicalUnit::Pixels},300,300)};
         constexpr unsigned navy=0x172643,coral=0xf76647,gold=0xffc740,cream=0xfff4de,green=0x135748;
         a.layer("Paper");
         a.box(0,0,index==12?1800:1240,index==12?1240:1754,index==10?navy:cream);
-        if(index==17){
+        if(index==21){
+            a.layer("Indigo");a.box(0,0,1240,1754,navy);
+            a.type("SCRIPT   /   01",88,148,48,gold);
+            a.type("ꯃꯩꯇꯩ ꯃꯌꯦꯛ",84,383,159,cream);
+            const char* letters[]={"ꯀ","ꯁ","ꯂ","ꯃ","ꯄ","ꯅ","ꯆ","ꯇ","ꯈ"};
+            for(int j=0;j<9;++j){
+                int x=95+(j%3)*357,y=480+(j/3)*312;
+                a.layer("Tile");a.box(x,y,335,290,j%4==0?gold:cream);
+                a.type(letters[j],x+91,y+210,181,navy);
+            }
+            a.type("MEITEI MAYEK",93,1540,77,cream);
+            a.type("Lettering workshop",96,1635,57,gold);
+        }else if(index==22){
+            constexpr unsigned vermilion=0xc42e20;
+            a.type("BENGALI NEW YEAR",93,155,55,vermilion);
+            a.layer("Sun");a.oval(620,729,900,900,vermilion);
+            for(int j=0;j<24;++j){
+                double angle=j*3.14159265/12;
+                a.oval(620+496*std::cos(angle),729+496*std::sin(angle),48,48,green);
+            }
+            a.oval(620,729,690,690,gold);
+            for(int j=0;j<12;++j){
+                double angle=j*3.14159265/6;
+                a.oval(620+220*std::cos(angle),729+220*std::sin(angle),190,190,vermilion);
+            }
+            a.oval(620,729,310,310,cream);a.oval(620,729,180,180,green);
+            a.type("শুভ নববর্ষ",98,1500,188,vermilion);
+            a.type("পহেলা বৈশাখ",102,1630,79,green);
+        }else if(index==23){
+            constexpr unsigned night=0x371637;
+            a.layer("Dusk");a.box(0,0,1240,1754,night);
+            a.layer("Resonance");
+            for(int j=0;j<8;++j)a.oval(620,1110,1100-128*j,1100-128*j,j%2?night:coral);
+            for(int j=0;j<5;++j){
+                int x=500+j*60;
+                a.box(x,490,6,1000,gold);a.oval(x+3,490,27,27,gold);
+            }
+            a.type("MUSIC   /   LIVE",90,139,49,gold);
+            a.type("संगीत संध्या",85,370,165,cream);
+        }else if(index==17){
             a.layer("Lake at dawn");a.box(0,0,1240,1754,0xf6deb0);
             a.oval(831,680,550,550,0xed643f);
             for(int j=0;j<7;++j)a.box(550,700+j*37,560,5+j*2,0xf6deb0);

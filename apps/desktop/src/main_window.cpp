@@ -511,7 +511,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.4.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.5.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1952,6 +1952,10 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     auto typeWord=[&](QString word){
         for(QChar c:word)key(c.toUpper().unicode(),QString(c));
     };
+    typeWord("Omega");
+    key(Qt::Key_0,"0",Qt::AltModifier);
+    if(inlineText->toPlainText()!="Omega")return false;
+    inlineText->selectAll();
     typeWord("meitei");
     key(Qt::Key_Z,{},Qt::ControlModifier);
     typeWord("i");
