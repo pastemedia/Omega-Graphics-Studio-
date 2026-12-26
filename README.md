@@ -2,6 +2,15 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Precision drawing in 0.3.0
+
+- **Pen (P)** — click for corners or drag for paired Bézier handles. Hold Shift for 15° angles. Backspace removes the last point. Enter or double-click finishes an open stroke. Shift+Enter or clicking the first point closes a shape with at least three anchors. Escape discards the draft.
+- **Node Edit (A)** — select a visible, unlocked vector layer. Use Next contour to cycle through subpaths and paths. Shift-click anchors to add or remove them from the selection. Drag to preview, release to commit, or press Escape to cancel the drag.
+- **Precision** — press Enter with one anchor selected for document coordinates in pixels, mm or points. Arrow keys move selected anchors or Move tool objects by 1 px, Shift by 10 px and Alt by 0.1 px. Ctrl-drag anchors to lock one axis. Alt bypasses anchor snapping. Shift constrains a handle angle and Alt mirrors the opposite handle during the drag.
+- **Node toolbar** — Smooth creates tangent handles. Corner clears handles. Insert splits the following segment at parameter 0.5. Delete removes selected anchors. Path offers select all, centre alignment on either axis, reversal, opening or closing and the Bézier inspector. Opening removes the closing segment. Fill and stroke are shared across a compound path. Reversing a contour can change nonzero fill winding.
+- **Navigation** — Ctrl+2 frames selected artwork. Mouse-wheel zoom follows the pointer. On devices delivering pixel deltas, scroll pans and Ctrl-scroll zooms. Space-drag and middle-drag pan.
+- **Practice** — draw three points with P, dragging the second. Press Enter, then A. Pick the first anchor and press Insert. Press Enter to adjust its position, then Ctrl+Z to undo the move. Use Ctrl+2 to inspect the curve.
+
 ## Studio Home and project protection in 0.2.0
 
 - Click **Home** or press **Ctrl+Alt+Home** for editable starters, recent files and pinned projects. Search by name or folder. Preview images and paths are stored locally. Remove clears an entry from Home without deleting the project. Drag local .ogd or .ogbook files onto the workspace to open them.

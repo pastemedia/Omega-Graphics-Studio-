@@ -2,6 +2,8 @@
 #include "omega/typography/bundled_fonts.hpp"
 #include <QPlainTextEdit>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include "omega/tools/vector_shapes.hpp"
 #include "safe_output.hpp"
 #include "workspace.hpp"
 #include "staged_output.hpp"
@@ -177,10 +179,10 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     build_production();
     build_context();
     build_suite();
-    canvas_->on_curve=[this](Uuid id,doc::VectorPath path){
+    canvas_->on_curve=[this](Uuid id,std::size_t index,doc::VectorPath path){
         auto* l=doc_.find_layer(id);
-        if(!l||l->common.lock_flags||l->vector.paths.empty())return;
-        edit_layer(id,[&](auto& layer){layer.vector.paths.front()=std::move(path);},"Reshape curve");
+        if(!l||l->common.lock_flags||index>=l->vector.paths.size())return;
+        edit_layer(id,[&](auto& layer){layer.vector.paths[index]=std::move(path);},"Reshape curve");
     };
     canvas_->on_edit_text=[this](Uuid id){ edit_type({},id); };
     for (auto* dock : {vector_dock_,char_dock_,para_dock_,preflight_dock_,colour_dock_,
@@ -422,6 +424,14 @@ void MainWindow::build_menus_and_bars() {
     auto* view_menu = menuBar()->addMenu("&View");
     view_menu->addAction("Zoom &In", [this] { canvas_->set_zoom(canvas_->zoom() * 1.25); });
     view_menu->addAction("Zoom &Out", [this] { canvas_->set_zoom(canvas_->zoom() * 0.8); });
+    auto frameSelection=[this]{
+        auto b=canvas_->bounds();
+        if (b.empty()) {statusBar()->showMessage("Select artwork to frame.",3000);return;}
+        canvas_->set_zoom(std::min((canvas_->width()-96.)/b.w,(canvas_->height()-96.)/b.h));
+        canvas_->centre_on({b.x+b.w*.5,b.y+b.h*.5});
+    };
+    view_menu->addAction("Zoom to selection",QKeySequence("Ctrl+2"),this,frameSelection);
+    commands_.push_back({"Zoom to selection","View",frameSelection});
     view_menu->addAction("&Reset View", [this] { canvas_->reset_view(); });
     view_menu->addSeparator();
     auto* act_split = view_menu->addAction("Develop &Split View (Before/After)");
@@ -498,7 +508,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.2.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.3.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1836,6 +1846,72 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         if(!commands.dispatch(copy,std::make_unique<ProfileEdit>(std::move(next),false),false)||
            copy.revision==rev||copy.icc_profile_name!="Display P3"||
            !stack.undo(copy)||copy.icc_profile_name!=initial||!stack.redo(copy)||copy.icc_profile_name!="Display P3")return false;
+    }
+    // Exercise the real Qt pointer and keyboard handlers on a disposable document.
+    {
+        auto copy=doc_.snapshot();
+        history::UndoStack stack;
+        history::CommandDispatcher commands(stack);
+        CanvasViewportWidget probe(copy,commands);
+        probe.set_snap_enabled(false);
+        probe.set_active_tool(ActiveTool::Pen);
+        auto mouse=[&](QEvent::Type type,double x,double y,Qt::KeyboardModifiers mods={}){
+            auto p=probe.canvas_position({x,y});
+            QMouseEvent e(type,p,p,type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton,
+                          type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton,mods);
+            QApplication::sendEvent(&probe,&e);
+        };
+        auto key=[&](int k,Qt::KeyboardModifiers mods={}){
+            QKeyEvent e(QEvent::KeyPress,k,mods);
+            QApplication::sendEvent(&probe,&e);
+        };
+        auto click=[&](double x,double y,Qt::KeyboardModifiers mods={}){
+            mouse(QEvent::MouseButtonPress,x,y,mods);
+            mouse(QEvent::MouseButtonRelease,x,y,mods);
+        };
+        mouse(QEvent::MouseButtonPress,100,100);
+        mouse(QEvent::MouseMove,150,140);
+        mouse(QEvent::MouseButtonRelease,150,140);
+        click(300,100);
+        click(400,300);
+        key(Qt::Key_Backspace);
+        key(Qt::Key_Return);
+        auto id=probe.selected_layer();
+        if(!id || !copy.layers.contains(*id))return false;
+        auto& paths=copy.layers.at(*id).vector.paths;
+        if(paths.size()!=1 || paths[0].fill || !paths[0].stroke || paths[0].segments.size()!=2 ||
+           paths[0].segments[1].cmd!=doc::PathCmd::CubicTo)return false;
+        int commits=0;
+        probe.on_curve=[&](Uuid layer,size_t index,doc::VectorPath path){
+            copy.layers.at(layer).vector.paths.at(index)=std::move(path);
+            ++commits;
+        };
+        probe.set_active_tool(ActiveTool::NodeEdit);
+        click(100,100);
+        click(300,100,Qt::ShiftModifier);
+        key(Qt::Key_Right,Qt::ShiftModifier);
+        auto near=[](double a,double b){return std::abs(a-b)<1.e-6;};
+        if(commits!=1 || !near(paths[0].segments[0].x1,110) ||
+           !near(paths[0].segments[1].x3,310) || !near(paths[0].segments[1].x1,160))return false;
+        mouse(QEvent::MouseButtonPress,110,100);
+        mouse(QEvent::MouseMove,150,110);
+        key(Qt::Key_Escape);
+        mouse(QEvent::MouseButtonRelease,150,110);
+        if(commits!=1)return false;
+        key(Qt::Key_Escape);
+        click(110,100);
+        key(Qt::Key_Insert);
+        if(commits!=2 || paths[0].segments.size()!=3)return false;
+        key(Qt::Key_Delete);
+        if(commits!=3 || paths[0].segments.size()!=2)return false;
+        paths.push_back(tools::make_rectangle({200,200,300,200}));
+        probe.edit_nodes(CanvasViewportWidget::NodeAction::Next);
+        probe.edit_nodes(CanvasViewportWidget::NodeAction::All);
+        key(Qt::Key_Up);
+        if(commits!=4 || !near(paths[1].segments[0].y1,199) || !near(paths[0].segments[0].y1,100))return false;
+        copy.layers.at(*id).common.lock_flags=doc::LockPixels;
+        key(Qt::Key_Left);
+        if(commits!=4)return false;
     }
     if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests() || !suite_tests()) return false;
     if (height()>1000 || width()>1540) return false;

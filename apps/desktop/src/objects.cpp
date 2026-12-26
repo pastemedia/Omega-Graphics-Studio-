@@ -125,6 +125,7 @@ std::vector<Uuid> CanvasViewportWidget::objects()const{
     return result;
 }
 void CanvasViewportWidget::select_objects(std::vector<Uuid> ids){
+    if (ids.empty() || selected_layer_id_!=ids.back()) reset_nodes();
     selected_layer_id_.reset();
     if(!ids.empty()){selected_layer_id_=ids.back();ids.pop_back();}
     extra_=std::move(ids);
@@ -389,6 +390,37 @@ void MainWindow::build_context(){
         });
     }
     section("crop");
+    context_->addAction("Finish open",this,[this]{canvas_->finish_pen_path();});
+    context_->addAction("Close path",this,[this]{canvas_->finish_pen_path(true);});
+    context_->addAction("Cancel",this,[this]{canvas_->cancel_pen_path();});
+    section("pen");
+    using N=CanvasViewportWidget::NodeAction;
+    auto control=[this](const char* name,N action,const char* tip){
+        context_->addAction(name,this,[this,action]{canvas_->edit_nodes(action);})->setToolTip(tip);
+    };
+    control("Position…",N::Position,"Enter exact coordinates for one anchor (Enter)");
+    control("Smooth",N::Smooth,"Create tangent handles at selected anchors");
+    control("Corner",N::Corner,"Remove the selected anchors’ handles");
+    control("Split",N::Split,"Insert a node halfway along the next segment (Insert)");
+    control("Remove",N::Remove,"Delete selected anchors (Delete)");
+    auto* more=new QToolButton;
+    more->setText("Path");
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto* menu=new QMenu(more);
+    more->setMenu(menu);
+    context_->addWidget(more);
+    auto item=[this,menu](const char* name,N action){
+        menu->addAction(name,this,[this,action]{canvas_->edit_nodes(action);});
+    };
+    item("Select all anchors",N::All);
+    item("Align on vertical axis",N::AlignX);
+    item("Align on horizontal axis",N::AlignY);
+    menu->addSeparator();
+    item("Reverse direction",N::Reverse);
+    item("Open or close contour",N::Toggle);
+    menu->addAction("Bézier inspector…",this,&MainWindow::bezier_lab);
+    control("Next contour",N::Next,"Cycle through all contours and paths on this layer");
+    section("nodes");
     auto* guide=new QLabel;
     guide->setStyleSheet("padding:0 10px; color:#9994d9;");
     tool_hint_=guide;context_->addWidget(guide);
@@ -418,7 +450,10 @@ void MainWindow::update_context(){
     }
     QString section,hint;
     if(tool==T::Move)section="object";
-    else if(tool==T::NodeEdit)hint="Drag white anchors or turquoise curve handles on the first path. Release to commit.";
+    else if(tool==T::NodeEdit){
+        section="nodes";
+        hint=active&&!active->vector.paths.empty()?"Shift-click to select more":"Select a vector layer";
+    }
     else if(tool==T::Text){section="type";hint="Click to type · Ctrl+Enter to finish";}
     else if(tool==T::Shape){section="shape";hint="Shift-drag for equal sides";}
     else if((tool>=T::SelectRect&&tool<=T::MagicWand)||(tool>=T::Lasso&&tool<=T::SelectBrush))section="selection";
@@ -427,7 +462,7 @@ void MainWindow::update_context(){
         hint=tool==T::CloneStamp||tool==T::Heal?"Alt-click to sample   ·   Click to apply":
              tool==T::Patch?"Drag from source to destination":"[  ]   Adjust brush size";
     }else if(tool==T::Crop){section="crop";hint="Drag to frame · Enter applies";}
-    else if(tool==T::Pen)hint="Click to add points   ·   Enter to finish";
+    else if(tool==T::Pen){section="pen";hint="Drag for curves   ·   Shift locks angles   ·   Click first point to close";}
     else if(tool==T::Eyedropper)hint="Click the artwork to sample a colour";
     else if(tool==T::Dimension)hint="Drag to measure in pixels and millimetres";
     else if(tool==T::Zoom||tool==T::Hand)hint="Ctrl+0   Fit page";

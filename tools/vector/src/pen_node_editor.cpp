@@ -108,6 +108,61 @@ EditableBezierPath from_vector_path(const doc::VectorPath& path) {
     return out;
 }
 
+std::vector<ContourRange> contours(const doc::VectorPath& path) {
+    std::vector<ContourRange> ranges;
+    for (std::size_t i=0; i<path.segments.size(); ++i) {
+        if (path.segments[i].cmd == doc::PathCmd::MoveTo) {
+            if (!ranges.empty()) ranges.back().end=i;
+            ranges.push_back({i,path.segments.size()});
+        }
+    }
+    return ranges;
+}
+
+EditableBezierPath read_contour(const doc::VectorPath& path, ContourRange range) {
+    if (range.first>=range.end || range.end>path.segments.size()) return {};
+    doc::VectorPath part;
+    part.segments.assign(path.segments.begin()+std::ptrdiff_t(range.first),path.segments.begin()+std::ptrdiff_t(range.end));
+    part.stroke=path.stroke;
+    part.fill=path.fill;
+    return from_vector_path(part);
+}
+
+void replace_contour(doc::VectorPath& path, ContourRange range, const EditableBezierPath& edit) {
+    if (range.first>=range.end || range.end>path.segments.size() || edit.nodes.empty()) return;
+    const auto part=to_vector_path(edit);
+    auto& v=path.segments;
+    auto pos=v.erase(v.begin()+std::ptrdiff_t(range.first),v.begin()+std::ptrdiff_t(range.end));
+    v.insert(pos,part.segments.begin(),part.segments.end());
+}
+
+void reverse_curve(EditableBezierPath& path) {
+    std::reverse(path.nodes.begin(),path.nodes.end());
+    for (auto& n:path.nodes) std::swap(n.handle_in,n.handle_out);
+}
+
+void sculpt_node(EditableBezierPath& path, std::size_t i, bool smooth) {
+    const auto count=path.nodes.size();
+    if (i>=count || count<2) return;
+    auto& n=path.nodes[i];
+    n.handle_in.reset();
+    n.handle_out.reset();
+    n.mode=HandleMode::Cusp;
+    if (!smooth) return;
+    auto a=(!i && !path.closed) ? n.anchor : path.nodes[(i+count-1)%count].anchor;
+    auto b=(i+1==count && !path.closed) ? n.anchor : path.nodes[(i+1)%count].anchor;
+    const double len=std::hypot(b.x-a.x,b.y-a.y);
+    if (len<1e-9) return;
+    const double dx=(b.x-a.x)/len,dy=(b.y-a.y)/len;
+    auto arm=[&](DocumentCoord p,double sign){
+        double d=sign*std::hypot(p.x-n.anchor.x,p.y-n.anchor.y)/3.;
+        return DocumentCoord{n.anchor.x+d*dx,n.anchor.y+d*dy};
+    };
+    if (i || path.closed) n.handle_in=arm(a,-1);
+    if (i+1<count || path.closed) n.handle_out=arm(b,1);
+    n.mode=HandleMode::Smooth;
+}
+
 void PenTool::begin() {
     current_ = EditableBezierPath{};
 }
@@ -221,6 +276,13 @@ bool NodeEditor::insert_node_at(EditableBezierPath& path, std::size_t seg_index,
     const DocumentCoord p1 = a.handle_out.value_or(p0);
     const DocumentCoord p3 = b.anchor;
     const DocumentCoord p2 = b.handle_in.value_or(p3);
+
+    if (!a.handle_out && !b.handle_in) {
+        BezierNode point;
+        point.anchor=lerp_pt(p0,p3,ct);
+        path.nodes.insert(path.nodes.begin()+std::ptrdiff_t(seg_index)+1,point);
+        return true;
+    }
 
     // Exact De Casteljau cubic subdivision
     const DocumentCoord p01 = lerp_pt(p0, p1, ct);

@@ -17,6 +17,7 @@
 #include <QWidget>
 #include <functional>
 #include <optional>
+#include <set>
 
 namespace omega::ui {
 
@@ -70,7 +71,7 @@ public:
     void fit_page();
     void centre_on(DocumentCoord point);
     std::function<void(Uuid)> on_edit_text;
-    std::function<void(Uuid,doc::VectorPath)> on_curve;
+    std::function<void(Uuid,std::size_t,doc::VectorPath)> on_curve;
     void zoom_at(double level, QPointF anchor);
     std::function<void(DocumentCoord,std::optional<Uuid>)> on_add_text;
     std::optional<Uuid> editing_text;
@@ -104,7 +105,9 @@ public:
     void reset_document_state();
     void clear_selection();
     [[nodiscard]] bool has_selection() const noexcept;
-    void finish_pen_path();
+    enum class NodeAction { Next, All, Smooth, Corner, Split, Remove, Reverse, Toggle, Position, AlignX, AlignY, Nudge };
+    void edit_nodes(NodeAction action, double dx=0, double dy=0);
+    void finish_pen_path(bool closed=false);
     void cancel_pen_path();
 
     [[nodiscard]] double zoom() const noexcept { return viewport_.zoom; }
@@ -178,10 +181,17 @@ private:
     bool drawing_shape_ = false;
 
     bool pen_active_ = false;
-    tools::PenTool pen_tool_;
+    bool pen_drag_=false;
     tools::EditableBezierPath pen_preview_{};
     std::optional<std::size_t> dragging_node_idx_;
-    doc::VectorPath node_preview_;
+    std::set<std::size_t> chosen_;
+    std::size_t path_index_=0, contour_index_=0;
+    tools::EditableBezierPath node_preview_, node_start_;
+    doc::Revision drag_revision_{};
+    void commit_nodes(const tools::EditableBezierPath& edit);
+    void reset_nodes();
+    void drag_node(DocumentCoord point, Qt::KeyboardModifiers modifiers);
+    std::optional<tools::ContourRange> active_range(const doc::Layer& layer) const;
     Uuid node_layer_{};
     int node_part_=0;
     bool node_changed_=false;
