@@ -335,7 +335,7 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
     JsonValue manifest = JsonValue::make_object();
     manifest["format"] = "omega-ogd";
     manifest["schema_version"] = static_cast<uint64_t>(doc.schema_version);
-    manifest["app_version"] = "0.1.0";
+    manifest["app_version"] = OMEGA_APP_VERSION;
     JsonValue files_obj = JsonValue::make_object();
     for (const auto& [name, data] : entries) {
         JsonValue info = JsonValue::make_object();

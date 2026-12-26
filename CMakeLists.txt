@@ -248,6 +248,7 @@ add_library(omega_formats STATIC
     formats/src/document_exporter.cpp
 )
 target_include_directories(omega_formats PUBLIC formats/include)
+target_compile_definitions(omega_formats PRIVATE OMEGA_APP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(omega_formats PUBLIC omega_document omega_color omega_compositor omega_prepress omega_render_software PNG::PNG ZLIB::ZLIB)
 if(OMEGA_HAS_JPEG)
     target_compile_definitions(omega_formats PUBLIC OMEGA_HAS_JPEG=1)

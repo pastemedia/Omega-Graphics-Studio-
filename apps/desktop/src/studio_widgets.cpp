@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "studio_widgets.hpp"
 #include <QMouseEvent>
+#include <QShortcut>
 
 #include <QLabel>
 #include <QPainter>
@@ -147,6 +148,14 @@ CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> comma
     connect(search_edit_, &QLineEdit::returnPressed, this, [this] { execute_selected(); });
     connect(list_widget_, &QListWidget::itemActivated, this, [this] { execute_selected(); });
 
+    for(auto key:{Qt::Key_Down,Qt::Key_Up}){
+        auto* move=new QShortcut(QKeySequence(key),search_edit_);
+        move->setContext(Qt::WidgetShortcut);
+        connect(move,&QShortcut::activated,this,[this,key]{
+            if(list_widget_->count())list_widget_->setCurrentRow(
+                std::clamp(list_widget_->currentRow()+(key==Qt::Key_Down?1:-1),0,list_widget_->count()-1));
+        });
+    }
     apply_filter(QString{});
     search_edit_->setFocus();
 }
@@ -164,9 +173,13 @@ void CommandPaletteDialog::apply_filter(const QString& query) {
         }
     }
     if(!list_widget_->count()){
-        auto* hint=new QListWidgetItem("No matches · Try F1 for the walkthrough",list_widget_);
-        hint->setFlags(Qt::NoItemFlags);
-        return;
+        for(std::size_t i=0;i<commands_.size();++i){
+            if(commands_[i].label=="First design walkthrough"){
+                filtered_indices_.push_back(i);
+                list_widget_->addItem("No matches · Open first design walkthrough  ↵");
+                break;
+            }
+        }
     }
     if (list_widget_->count() > 0) {
         list_widget_->setCurrentRow(0);

@@ -334,12 +334,22 @@ void Workspace::pages_dialog(){
             item->setCheckState(n%2?Qt::Checked:Qt::Unchecked);
             list->addItem(item);
         }
-        qDeleteAll(items);list->setCurrentRow(0);
+        qDeleteAll(items);
         master->setCurrentIndex(plan.value("master").toInt());
         scope->setCurrentIndex(plan.value("scope").toInt());
         footer->setText(plan.value("footer").toString());
         start->setValue(plan.value("start").toInt());
-        layout->addWidget(resetPlan);
+        for(int row=0;row<list->count();++row){
+            auto* item=list->item(row);
+            if(item->checkState()==Qt::Checked&&item->data(Qt::UserRole)!=master->currentData()){
+                list->setCurrentRow(row);
+                break;
+            }
+        }
+        auto* planRow=new QHBoxLayout;
+        planRow->addWidget(new QLabel("Last proof layout · Choose Save book to keep it after closing."),1);
+        planRow->addWidget(resetPlan);
+        layout->addLayout(planRow);
         connect(resetPlan,&QPushButton::clicked,&d,[&]{
             for(int i=0;i<count();++i)if(page(i)->property("proofPlan")==plan)page(i)->setProperty("proofPlan",{});
             d.reject();
@@ -384,9 +394,13 @@ void Workspace::pages_dialog(){
             if(i==source)continue;
             auto label=item->text().section("     ",1);
             item->setText(QString("%1     %2").arg(++visible,2,10,QChar('0')).arg(label));
-            const bool linked=source>=0&&item->checkState()==Qt::Checked;
+            const bool included=item->checkState()==Qt::Checked;
+            if(included)++position;
+            item->setToolTip(QString("Source tab %1 · %2").arg(i+1)
+                .arg(included?QString("Output page %1 of %2").arg(position).arg(total):"Excluded from output"));
+            const bool linked=source>=0&&included;
             const QString key=linked?QString("%1/%2/%3/%4/%5").arg(source).arg(scope->currentIndex())
-                .arg(++position).arg(total).arg(start->value()):QStringLiteral("base");
+                .arg(position).arg(total).arg(start->value()):QStringLiteral("base");
             if(item->data(Qt::UserRole+1)==key)continue;
             auto art=linked?artwork_preview(compose_page(i,source,scope->currentIndex(),position,total,start->value()),120)
                            :artwork_preview(page(i)->doc_,120);

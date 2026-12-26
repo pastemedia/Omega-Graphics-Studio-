@@ -198,7 +198,7 @@ void Workspace::guide_first_design(){
     step("7   Meitei Mayek · ꯃꯩꯇꯩ ꯃꯌꯦꯛ","System keyboard starts in your usual language. Try Mayek switches to phonetic typing. Type meitei mayek on the page. Alt+M uses the Mayek AI reading of the current word. Tab chooses a suggestion. Ctrl+E opens conversion, colour and fitting. Ctrl+Enter finishes. Esc cancels.");
     step("8   Bengali · বাংলা","Type aami bangla. Press Space to see what could come next. F6 changes the language. Right-click an underline for a correction. Ctrl+Enter finishes. Esc cancels.");
     step("9   Hindi · हिन्दी हिंदी","Type namaste. Paste stays literal. Select the pasted words and press Ctrl+E to convert. Ctrl+Enter finishes. Esc cancels.");
-    step("10   Find and replace · খুঁজুন खोजें","Press Ctrl+H to search editable text in open pages. Review each match before replacing. Locked text is skipped.");
+    step("10   Find and replace text · খুঁজুন खोजें","Press Ctrl+H to search editable text in open pages. Review each match before replacing. Locked text is skipped.");
     QLabel detail;
     detail.setWordWrap(true);
     detail.setMinimumHeight(95);
@@ -336,7 +336,7 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     file->addAction("Save book…",this,&Workspace::pages_dialog,QKeySequence("Ctrl+Alt+S"));
     w->findChild<QToolBar*>("Studio")->addAction("Pages",this,&Workspace::pages_dialog);
     w->commands_.push_back({"Typing lessons · Mayek ꯃꯌꯦꯛ Bengali বাংলা Hindi हिन्दी हिंदी","Help",[this]{guide_first_design();}});
-    w->commands_.push_back({"Find and replace · খুঁজুন खोजें","Edit",[this]{replace_text();}});
+    w->commands_.push_back({"Find and replace text · খুঁজুন खोजें","Edit",[this]{replace_text();}});
     w->commands_.push_back({"Pages and publishing","Book",[this]{pages_dialog();}});
     w->commands_.push_back({"Open editable book","Book",[this]{open_book();}});
     file->addAction("Save all",[this]{

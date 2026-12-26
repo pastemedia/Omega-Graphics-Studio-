@@ -1261,7 +1261,7 @@ void MainWindow::open_command_palette() {
             if(action->isSeparator()||action->menu()||!action->isVisible())continue;
             auto name=action->text().remove('&').remove("...").remove("…");
             if(name.isEmpty()||name.contains("Command Palette")||
-               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label==name;}))continue;
+               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label.section(" · ",0,0)==name;}))continue;
             entries.push_back({name,category->text().remove('&'),[action,this]{
                 if(action->isEnabled())action->trigger();
                 else statusBar()->showMessage("Select compatible artwork first.",4500);
@@ -1696,6 +1696,32 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         if(!color::ColorManager::assign_profile(next,color::ColorProfileId::DisplayP3))return false;
         history::UndoStack stack;
         history::CommandDispatcher commands(stack);
+        CanvasViewportWidget probe(copy,commands);
+        doc::Layer pixels;
+        pixels.common.kind=doc::LayerKind::Raster;
+        const auto id=pixels.common.id;
+        copy.root_layer_ids.push_back(id);
+        copy.layers.emplace(id,std::move(pixels));
+        for(auto layer:copy.root_layer_ids){
+            probe.set_selected_layer(layer);
+            auto& chosen=copy.layers.at(layer);
+            if(chosen.common.kind!=doc::LayerKind::Raster&&probe.find_target_raster_layer())return false;
+        }
+        probe.set_selected_layer(std::nullopt);
+        if(probe.find_target_raster_layer())return false;
+        probe.set_selected_layer(id);
+        if(probe.find_target_raster_layer()!=id)return false;
+        auto& target=copy.layers.at(id).common;
+        target.visible=false;
+        if(probe.find_target_raster_layer())return false;
+        target.visible=true;
+        target.lock_flags=doc::LockPixels;
+        if(probe.find_target_raster_layer())return false;
+        target.lock_flags=0;
+        target.transform.tx=10;
+        if(probe.find_target_raster_layer())return false;
+        copy.root_layer_ids.pop_back();
+        copy.layers.erase(id);
         auto rev=copy.revision;
         if(!commands.dispatch(copy,std::make_unique<ProfileEdit>(std::move(next),false),false)||
            copy.revision==rev||copy.icc_profile_name!="Display P3"||
