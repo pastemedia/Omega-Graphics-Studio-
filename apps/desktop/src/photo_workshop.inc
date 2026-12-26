@@ -73,11 +73,15 @@ struct PhotoDialog : QDialog {
     }
 };
 
-QImage corrected(const QImage& source,const PhotoStack& recipe,size_t first=0,size_t end=PhotoStack::limit,bool premultiplied=false){
+Transform2d previewMapping(const QImage& image,const QImage& proxy,QPoint origin){
+    return Transform2d::scale(double(image.width())/proxy.width(),double(image.height())/proxy.height())
+        .compose(Transform2d::translate(origin.x(),origin.y()));
+}
+QImage corrected(const QImage& source,const PhotoStack& recipe,Transform2d mapping,size_t first=0,size_t end=PhotoStack::limit,bool premultiplied=false){
     auto work=source.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
     render::RenderSurface surface(work.width(),work.height());
     std::copy_n(work.constBits(),surface.rgba8.size(),surface.rgba8.data());
-    for(size_t i=first;i<std::min(end,recipe.items.size());++i)recipe.items[i].apply(surface);
+    for(size_t i=first;i<std::min(end,recipe.items.size());++i)recipe.items[i].apply(surface,mapping);
     std::copy(surface.rgba8.begin(),surface.rgba8.end(),work.bits());
     if(premultiplied)return work;
     return work.convertToFormat(QImage::Format_RGBA8888);
@@ -155,6 +159,25 @@ void MainWindow::photo_lab(){
     field(toning,"split_shadow_sat","Shadow mix",0,100);
     field(toning,"split_highlight_hue","Light hue",0,360);
     field(toning,"split_highlight_sat","Light mix",0,100);
+    const auto mapping=previewMapping(image,d.proxy,origin);
+    const Rect2d bounds{double(origin.x()),double(origin.y()),double(image.width()),double(image.height())};
+    auto frame=original.mask.shape?original.mask.frame:bounds;
+    auto* maskPage=tab("Mask");
+    QComboBox shape;
+    shape.setObjectName("filterShape");
+    shape.setAccessibleName("Filter mask shape");
+    shape.addItems({"Full image","Ellipse","Rectangle","Linear gradient"});
+    shape.setCurrentIndex(original.mask.shape);
+    maskPage->addRow("Shape",&shape);
+    auto* cx=d.control(maskPage,"Centre X %",0,100,qRound(original.mask.cx));
+    auto* cy=d.control(maskPage,"Centre Y %",0,100,qRound(original.mask.cy));
+    auto* rx=d.control(maskPage,"Radius X %",1,150,qRound(original.mask.rx));
+    auto* ry=d.control(maskPage,"Radius Y %",1,150,qRound(original.mask.ry));
+    auto* angle=d.control(maskPage,"Angle °",-180,180,qRound(original.mask.angle));
+    auto* soft=d.control(maskPage,"Feather %",0,100,qRound(original.mask.soft));
+    QCheckBox invertMask("Invert"),overlay("Show mask");
+    invertMask.setChecked(original.mask.inverse);
+    maskPage->addRow(&invertMask,&overlay);
     auto* mix=new QFormLayout;d.right.addLayout(mix);
     QComboBox zone;zone.addItems({"All tones","Shadows","Midtones","Highlights"});
     zone.setCurrentIndex(original.zone);mix->addRow("Range",&zone);
@@ -170,7 +193,12 @@ void MainWindow::photo_lab(){
         for(auto& [k,box]:controls)j[k]=box->value();
         j["exposure_ev"]=ev->value();j["amount"]=amount->value();
         j["zone"]=zone.currentIndex();j["enabled"]=enabled.isChecked();
-        return PhotoRecipe::read(j);
+        auto step=PhotoRecipe::read(j);
+        auto& m=step.mask;
+        m.shape=shape.currentIndex();m.cx=cx->value();m.cy=cy->value();
+        m.rx=rx->value();m.ry=ry->value();m.angle=angle->value();m.soft=soft->value();
+        m.inverse=invertMask.isChecked();m.frame=frame;
+        return step;
     };
     HistogramWidget previewHistogram;
     previewHistogram.setFixedHeight(82);previewHistogram.setToolTip("Corrected preview before the mask. Transparent pixels excluded.");
@@ -192,6 +220,7 @@ void MainWindow::photo_lab(){
                     g.temperature||g.tint?"Balance":
                     g.saturation||g.vibrance?"Colour":
                     g.split_shadow_sat||g.split_highlight_sat?"Split tone":"Tone";
+                if(f.mask.shape)name+=" · Mask";
                 if(!f.enabled)name+=" · Off";
                 else if(f.zone)name+=" · "+zone.itemText(f.zone);
                 steps.addItem(QString("%1/%2   %3").arg(i+1).arg(stack.items.size()).arg(name));
@@ -203,7 +232,13 @@ void MainWindow::photo_lab(){
             add.setEnabled(stack.items.size()<PhotoStack::limit);
             duplicate.setEnabled(add.isEnabled());
         }
-        auto output=corrected(input,stack,active);
+        const auto& mask=stack.items[active].mask;
+        const bool masking=tabs.currentIndex()==3;
+        for(auto* control:{cx,cy,rx,ry,angle,soft})
+            control->parentWidget()->setEnabled(mask.shape&&!(mask.shape==3&&(control==ry||control==soft)));
+        invertMask.setEnabled(mask.shape!=0);overlay.setEnabled(mask.shape!=0);
+        const auto sample=mask.sampling(mapping);
+        auto output=corrected(input,stack,mapping,active);
         compositor::HistogramData bins;
         int white=0,black=0,total=0;
         for(int y=0;y<output.height();++y){
@@ -218,6 +253,10 @@ void MainWindow::photo_lab(){
                 bool lo=std::max({p[0],p[1],p[2]})==0;
                 white+=hi;black+=lo;
                 if(split.isChecked()&&x<output.width()/2)std::copy_n(before+4*x,4,p);
+                else if(masking&&mask.shape&&overlay.isChecked()){
+                    double blend=.65*mask.coverage(sample.map_point(x+.5,y+.5));
+                    for(int k=0;k<3;++k)p[k]=uchar(qRound(p[k]*(1-blend)+(k==0?30:235)*blend));
+                }
                 else if(clipping.isChecked()&&(hi||lo)){p[0]=hi?255:30;p[1]=45;p[2]=hi?45:255;}
             }
         }
@@ -227,12 +266,15 @@ void MainWindow::photo_lab(){
         bins.clipped_highlights_pct=100.*white/std::max(1,total);
         previewHistogram.set_histogram(bins);
         d.show_image(output);
-        d.note.setText(QString("Click neutral grey for white balance. Layer preview before masking.\nBlack %1%   ·   Clipped channels %2%   ·   Original pixels retained")
+        d.note.setText((masking?QString("Drag to place the mask. Show mask marks its area in cyan."):
+            QString("Click neutral grey for white balance. Preview before the layer mask."))+QString("\nBlack %1%   ·   Clipped channels %2%   ·   Original pixels retained")
             .arg(100.*black/std::max(1,total),0,'f',2).arg(100.*white/std::max(1,total),0,'f',2));
     };
     connect(&d.debounce,&QTimer::timeout,&d,refresh);
-    for(auto* b:{&split,&clipping,&enabled})connect(b,&QCheckBox::toggled,&d,refresh);
+    for(auto* b:{&split,&clipping,&enabled,&overlay,&invertMask})connect(b,&QCheckBox::toggled,&d,refresh);
     connect(&zone,&QComboBox::currentIndexChanged,&d,refresh);
+    connect(&shape,&QComboBox::currentIndexChanged,&d,refresh);
+    connect(&tabs,&QTabWidget::currentChanged,&d,refresh);
     auto neutral=[&](double r,double g,double b){
         if(std::min({r,g,b})<1)return;
         double scale=3/(1/r+1/g+1/b);
@@ -241,6 +283,12 @@ void MainWindow::photo_lab(){
         tabs.setCurrentIndex(1);enabled.setChecked(true);
     };
     d.view.pointer=[&](QPointF p,bool){
+        if(tabs.currentIndex()==3){
+            if(!shape.currentIndex())shape.setCurrentIndex(1);
+            cx->setValue(qRound(100*(origin.x()+p.x()*image.width()-frame.x)/frame.w));
+            cy->setValue(qRound(100*(origin.y()+p.y()*image.height()-frame.y)/frame.h));
+            return;
+        }
         auto c=input.pixelColor(int(p.x()*input.width()),int(p.y()*input.height()));
         if(c.alpha())neutral(c.red(),c.green(),c.blue());
     };
@@ -284,9 +332,14 @@ void MainWindow::photo_lab(){
     auto* row=new QHBoxLayout;d.right.addLayout(row);
     row->addWidget(&copyGrade);row->addWidget(&pasteGrade);
     pasteGrade.setEnabled(copied.has_value());
-    auto restore=[&](const PhotoRecipe& setting){
+    auto restore=[&](const PhotoRecipe& setting,bool preserveFrame=false){
         loading=true;
         params=setting.json();
+        auto m=setting.mask;
+        frame=preserveFrame&&m.shape?m.frame:bounds;
+        shape.setCurrentIndex(m.shape);cx->setValue(qRound(m.cx));cy->setValue(qRound(m.cy));
+        rx->setValue(qRound(m.rx));ry->setValue(qRound(m.ry));angle->setValue(qRound(m.angle));
+        soft->setValue(qRound(m.soft));invertMask.setChecked(m.inverse);
         for(auto& [k,box]:controls)box->setValue(qRound(params.find(k)->as_number()));
         ev->setValue(setting.grade.exposure_ev);
         amount->setValue(qRound(setting.amount));zone.setCurrentIndex(setting.zone);
@@ -297,9 +350,9 @@ void MainWindow::photo_lab(){
     };
     auto selectStep=[&](size_t index){
         active=index;
-        input=active?corrected(d.proxy,stack,0,active,true):d.proxy;
+        input=active?corrected(d.proxy,stack,mapping,0,active,true):d.proxy;
         analyse();
-        restore(stack.items.at(active));
+        restore(stack.items.at(active),true);
     };
     connect(&steps,&QComboBox::currentIndexChanged,&d,[&](int i){
         if(i<0)return;
@@ -336,7 +389,7 @@ void MainWindow::photo_lab(){
     QComboBox choices;choices.setObjectName("photoLooks");choices.setAccessibleName("Colour preset");
     choices.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     choices.setMinimumContentsLength(14);
-    choices.setToolTip("Load adjustments. Develop clarity and vignette are excluded.");
+    choices.setToolTip("Colour-only presets keep the current mask. Masked presets replace it.");
     QPushButton saveLook("Save as…"),deleteLook("Delete…");
     saveLook.setObjectName("saveLook");
     saveLook.setToolTip("Save the complete filter stack locally, even if you cancel the layer edit.");
@@ -359,6 +412,12 @@ void MainWindow::photo_lab(){
         }
         looks=std::move(next);populate(selected);
     };
+    // A colour-only look should never silently remove a local restriction.
+    auto loadLook=[&](PhotoRecipe setting){
+        const bool colourOnly=!setting.mask.shape;
+        if(colourOnly)setting.mask=recipe().mask;
+        restore(setting,colourOnly);
+    };
     connect(&choices,&QComboBox::activated,&d,[&](int i){
         auto label=choices.itemData(i);
         deleteLook.setEnabled(label.isValid());
@@ -366,14 +425,15 @@ void MainWindow::photo_lab(){
         if(label.isValid()){
             if(auto* entry=looks.find(label.toString().toStdString())){
                 if(entry->find("following")){
-                    if((stack.items.size()>1||!recipe().grade.is_identity())&&
+                    if((stack.items.size()>1||shape.currentIndex()||!recipe().grade.is_identity())&&
                        QMessageBox::question(&d,"Load stack","Replace the current filters with this saved stack?",
                        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
                     stack=PhotoStack::read(*entry);
+                    for(auto& step:stack.items)step.mask.frame=bounds;
                     selectStep(0);
-                }else restore(PhotoRecipe::read(*entry));
+                }else loadLook(PhotoRecipe::read(*entry));
             }
-        }else restore(PhotoRecipe::read(factory.at(size_t(i-1)).settings.to_json()));
+        }else loadLook(PhotoRecipe::read(factory.at(size_t(i-1)).settings.to_json()));
     });
     connect(&saveLook,&QPushButton::clicked,&d,[&]{
         auto name=QInputDialog::getText(&d,"Save colour preset",stack.items.size()>1?"Name for this filter stack":"Name on this computer",QLineEdit::Normal,
@@ -394,14 +454,14 @@ void MainWindow::photo_lab(){
     connect(&copyGrade,&QPushButton::clicked,&d,[&]{
         copied=recipe();pasteGrade.setEnabled(true);copyGrade.setText("Copied");
     });
-    connect(&pasteGrade,&QPushButton::clicked,&d,[&]{if(copied)restore(*copied);});
+    connect(&pasteGrade,&QPushButton::clicked,&d,[&]{if(copied)loadLook(*copied);});
     connect(&reset,&QPushButton::clicked,&d,[&]{restore(PhotoRecipe{});});
     refresh();
     if(d.exec()!=QDialog::Accepted)return;
     stack.items[active]=recipe();
     edit_layer(*id,[&](auto& layer){
         auto& data=layer.common.extra_metadata;
-        if(stack.items.size()==1&&stack.items.front().grade.is_identity())data.as_object().erase(PhotoRecipe::key);
+        if(stack.items.size()==1&&!stack.items.front().mask.shape&&stack.items.front().grade.is_identity())data.as_object().erase(PhotoRecipe::key);
         else data[PhotoRecipe::key]=stack.json();
     },"Live colour");
 }
@@ -629,7 +689,7 @@ void MainWindow::mask_lab(){
     };
     connect(low,&QSpinBox::valueChanged,&d,[&](int v){if(v>high->value())high->setValue(v);});
     connect(high,&QSpinBox::valueChanged,&d,[&](int v){if(v<low->value())low->setValue(v);});
-    auto preview=corrected(d.proxy,current_stack(*layer));
+    auto preview=corrected(d.proxy,current_stack(*layer),previewMapping(image,d.proxy,origin));
     auto refresh=[&]{
         sync();
         learning->setVisible(plan.source==5);

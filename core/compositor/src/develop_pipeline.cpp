@@ -215,8 +215,28 @@ HistogramData DevelopPipeline::compute_histogram(const render::RenderSurface& su
     return h;
 }
 
+Transform2d FilterMask::sampling(const Transform2d& deviceToLayer) const {
+    // Convert pixel centres to the mask's rotated, unit-radius space once per pass.
+    const auto origin=Transform2d::translate(-frame.x-frame.w*cx/100,-frame.y-frame.h*cy/100);
+    return deviceToLayer.compose(origin).compose(Transform2d::rotate(-angle*std::acos(-1.)/180))
+        .compose(Transform2d::scale(100/(frame.w*rx),100/(frame.h*ry)));
+}
+
+double FilterMask::coverage(DocumentCoord p) const {
+    if(!shape)return 1;
+    const double distance=shape==1?std::sqrt(p.x*p.x+p.y*p.y):
+                          shape==2?std::max(std::abs(p.x),std::abs(p.y)):p.x;
+    const double width=soft/100.;
+    double v=width==0?(distance<1?1.:0.):std::clamp((1-distance)/width,0.,1.);
+    if(shape==3)v=std::clamp((1-distance)*.5,0.,1.);
+    v=v*v*(3-2*v);
+    return inverse?1-v:v;
+}
+
 void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSettings& settings,
-                            float opacity, const render::RenderSurface* mask, int zone) {
+                            float opacity, const render::RenderSurface* mask, int zone,
+                            const FilterMask* spatial, Transform2d deviceToLayer) {
+    const auto sampling=spatial?spatial->sampling(deviceToLayer):Transform2d{};
     const float eff_op = clamp01(opacity);
     if (eff_op <= 0.0f || settings.is_identity() || surface.width <= 0 || surface.height <= 0) {
         return;
@@ -285,6 +305,10 @@ void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSetting
             if (a <= 0.0f) continue;
 
             float m = eff_op;
+            if(spatial){
+                m*=float(spatial->coverage(sampling.map_point(x+.5,y+.5)));
+                if(m<=0)continue;
+            }
             if (zone) {
                 const auto* p=surface.rgba8.data()+idx;
                 const double lum=std::min(1.,(54*p[0]+183*p[1]+19*p[2])/(256.*p[3]));

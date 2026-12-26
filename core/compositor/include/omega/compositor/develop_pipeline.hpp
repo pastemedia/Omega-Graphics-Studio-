@@ -5,6 +5,7 @@
 #include "omega/render/render_backend.hpp"
 
 #include <array>
+#include "omega/foundation/geometry.hpp"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -14,6 +15,15 @@
 namespace omega::compositor {
 
 // Lightroom-class non-destructive tonal, color, split-tone, and vignette parameters.
+struct FilterMask {
+    int shape=0; // none, ellipse, rectangle, linear gradient
+    double cx=50,cy=50,rx=35,ry=35,soft=30,angle=0;
+    bool inverse=false;
+    Rect2d frame{0,0,1,1};
+    Transform2d sampling(const Transform2d& deviceToLayer) const;
+    double coverage(DocumentCoord p) const;
+};
+
 struct DevelopSettings {
     double temperature = 0.0;        // -100..+100 (cool blue .. warm amber)
     double tint = 0.0;               // -100..+100 (green .. magenta)
@@ -63,7 +73,8 @@ public:
 
     // Applies DevelopSettings non-destructively over a premultiplied RGBA8 surface.
     static void apply(render::RenderSurface& surface, const DevelopSettings& settings,
-                      float opacity = 1.0f, const render::RenderSurface* mask = nullptr, int zone = 0);
+                      float opacity = 1.0f, const render::RenderSurface* mask = nullptr, int zone = 0,
+                      const FilterMask* spatial = nullptr, Transform2d deviceToLayer = {});
 };
 
 } // namespace omega::compositor

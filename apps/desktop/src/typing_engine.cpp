@@ -539,6 +539,9 @@ bool checkEngine(){
        !first(0,"mayke","ꯃꯌꯦꯛ")||!first(1,"bangl","বাংলা")||!first(2,"namas","नमस्ते"))return false;
     if(!first(2,"","स्वागत है","आप सभी का")||!first(1,"","ভালোবাসি","আমি বাংলা")||
        convert(u"chhapakhana",1)!="ছাপাখানা"||convert(u"nishulk",2)!="निःशुल्क")return false;
+    if(convert(u"thouramgi",0)!="ꯊꯧꯔꯝꯒꯤ"||convert(u"udbodhon",1)!="উদ্বোধন"||
+       convert(u"udghatan",2)!="उद्घाटन"||!first(0,"","ꯃꯇꯝ","ꯊꯧꯔꯝꯒꯤ")||
+       !first(1,"","অনুষ্ঠান","উদ্বোধন")||!first(2,"","समारोह","उद्घाटन"))return false;
     auto native=suggest(2,{},"नमसते",{});
     if(native.isEmpty()||native.front().word!="नमस्ते")return false;
     if(validateWords("test wrong",2).isEmpty()||validateWords("same घर\nsame राम",2).isEmpty())return false;

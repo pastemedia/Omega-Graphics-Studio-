@@ -2,6 +2,16 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 9
+
+**Per-filter masks** — Select a photo layer, press Ctrl+Alt+P and open Mask. Drag on the preview to place a mask. Choose an ellipse, rectangle or linear gradient. Invert the affected area or turn on Show mask to inspect coverage. Older releases ignore these masks and can apply the adjustment across the layer. Keep original files and share a rendered export with older clients.
+
+**Live node transforms** — Press A, select anchors with Shift-click and choose Path → Transform selected anchors. Compare the dashed original and cyan proposal in the dialog. Toggle the canvas outline and accept once or cancel.
+
+**Typing** — 260 additional dictionary entries cover regional names, publishing, events and everyday terms. Try thouramgi in Meitei Mayek, udbodhon in Bengali or udghatan in Hindi, followed by Space and Alt+1.
+
+[RC9 test notes and limitations](docs/RC9-acceptance.md)
+
 ## 1.0.0 release candidate 8
 
 **Find and pin commands** — Press Ctrl+K and search by name, category or script. Ctrl+D pins the highlighted result. The menu includes Pinned and Recent. Type “Meitei”, “বাংলা” or “हिन्दी”, press Enter and click the canvas.

@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QInputDialog>
+#include <QCheckBox>
 #include <QLabel>
 #include <QColorSpace>
 #include "omega/color/color_manager.hpp"
@@ -411,7 +412,13 @@ void CanvasViewportWidget::edit_nodes(NodeAction action,double dx,double dy) {
             for(auto* scale:{&sx,&sy}){scale->setValue(100);scale->setSuffix(" %");}
             angle.setSuffix("°");
             angle.setObjectName("nodeAngle");
-            form.addRow(new QLabel("Scale and rotate around the mean anchor position."));
+            QLabel preview;
+            preview.setFixedSize(314,158);
+            preview.setAccessibleName("Original and transformed contours");
+            form.addRow(&preview);
+            QCheckBox live("Show on canvas");
+            live.setChecked(true);
+            form.addRow("Pivot · mean of anchors",&live);
             form.addRow("Width",&sx);form.addRow("Height",&sy);
             form.addRow("Clockwise",&angle);
             form.addRow("Offset X (px)",&x);form.addRow("Offset Y (px)",&y);
@@ -420,24 +427,61 @@ void CanvasViewportWidget::edit_nodes(NodeAction action,double dx,double dy) {
             connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
             form.addRow(&buttons);
             const auto before=doc_.revision;
-            if (!dialog.exec() || before!=doc_.revision || id!=find_target_vector_layer()) return;
             DocumentCoord pivot{};
             for (auto i:chosen_) {auto p=world(i);pivot.x+=p.x;pivot.y+=p.y;}
             pivot.x/=double(chosen_.size());pivot.y/=double(chosen_.size());
-            const double rad=angle.value()*std::acos(-1.)/180.;
-            const double c=std::cos(rad),s=std::sin(rad);
-            auto transformPoint=[&](DocumentCoord& a){
-                auto p=xf.map_point(a.x,a.y);
-                double u=(p.x-pivot.x)*sx.value()/100.,v=(p.y-pivot.y)*sy.value()/100.;
-                auto target=inv->map_point(pivot.x+c*u-s*v+x.value(),pivot.y+s*u+c*v+y.value());
-                a={target.x,target.y};
+            const auto selected=chosen_;
+            const auto oldPath=to_qpainter_path(tools::to_vector_path(edit),xf,viewport_);
+            auto refresh=[&]{
+                auto result=edit;
+                const double rad=angle.value()*std::acos(-1.)/180.;
+                const double c=std::cos(rad),s=std::sin(rad);
+                auto transformPoint=[&](DocumentCoord& a){
+                    auto p=xf.map_point(a.x,a.y);
+                    double u=(p.x-pivot.x)*sx.value()/100.,v=(p.y-pivot.y)*sy.value()/100.;
+                    auto target=inv->map_point(pivot.x+c*u-s*v+x.value(),pivot.y+s*u+c*v+y.value());
+                    a={target.x,target.y};
+                };
+                for (auto i:selected) {
+                    auto& n=result.nodes[i];
+                    transformPoint(n.anchor);
+                    if (n.handle_in) transformPoint(*n.handle_in);
+                    if (n.handle_out) transformPoint(*n.handle_out);
+                }
+                const auto path=to_qpainter_path(tools::to_vector_path(result),xf,viewport_);
+                auto bounds=oldPath.boundingRect().united(path.boundingRect());
+                const double fit=std::min(288./std::max(1.,bounds.width()),112./std::max(1.,bounds.height()));
+                QPixmap frame(preview.size());
+                frame.fill(QColor("#171a24"));
+                QPainter painter(&frame);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(QColor("#bec6d9"));
+                painter.drawText(12,149,"Original");
+                painter.setPen(QColor("#62ebdc"));
+                painter.drawText(110,149,"Transformed");
+                painter.translate(157.,66.);
+                painter.scale(fit,fit);
+                painter.translate(-bounds.center());
+                painter.setPen(QPen(QColor("#bec6d9"),1.5/fit,Qt::DashLine));
+                painter.drawPath(oldPath);
+                painter.setPen(QPen(QColor("#62ebdc"),2./fit));
+                painter.drawPath(path);
+                painter.end();
+                preview.setPixmap(frame);
+                node_preview_=std::move(result);
+                transform_preview_=live.isChecked();
+                update();
             };
-            for (auto i:chosen_) {
-                auto& n=edit.nodes[i];
-                transformPoint(n.anchor);
-                if (n.handle_in) transformPoint(*n.handle_in);
-                if (n.handle_out) transformPoint(*n.handle_out);
-            }
+            for(auto* box:{&angle,&sx,&sy,&x,&y})
+                connect(box,&QDoubleSpinBox::valueChanged,&dialog,refresh);
+            connect(&live,&QCheckBox::toggled,&dialog,refresh);
+            refresh();
+            const int answer=dialog.exec();
+            transform_preview_=false;
+            update();
+            if(answer!=QDialog::Accepted || before!=doc_.revision || id!=find_target_vector_layer() || chosen_!=selected)return;
+            if(angle.value()==0&&sx.value()==100&&sy.value()==100&&x.value()==0&&y.value()==0)return;
+            edit=std::move(node_preview_);
         } else if (action==NodeAction::Symmetric) {
             for (auto i:chosen_) {
                 if (!edit.closed && (!i || i+1==count)) continue;
@@ -842,7 +886,7 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
             if (const auto* vl = doc_.find_layer(*vid); vl && !vl->vector.paths.empty()) {
                 const auto range=active_range(*vl);
                 if (range && vl->common.visible) {
-                    auto ed=dragging_node_idx_&&node_layer_==*vid?node_preview_:
+                    auto ed=(transform_preview_||(dragging_node_idx_&&node_layer_==*vid))?node_preview_:
                         tools::read_contour(vl->vector.paths[path_index_],*range);
                     const auto vp=tools::to_vector_path(ed);
                     p.setPen(QPen(QColor(96, 165, 250), 1.2));

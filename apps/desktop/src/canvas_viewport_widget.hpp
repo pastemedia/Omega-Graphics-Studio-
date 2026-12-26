@@ -202,6 +202,7 @@ private:
     std::set<std::size_t> chosen_;
     std::size_t path_index_=0, contour_index_=0;
     tools::EditableBezierPath node_preview_, node_start_;
+    bool transform_preview_=false;
     doc::Revision drag_revision_{};
     void commit_nodes(const tools::EditableBezierPath& edit);
     void reset_nodes();

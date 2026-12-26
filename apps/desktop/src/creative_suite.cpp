@@ -984,6 +984,8 @@ bool MainWindow::suite_tests(){
                 };
                 press("Copy settings");ev->setValue(-1);press("Paste settings");
                 press("Duplicate");ev->setValue(-1);
+                dialog->findChild<QComboBox*>("filterShape")->setCurrentIndex(1);
+                dialog->findChild<QSpinBox*>("Feather %")->setValue(42);
                 QTimer::singleShot(0,dialog,[]{
                     if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
                         input->setTextValue("ঊষা • ꯅꯣꯡ • रंग");input->accept();
@@ -1001,7 +1003,8 @@ bool MainWindow::suite_tests(){
     photo_lab();
     auto filters=current_stack(doc_.layers.at(uid));
     if(filters.items.size()!=2||filters.items[0].grade.exposure_ev!=.5||
-       filters.items[1].grade.exposure_ev!=-1||
+       filters.items[1].grade.exposure_ev!=-1||filters.items[1].mask.shape!=1||
+       filters.items.front().mask.shape||filters.items[1].mask.soft!=42||
        sourceTile!=doc_.layers.at(uid).raster.tiles.get_tile({0,0})||
        !undo_.undo(doc_)||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
     bool recalled=false;
@@ -1018,7 +1021,8 @@ bool MainWindow::suite_tests(){
                 for(auto* box:dialog->findChildren<QComboBox*>())if(box->accessibleName()=="Filter order"){
                     recalled=recalled&&box->count()==2;
                     box->setCurrentIndex(0);
-                    recalled=recalled&&exposure->value()==-1;
+                    recalled=recalled&&exposure->value()==-1&&
+                        dialog->findChild<QComboBox*>("filterShape")->currentIndex()==1;
                 }
             }
             dialog->reject();
