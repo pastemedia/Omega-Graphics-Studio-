@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
+#include "text_ink.hpp"
 #include "studio_art.hpp"
 #include "omega/prepress/pdf_writer.hpp"
 #include <QApplication>
@@ -101,6 +102,75 @@ void Workspace::welcome(){
     }
 }
 
+void Workspace::replace_text(){
+    auto* owner=page(currentIndex());
+    owner->finish_typing();
+    QDialog d(owner);
+    d.setWindowTitle("Find and replace text");
+    QVBoxLayout layout(&d);
+    QLineEdit find,replacement;
+    find.setPlaceholderText("Find in editable text");
+    replacement.setPlaceholderText("Replace with");
+    QCheckBox all("All open tabs including master pages"),exact("Match case"),whole("Whole words");
+    QListWidget results;
+    QDialogButtonBox buttons(QDialogButtonBox::Close);
+    auto* go=buttons.addButton("Show layer",QDialogButtonBox::ActionRole);
+    auto* apply=buttons.addButton("Replace all…",QDialogButtonBox::ActionRole);
+    layout.addWidget(&find);layout.addWidget(&replacement);
+    layout.addWidget(&all);layout.addWidget(&exact);layout.addWidget(&whole);
+    layout.addWidget(&results);layout.addWidget(&buttons);
+    struct Match { MainWindow* page; Uuid id; doc::TextPayload text; };
+    std::vector<Match> matches;
+    auto scan=[&]{
+        results.clear();matches.clear();
+        QTextDocument::FindFlags flags;
+        if(exact.isChecked())flags|=QTextDocument::FindCaseSensitively;
+        if(whole.isChecked())flags|=QTextDocument::FindWholeWords;
+        for(int i=0;i<count()&&!find.text().isEmpty();++i){
+            auto* w=page(i);
+            if(!all.isChecked()&&w!=owner)continue;
+            for(auto& [id,layer]:w->doc_.layers){
+                if(layer.common.kind!=doc::LayerKind::Text||layer.common.lock_flags)continue;
+                QPlainTextEdit editor;
+                load_ink(editor,layer.text);
+                int n=0,pos=0;
+                while(true){
+                    auto c=editor.document()->find(find.text(),pos,flags);
+                    if(c.isNull())break;
+                    c.insertText(replacement.text());
+                    pos=c.position();++n;
+                }
+                if(!n)continue;
+                auto text=layer.text;
+                store_ink(editor,text);
+                matches.push_back({w,id,text});
+                results.addItem(QString("%1  ·  ×%2  ·  %3 → %4").arg(tabText(i)).arg(n)
+                    .arg(QString::fromStdString(layer.text.text_utf8).left(52),QString::fromStdString(text.text_utf8).left(52)));
+            }
+        }
+        if(results.count())results.setCurrentRow(0);
+        go->setEnabled(results.count()>0);
+        apply->setEnabled(results.count()>0&&find.text()!=replacement.text());
+    };
+    for(auto* box:{&all,&exact,&whole})connect(box,&QCheckBox::toggled,&d,scan);
+    for(auto* input:{&find,&replacement})connect(input,&QLineEdit::textChanged,&d,scan);
+    connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    connect(go,&QPushButton::clicked,&d,[&]{
+        auto& m=matches.at(std::size_t(results.currentRow()));
+        d.accept();setCurrentWidget(m.page);m.page->canvas_->set_selected_layer(m.id);m.page->refresh_panels();
+    });
+    connect(apply,&QPushButton::clicked,&d,[&]{
+        for(auto& m:matches)if(QString::fromStdString(m.text.text_utf8).trimmed().isEmpty()){
+            QMessageBox::warning(&d,"Empty layer","This would leave an empty text layer. Use Show layer to remove it first.");return;
+        }
+        if(QMessageBox::question(&d,"Replace text",QString("Update %1 layers? Undo separately per layer in each tab.").arg(results.count()),
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        for(auto& m:matches)m.page->edit_layer(m.id,[&](doc::Layer& layer){layer.text=m.text;},"Replace text");
+        d.accept();
+    });
+    scan();d.resize(590,390);d.exec();
+}
+
 void Workspace::guide_first_design(){
     QDialog d(page(currentIndex()));
     d.setWindowTitle("Your first design");
@@ -111,6 +181,9 @@ void Workspace::guide_first_design(){
     layout.addWidget(&search);
     QListWidget steps;
     layout.addWidget(&steps);
+    auto* typingHelp=new QPushButton("Open typing lessons");
+    typingHelp->hide();layout.addWidget(typingHelp);
+    connect(typingHelp,&QPushButton::clicked,&d,[&]{search.clear();steps.setCurrentRow(6);});
     auto step=[&](QString title,QString text){
         auto* item=new QListWidgetItem(title,&steps);
         item->setData(Qt::UserRole,text);
@@ -121,12 +194,16 @@ void Workspace::guide_first_design(){
     step("4   Keep your work","Use Ctrl+S to save an editable .ogd project. A dot on the tab means unsaved changes. Recovery copies update every minute while you work. They are temporary. Save before closing.");
     step("5   Share or print","Use Export PNG for a picture or Export PDF for sharing. Proof shows an image preview. Pages combines checked tabs. PDF/X requires a printer profile. Keep important words inside the print safety margin.");
     step("6   Find tools","Use Photo for pictures, Vector for shapes and Prepress for print checks. Look under Window for hidden panels. Press F1 to return to these steps.");
+    step("7   Meitei Mayek · ꯃꯩꯇꯩ ꯃꯌꯦꯛ","System keyboard starts in your usual language. Try Mayek switches to phonetic typing. Type meitei mayek on the page. Alt+M uses the Mayek AI reading of the current word. Tab chooses a suggestion. Ctrl+E opens conversion, colour and fitting. Ctrl+Enter finishes. Esc cancels.");
+    step("8   Bengali · বাংলা","Type aami bangla. Press Space to see what could come next. F6 changes the language. Right-click an underline for a correction. Ctrl+Enter finishes. Esc cancels.");
+    step("9   Hindi · हिन्दी हिंदी","Type namaste. Paste stays literal. Select the pasted words and press Ctrl+E to convert. Ctrl+Enter finishes. Esc cancels.");
+    step("10   Find and replace · খুঁজুন खोजें","Press Ctrl+H to search editable text in open pages. Review each match before replacing. Locked text is skipped.");
     QLabel detail;
     detail.setWordWrap(true);
     detail.setMinimumHeight(95);
     layout.addWidget(&detail);
     connect(&steps,&QListWidget::currentRowChanged,&d,[&](int i){
-        detail.setText(i<0?"No matches. Clear the search to see all steps.":steps.item(i)->data(Qt::UserRole).toString());
+        detail.setText(i<0?"No matches. Clear the search or try Mayek, Bengali or Hindi.":steps.item(i)->data(Qt::UserRole).toString());
     });
     connect(&search,&QLineEdit::textChanged,&d,[&](QString query){
         int first=-1;
@@ -135,13 +212,15 @@ void Workspace::guide_first_design(){
             item->setHidden(!(item->text()+" "+item->data(Qt::UserRole).toString()).contains(query.trimmed(),Qt::CaseInsensitive));
             if(first<0&&!item->isHidden())first=i;
         }
+        typingHelp->setVisible(first<0);
         steps.setCurrentRow(first);
     });
     steps.setCurrentRow(0);
     QDialogButtonBox buttons(QDialogButtonBox::Close);
     auto* gallery=buttons.addButton("Browse templates",QDialogButtonBox::AcceptRole);
-    const QStringList actions{"Browse templates","Add a headline","Place a photo","Save project","Preview export","Find tools"};
+    const QStringList actions{"Browse templates","Add a headline","Place a photo","Save project","Preview export","Find tools","Try Mayek","Try Bengali","Try Hindi","Search text"};
     connect(&steps,&QListWidget::currentRowChanged,&d,[&](int i){
+        gallery->setVisible(i>=0);
         gallery->setEnabled(i>=0);
         if(i>=0)gallery->setText(actions[i]);
     });
@@ -158,6 +237,14 @@ void Workspace::guide_first_design(){
     case 3:w->on_save_ogd();break;
     case 4:w->preview_export();break;
     case 5:w->open_command_palette();break;
+    case 6:case 7:case 8:
+        add_project(doc::Document::create_from_physical("Untitled",{1200,800,PhysicalUnit::Pixels},144,144));
+        w=page(currentIndex());
+        for(auto* a:w->findChildren<QAction*>())if(a->text()=="Text"&&a->shortcut()==QKeySequence("T"))a->trigger();
+        w->typing_language_->setCurrentIndex(steps.currentRow()-5);
+        w->canvas_type({double(w->doc_.pixel_dimensions.width)*.12,double(w->doc_.pixel_dimensions.height)*.35},{});
+        break;
+    case 9:replace_text();break;
     }
 }
 
@@ -206,6 +293,7 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     auto* w=new MainWindow(std::move(doc),settings_,recovery_,library_,recovered,this);
     w->setWindowFlags(Qt::Widget);
     w->current_path_=std::move(path);
+    if(!w->current_path_.empty())(void)recovery_.begin_session(w->doc_,w->current_path_);
     w->remember_file();
     w->open_any_=[this](QString file){open_file(file);};
     w->launch_=[this](doc::Document next,std::filesystem::path file){add_project(std::move(next),std::move(file));};
@@ -218,6 +306,8 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
         }
         return false;
     };
+    for(auto* a:w->menuBar()->actions())if(a->text()=="&Edit")
+        a->menu()->addAction("Find and replace text…",this,&Workspace::replace_text,QKeySequence("Ctrl+H"));
     auto* file=w->menuBar()->actions().front()->menu();
     for(auto* action:file->actions()) if(action->text()=="E&xit") {
         disconnect(action,nullptr,w,nullptr);
@@ -249,6 +339,7 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     file->addAction("Save all",[this]{
         for(int i=0;i<count();++i) {
             auto* p=page(i);
+            p->finish_typing();
             if(p->doc_.revision==p->saved_revision_)continue;
             setCurrentIndex(i);
             if(!p->on_save_ogd())return;
@@ -324,6 +415,7 @@ void Workspace::closeEvent(QCloseEvent* e) {
     std::vector<MainWindow*> pending;
     for(int i=0;i<count();++i)pending.push_back(page(i));
     for(auto* p:pending){
+        p->finish_typing();
         if(p->saved_revision_==p->doc_.revision)continue;
         setCurrentWidget(p);
         if(!p->confirm_unsaved()){e->ignore();return;}

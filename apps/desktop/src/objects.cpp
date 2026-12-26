@@ -327,6 +327,12 @@ void MainWindow::build_context(){
     typing_language_->setToolTip("Choose a typing language, then click the page. F6 cycles languages while typing.");
     context_->addWidget(typing_language_);
     context_->addAction("Done",this,&MainWindow::finish_typing);
+    auto* writing=new QPushButton("Writing…");
+    writing->setToolTip("Ctrl+E · Colour, fit, convert selection and spelling");
+    writing->setFocusPolicy(Qt::NoFocus);
+    writing->setObjectName("writingTools");
+    context_->addWidget(writing);
+    connect(writing,&QPushButton::clicked,this,&MainWindow::writing_tools);
     context_->addAction("My spellings…",this,[this]{
         finish_typing();
         edit_typing_words(this,typing_language_->currentIndex());

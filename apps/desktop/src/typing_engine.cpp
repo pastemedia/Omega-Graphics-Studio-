@@ -328,11 +328,64 @@ QString convert(QStringView input,int id){
     return result;
 }
 
+// Transliteration of Manipuri, not translation of Bengali. Resolve common
+// ambiguous words first, then use a reversible subset and retain unknowns.
+QString manipuri(QString input,bool toMayek){
+    static const QList<QPair<QString,QString>> pairs={
+        {"ꯃꯩꯇꯩ","মৈতৈ"},{"ꯃꯌꯦꯛ","ময়েক"},{"ꯏꯝꯐꯥꯜ","ইম্ফল"},{"ꯃꯅꯤꯄꯨꯔ","মণিপুর"},
+        {"ꯂꯥꯏꯔꯤꯛ","লাইরিক"},{"ꯂꯩꯄꯥꯛ","লৈবাক"},{"ꯂꯣꯛꯇꯥꯛ","লোকতাক"},
+        {"ꯑꯥ","আ"},{"ꯑꯩ","ঐ"},{"ꯑꯦ","এ"},{"ꯑꯣ","ও"},{"ꯑꯧ","ঔ"},
+        {"ꯛ","ক্"},{"ꯜ","ল্"},{"ꯝ","ম্"},{"ꯞ","প্"},{"ꯟ","ন্"},{"ꯠ","ত্"},{"ꯡ","ঙ্"},
+        {"ꯢ","ই"},{"ꯣ","ো"},{"ꯤ","ি"},{"ꯥ","া"},{"ꯦ","ে"},{"ꯧ","ৌ"},{"ꯨ","ু"},
+        {"ꯩ","ৈ"},{"ꯪ","ং"},{"꯫","।"},{"꯭","্"},{"ꯑ","অ"},{"ꯏ","ই"},{"ꯎ","উ"},
+        {"ꯌ","য়"},{"ꯅ","ণ"},{"ꯤ","ী"},{"ꯨ","ূ"}
+    };
+    QString result;
+    input=input.normalized(QString::NormalizationForm_C);
+    for(qsizetype i=0;i<input.size();){
+        auto match=[&](QString a,QString b){
+            if(toMayek)a.swap(b);
+            if(a.isEmpty()||b.isEmpty()||!QStringView(input).mid(i).startsWith(a))return false;
+            result+=b;i+=a.size();return true;
+        };
+        bool found=false;
+        for(auto& pair:pairs)if(match(pair.first,pair.second)){found=true;break;}
+        if(found)continue;
+        for(auto& token:consonants)if(match(token.mayek,token.bengali)){found=true;break;}
+        if(found)continue;
+        auto c=input[i++];
+        if(c.isDigit())result+=scripts[toMayek?0:1].numbers[c.digitValue()];
+        else result+=c;
+    }
+    return result;
+}
+
+int detectScript(QStringView text){
+    int id=-1;
+    for(QChar c:text){
+        int next=c.script()==QChar::Script_MeeteiMayek?0:c.script()==QChar::Script_Bengali?1:
+            c.script()==QChar::Script_Devanagari?2:-1;
+        if(next<0)continue;
+        if(id!=-1&&next!=id)return -1;
+        id=next;
+    }
+    return id;
+}
+
 QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
     const auto& d=dictionary(id);
     roman=roman.toLower();
     displayed=displayed.normalized(QString::NormalizationForm_C);
-    const auto context=d.next.value(previous.normalized(QString::NormalizationForm_C));
+    previous=previous.simplified().normalized(QString::NormalizationForm_C);
+    auto context=d.next.value(previous.section(' ',-1));
+    static const QList<QPair<QString,QString>> phrases={
+        {"ꯑꯩꯒꯤ ꯃꯤꯡ","ꯑꯣꯏꯔꯤ"}, {"ꯃꯩꯇꯩ ꯃꯌꯦꯛ","ꯇꯝꯁꯤ"},
+        {"আমি বাংলা","ভালোবাসি"},{"আমাদের বিয়ের","অনুষ্ঠানে"},{"শুভ জন্মদিন","বন্ধু"},
+        {"आप कैसे","हैं"},{"तुम कैसे","हो"},{"आप सभी","का"},{"आप सभी का","स्वागत है"},
+        {"आपका स्वागत","है"},{"वार्षिक समारोह","में"},{"शुभ विवाह","के अवसर पर"}
+    };
+    for(auto& pair:phrases)if(detectScript(pair.first)==id&&(previous==pair.first||previous.endsWith(" "+pair.first)))
+        context.prepend(pair.second);
     QList<Choice> output;
     auto add=[&](QString text,QString reason){
         if(text.isEmpty()||text==displayed||output.size()>=3)return;
@@ -413,6 +466,8 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
 }
 
 bool checkEngine(){
+    if(manipuri("মৈতৈ ময়েক",true)!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ"||manipuri("ꯃꯩꯇꯩ ꯃꯌꯦꯛ",false)!="মৈতৈ ময়েক"||
+       detectScript(u"বাংলা हिन्दी")!=-1||detectScript(u"नमस्ते")!=2)return false;
     for(int id=0;id<3;++id){
         setWords({},id);
         for(const auto& e:dictionary(id).entries){
@@ -427,6 +482,8 @@ bool checkEngine(){
     if(!first(0,"mei","ꯃꯩꯇꯩ")||!first(1,"banlga","বাংলা")||!first(2,"namatse","नमस्ते")||
        !first(0,"","ꯃꯌꯦꯛ","ꯃꯩꯇꯩ")||!first(1,"","ভাষা","বাংলা")||!first(2,"","हैं","कैसे")||
        !first(0,"mayke","ꯃꯌꯦꯛ")||!first(1,"bangl","বাংলা")||!first(2,"namas","नमस्ते"))return false;
+    if(!first(2,"","स्वागत है","आप सभी का")||!first(1,"","ভালোবাসি","আমি বাংলা")||
+       convert(u"chhapakhana",1)!="ছাপাখানা"||convert(u"nishulk",2)!="निःशुल्क")return false;
     auto native=suggest(2,{},"नमसते",{});
     if(native.isEmpty()||native.front().word!="नमस्ते")return false;
     if(validateWords("test wrong",2).isEmpty()||validateWords("same घर\nsame राम",2).isEmpty())return false;

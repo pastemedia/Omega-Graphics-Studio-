@@ -89,17 +89,25 @@ inline QStringList text_warnings(const doc::Document& doc,bool print){
     }
     return lines;
 }
-inline bool confirm_text(QWidget* parent,const QStringList& problems){
+inline bool confirm_text(QWidget* parent,const QStringList& problems,std::function<void(int)> repair={}){
     if(problems.isEmpty())return true;
     QMessageBox prompt(QMessageBox::Warning,"Check text before exporting",
-        problems.mid(0,4).join("\n")+"\n\nDouble-click the text to edit it, fit it or wrap it.",
+        problems.mid(0,4).join("\n")+"\n\nReview the text in Edit text before printing.",
         QMessageBox::NoButton,parent);
     prompt.setTextFormat(Qt::PlainText);
     prompt.setDetailedText(problems.join("\n"));
     auto* edit=prompt.addButton("Return to edit",QMessageBox::RejectRole);
+    auto* fit=repair?prompt.addButton("Fit…",QMessageBox::ActionRole):nullptr;
+    auto* wrap=repair?prompt.addButton("Wrap…",QMessageBox::ActionRole):nullptr;
+    auto* select=repair?prompt.addButton("Select text",QMessageBox::ActionRole):nullptr;
     auto* proceed=prompt.addButton("Export anyway",QMessageBox::AcceptRole);
     prompt.setDefaultButton(edit);
     prompt.exec();
+    if(repair&&prompt.clickedButton()){
+        if(prompt.clickedButton()==fit)repair(0);
+        if(prompt.clickedButton()==wrap)repair(1);
+        if(prompt.clickedButton()==select)repair(2);
+    }
     return prompt.clickedButton()==proceed;
 }
 }

@@ -944,7 +944,7 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
 
 void CanvasViewportWidget::mouseDoubleClickEvent(QMouseEvent*) {
     if(tracing_ && active_tool_==ActiveTool::PolygonLasso){finish_stroke();return;}
-    if (active_tool_==ActiveTool::Move && selected_layer_id_ && on_edit_text) {
+    if ((active_tool_==ActiveTool::Move||active_tool_==ActiveTool::Text) && selected_layer_id_ && on_edit_text) {
         handle_=-1;
         transform_tool_.end();
         on_edit_text(*selected_layer_id_);

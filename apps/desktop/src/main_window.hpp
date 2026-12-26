@@ -93,7 +93,9 @@ private:
     double new_type_size_=64;
     void canvas_type(DocumentCoord point, std::optional<Uuid> hit);
     void finish_typing();
-    void edit_type(DocumentCoord point, std::optional<Uuid> existing = {});
+    void writing_tools();
+    bool check_output_text(bool print);
+    void edit_type(DocumentCoord point, std::optional<Uuid> existing = {},int layout=-1);
     void place_image(const QString& file);
     void choose_ink(QColor colour);
     void dragEnterEvent(QDragEnterEvent*) override;

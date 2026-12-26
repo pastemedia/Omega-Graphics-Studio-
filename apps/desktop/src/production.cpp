@@ -124,6 +124,9 @@ void MainWindow::show_catalogue(){
             if(tags.contains("Invitation"))tags+=" wedding";
             if(tags.contains("Post",Qt::CaseInsensitive))tags+=" social instagram promotion";
             if(tags.contains("Label",Qt::CaseInsensitive))tags+=" packaging sticker";
+            if(i==14)tags+=" বিয়ে বিয়ে নিমন্ত্রণ বিয়ের invitation marriage বাংলা";
+            if(i==15)tags+=" हिन्दी हिंदी वार्षिक समारोह invitation";
+            if(i==16)tags+=" ꯃꯩꯇꯩ ꯃꯌꯦꯛ ꯂꯥꯏꯔꯤꯛ meitei manipuri publishing";
             bool match=true;
             for(auto word:search.text().simplified().split(' '))match&=tags.contains(word,Qt::CaseInsensitive);
             item->setHidden(!match);
@@ -135,7 +138,7 @@ void MainWindow::show_catalogue(){
     auto refresh=[&]{
         int current=list.currentRow();
         list.clear();
-        for(int i=0;i<14;++i){
+        for(int i=0;i<17;++i){
             auto art=design(i);
             auto title=i>=10?QString::fromStdString(art.title):QString::fromStdString(art.title+" · "+art.layers.at(art.root_layer_ids[4]).text.text_utf8);
             list.addItem(new QListWidgetItem(artwork_preview(art,186),title));
@@ -240,7 +243,7 @@ void MainWindow::preview_export(){
     connect(&fmt,&QComboBox::currentIndexChanged,&d,render);
     connect(&quality,&QSpinBox::editingFinished,&d,render);render();
     if(!accept_dialog(d,form)||bytes.isEmpty())return;
-    if(!confirm_text(this,text_warnings(doc_,false)))return;
+    if(!check_output_text(false))return;
     auto path=choose_output(this,"Save proof","proof."+fmt.currentText(),fmt.currentText().toLower());
     if(path.isEmpty())return;
     QSaveFile out(path);
@@ -375,7 +378,7 @@ bool MainWindow::pro_tests(){
     if(ean("400638133393")!="4006381333931"||bars("4006381333931").size()!=95)return false;
     QTemporaryDir tmp;
     if(!tmp.isValid())return false;
-    for(int i=0;i<14;++i){
+    for(int i=0;i<17;++i){
         auto art=catalogue_art(i,i%10,i%5);
         if(!art.validate_invariants()||artwork_preview(art,96).isNull())return false;
         auto dir=qEnvironmentVariable("OMEGA_EXAMPLE_DIR");
@@ -397,7 +400,7 @@ bool MainWindow::pro_tests(){
         auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
         if(!d)return;
         auto* list=d->findChild<QListWidget*>();
-        if(list&&list->count()==14){
+        if(list&&list->count()==17){
             gallery=true;
             auto out=qEnvironmentVariable("OMEGA_GALLERY_CAPTURE");
             if(!out.isEmpty()&&!QFileInfo::exists(out))gallery=d->grab().save(out);
@@ -405,6 +408,8 @@ bool MainWindow::pro_tests(){
             auto* use=d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
             search->setText("unmatched phrase");
             gallery=gallery&&list->currentRow()<0&&!use->isEnabled();
+            search->setText("বিয়ে");
+            gallery=gallery&&list->currentRow()==14;
             search->setText("Birthday Party");
             gallery=gallery&&list->currentRow()==10&&use->isEnabled();
             search->setText("Label");

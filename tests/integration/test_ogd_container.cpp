@@ -49,6 +49,7 @@ int main() {
     t.common.kind = doc::LayerKind::Text;
     t.text.text_utf8 = "Hello বাংলা ꯃꯩꯇꯩ";
     t.text.font_size_px = 28.0;
+    t.text.inks.push_back({6, 21, {1,0,0,1}});
     const Uuid t_id = t.common.id;
     OMEGA_CHECK(dispatcher.dispatch(doc, std::make_unique<cmd::AddLayerCommand>(std::move(t))).ok());
 
@@ -65,6 +66,9 @@ int main() {
     OMEGA_CHECK(rd.find_layer(r_id)->raster.tiles.get_pixel(8, 8) == (doc::Rgba8{12, 180, 90, 255}));
     OMEGA_CHECK(rd.find_layer(v_id)->vector.paths.size() == 1);
     OMEGA_CHECK(rd.find_layer(t_id)->text.text_utf8 == "Hello বাংলা ꯃꯩꯇꯩ");
+    const auto& rich=rd.find_layer(t_id)->text;
+    OMEGA_CHECK(rich.inks.size()==1 && rich.ink_at(6).r==1 && rich.ink_at(20).r==1);
+    OMEGA_CHECK(rich.ink_at(5).r==0 && rich.ink_at(21).r==0);
 
     // 2. Security: Zip-Slip path rejection
     OMEGA_CHECK(!formats::is_safe_archive_path("../evil.txt"));

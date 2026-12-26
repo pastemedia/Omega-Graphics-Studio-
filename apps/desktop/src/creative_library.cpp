@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "text_ink.hpp"
 #include "script_input.hpp"
 #include "editions.hpp"
 #include "safe_output.hpp"
@@ -110,7 +111,7 @@ void MainWindow::edit_layer(const Uuid& id, const std::function<void(doc::Layer&
     canvas_->update();
 }
 
-void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
+void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int layout) {
     const auto* original = existing ? doc_.find_layer(*existing) : nullptr;
     if (existing && (!original || original->common.kind != doc::LayerKind::Text)) return;
     doc::TextPayload text;
@@ -132,7 +133,7 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
     preview.setAlignment(Qt::AlignCenter);
     preview.setAccessibleName("Live page preview");
     textLayout.addWidget(&preview);
-    QPlainTextEdit content(QString::fromStdString(text.text_utf8));
+    QPlainTextEdit content; load_ink(content,text);
     content.setPlaceholderText("Type your message");
     content.setMinimumSize(365,120);
     QDoubleSpinBox size, spacing;
@@ -200,10 +201,11 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
         });
     }
     form.addRow("Font",&families);form.addRow(&font);
-    form.addRow("Type size",&size); form.addRow("Letter spacing (em)",&spacing);
+    form.addRow("Requested size",&size); form.addRow("Letter spacing (em)",&spacing);
     QComboBox fit;
     fit.addItems({"Fit text to page","Wrap in a frame","Keep size and position"});
     if(text.layout_mode!=doc::TextLayoutMode::Point)fit.setCurrentIndex(2);
+    if(layout>=0&&text.layout_mode!=doc::TextLayoutMode::OnPath)fit.setCurrentIndex(layout);
     if(text.layout_mode==doc::TextLayoutMode::OnPath)fit.setEnabled(false);
     QLabel feedback;
     feedback.setWordWrap(true);feedback.setMaximumWidth(390);
@@ -224,7 +226,7 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
     }
     auto prepare=[&]{
         auto candidate=text;
-        candidate.text_utf8=content.toPlainText().toStdString();
+        store_ink(content,candidate);
         candidate.tracking_em=spacing.value();
         candidate.font_size_px=size.value();
         if(fit.currentIndex()==1&&text.layout_mode==doc::TextLayoutMode::Point){
@@ -261,7 +263,7 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
                 report=inspect();
             }
         }
-        feedback.setText(QString("%1 px · ").arg(candidate.font_size_px)+
+        feedback.setText(QString("Applied size %1 px · ").arg(candidate.font_size_px)+
             (report.findings.empty()?"Within page edges":QString::fromStdString(report.findings.front().message)));
         auto draft=doc_.snapshot();
         auto id=existing.value_or(generate_uuid_v4());

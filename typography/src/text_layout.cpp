@@ -627,7 +627,7 @@ Result<LaidOutText> TextLayoutEngine::layout_payload(const doc::TextPayload& tex
                        text.path_start_offset, shaper, fallback);
 }
 
-std::vector<doc::VectorPath> TextLayoutEngine::outlines(const LaidOutText& laid, doc::ColorRgba color) {
+std::vector<doc::VectorPath> TextLayoutEngine::outlines(const LaidOutText& laid, doc::ColorRgba color, const doc::TextPayload* payload) {
     std::vector<doc::VectorPath> paths;
     for (const auto& pg : laid.glyphs) {
         if (pg.glyph.outline.segments.empty()) continue;
@@ -637,7 +637,7 @@ std::vector<doc::VectorPath> TextLayoutEngine::outlines(const LaidOutText& laid,
         }
         gx = gx.compose(Transform2d::translate(pg.x, pg.y));
         doc::VectorPath vp = transform_path(pg.glyph.outline, gx);
-        vp.fill = doc::FillStyle{color, doc::FillRule::NonZero};
+        vp.fill = doc::FillStyle{payload?payload->ink_at(pg.byte_offset):color, doc::FillRule::NonZero};
         paths.push_back(std::move(vp));
     }
 
@@ -668,7 +668,7 @@ Result<Uuid> TextLayoutEngine::convert_text_layer_to_outlines(
     outline_layer.common.transform =
         Transform2d::translate(src->text.origin_x, src->text.origin_y).compose(src->common.transform);
 
-    outline_layer.vector.paths = outlines(laid.value(),src->text.fill_color);
+    outline_layer.vector.paths = outlines(laid.value(),src->text.fill_color,&src->text);
 
     const Uuid new_id = outline_layer.common.id;
     std::vector<std::unique_ptr<cmd::ICommand>> steps;

@@ -108,7 +108,7 @@ public:
 
     static Result<LaidOutText> layout_payload(const doc::TextPayload& text, TextShaper& shaper,
                                               FontFallbackChain fonts);
-    static std::vector<doc::VectorPath> outlines(const LaidOutText& laid, doc::ColorRgba color);
+    static std::vector<doc::VectorPath> outlines(const LaidOutText& laid, doc::ColorRgba color, const doc::TextPayload* payload = nullptr);
 
     // Non-destructive conversion: creates a new Vector layer containing transformed glyph outlines
     // and commits it in a single undoable TransactionCommand (optionally hiding the source layer).

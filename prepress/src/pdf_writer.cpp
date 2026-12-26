@@ -404,7 +404,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                     if (pg.glyph.glyph_id==0) incomplete_text=true;
                     if (pg.glyph.outline.segments.empty()) continue;
                     doc::VectorPath vp = pg.glyph.outline;
-                    vp.fill = doc::FillStyle{layer.text.fill_color, doc::FillRule::NonZero};
+                    vp.fill = doc::FillStyle{layer.text.ink_at(pg.byte_offset), doc::FillRule::NonZero};
                     Transform2d gx = Transform2d::translate(pg.glyph.x_offset, -pg.glyph.y_offset);
                     if (std::abs(pg.rotation_rad) > 1e-6) {
                         gx = gx.compose(Transform2d::rotate(pg.rotation_rad));

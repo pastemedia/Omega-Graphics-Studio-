@@ -107,7 +107,7 @@ Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, c
         os << svg_path_fragment(layer.vector.paths,grad_idx);
         break;
     case doc::LayerKind::Text:
-        if (outline_text || layer.text.layout_mode!=doc::TextLayoutMode::Point ||
+        if (outline_text || !layer.text.inks.empty() || layer.text.layout_mode!=doc::TextLayoutMode::Point ||
             layer.text.align!=doc::TextAlign::Left || layer.text.tracking_em!=0 ||
             layer.text.text_utf8.find('\n')!=std::string::npos) {
             auto laid = typo::TextLayoutEngine::layout_payload(layer.text,shaper,
@@ -115,7 +115,7 @@ Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, c
             if (!laid) return laid.error();
             if(laid.value().has_overflow)return Error{ErrorCode::InvalidArgument,"Text overflows its frame."};
             {
-                auto paths = typo::TextLayoutEngine::outlines(laid.value(),layer.text.fill_color);
+                auto paths = typo::TextLayoutEngine::outlines(laid.value(),layer.text.fill_color,&layer.text);
                 os << "    <g transform=\"translate(" << layer.text.origin_x << " " << layer.text.origin_y
                    << ")\">\n" << svg_path_fragment(paths,grad_idx) << "    </g>\n";
             }

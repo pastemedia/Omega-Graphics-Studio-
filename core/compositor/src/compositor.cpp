@@ -379,6 +379,7 @@ void TiledCompositor::render_layer_direct(const doc::Document& doc, const doc::L
             Transform2d::translate(layer.text.origin_x, layer.text.origin_y).compose(world_xform);
         doc::FillStyle fill{layer.text.fill_color, doc::FillRule::NonZero};
         for (const auto& pg : laid.value().glyphs) {
+            fill=doc::FillStyle{layer.text.ink_at(pg.byte_offset),doc::FillRule::NonZero};
             if (std::abs(pg.rotation_rad) > 1e-6 && !pg.glyph.outline.segments.empty()) {
                 const Transform2d gx =
                     Transform2d::translate(pg.glyph.x_offset, -pg.glyph.y_offset)

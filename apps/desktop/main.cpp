@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "src/script_input.hpp"
+#include "omega/formats/ogd_format.hpp"
+#include <QPushButton>
 #include "omega/typography/bundled_fonts.hpp"
 #include <QFontDatabase>
 #include "src/main_window.hpp"
@@ -77,11 +79,44 @@ int main(int argc, char** argv) {
             for(const auto& session:previous.scan_incomplete_sessions()){
                 auto stamp=QFileInfo(QString::fromStdU16String(session.checkpoint_path.u16string())).lastModified();
                 auto legacy=QFileInfo(QString::fromStdU16String(session.wal_path.u16string())).size()>0;
-                QString question=QString("Recover “%1” in a new tab?\nLast checkpoint %2\nUndo history starts fresh.")
-                    .arg(QString::fromStdString(session.title),stamp.toString(Qt::ISODate));
-                if(legacy)question+="\nOlder recovery logs may omit recent edits or images. Check all layers.";
-                if(QMessageBox::question(nullptr,"Recover Session",question)!=QMessageBox::Yes)continue;
                 auto recovered=previous.recover_session(session);
+                std::error_code ec;
+                auto path=session.session_dir/"typing.ogd";
+                std::optional<omega::doc::Document> draft;
+                QString preview;
+                if(std::filesystem::exists(path,ec)){
+                    auto candidate=omega::formats::load_ogd(path);
+                    if(candidate&&candidate.value().id==session.document_id&&
+                       (!recovered||candidate.value().revision==recovered.value().revision)){
+                        draft=std::move(candidate.value());
+                        for(auto& [id,layer]:draft->layers){
+                            if(layer.common.kind!=omega::doc::LayerKind::Text)continue;
+                            auto* old=recovered?recovered.value().find_layer(id):nullptr;
+                            if(!old||old->text.text_utf8!=layer.text.text_utf8){
+                                preview=QString::fromStdString(layer.text.text_utf8).simplified().left(80);
+                                break;
+                            }
+                        }
+                        if(preview.isEmpty())preview="Text formatting changes";
+                    }
+                }
+                if(!draft&&recovered&&!legacy&&session.title=="Untitled"&&session.original_ogd_path.empty()&&recovered.value().layers.empty()&&recovered.value().revision==session.checkpoint_revision){
+                    (void)previous.end_session_clean(session.document_id);continue;
+                }
+                QString question=QString("Recover “%1” in a new tab?\nLast checkpoint %2\nUndo history starts fresh.")
+                    .arg(session.original_ogd_path.empty()?QString::fromStdString(session.title):QString::fromStdU16String(session.original_ogd_path.filename().u16string()),stamp.toString(Qt::ISODate));
+                if(legacy)question+="\nOlder recovery logs may omit recent edits or images. Check all layers.";
+                if(draft){
+                    QMessageBox box(QMessageBox::Question,"Recover Session",question+"\nUnfinished text · "+preview,QMessageBox::Cancel);
+                    box.setTextFormat(Qt::PlainText);
+                    auto* use=box.addButton("Include draft",QMessageBox::AcceptRole);
+                    auto* base=box.addButton("Last committed",QMessageBox::ActionRole);
+                    base->setEnabled(bool(recovered));
+                    box.setDefaultButton(use);
+                    box.exec();
+                    if(box.clickedButton()==use)recovered=std::move(*draft);
+                    else if(box.clickedButton()!=base)continue;
+                }else if(QMessageBox::question(nullptr,"Recover Session",question)!=QMessageBox::Yes)continue;
                 if(!recovered){QMessageBox::warning(nullptr,"Recovery","Cannot read the checkpoint. The original was kept.");continue;}
                 auto next=std::move(recovered.value());
                 next.id=omega::generate_uuid_v4();

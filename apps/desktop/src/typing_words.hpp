@@ -145,6 +145,21 @@ mapham ꯃꯐꯝ
 phibam ꯐꯤꯕꯝ
 mangda ꯃꯥꯡꯗ
 ahongba ꯑꯍꯣꯡꯕ
+ningol ꯅꯤꯪꯉꯣꯜ chakkouba
+chakkouba ꯆꯥꯛꯀꯧꯕ
+imaa,ima ꯏꯃꯥ
+laishram ꯂꯥꯏꯁ꯭ꯔꯝ
+palem ꯄꯥꯂꯦꯝ
+langol ꯂꯥꯡꯒꯣꯜ
+lairikgi ꯂꯥꯏꯔꯤꯛꯀꯤ
+lairiksing ꯂꯥꯏꯔꯤꯛꯁꯤꯡ
+mayekki ꯃꯌꯦꯛꯀꯤ
+meiteilongi ꯃꯩꯇꯩꯂꯣꯟꯒꯤ
+manipurgi ꯃꯅꯤꯄꯨꯔꯒꯤ
+imphalda ꯏꯝꯐꯥꯜꯗ
+kanglada ꯀꯪꯂꯥꯗ
+phanekki ꯐꯅꯦꯛꯀꯤ
+loktakki ꯂꯣꯛꯇꯥꯛꯀꯤ
 )words",
 R"words(
 bangla,baanglaa,bangala বাংলা bhasha boi
@@ -208,7 +223,7 @@ sob,shob সব
 sobai,shobai সবাই
 dhonnobad,dhanyabad,dhonnobaad ধন্যবাদ
 nomoskar,namaskar নমস্কার
-swagatom,shagotom স্বাগতম
+swagatam,swagatom,shagotom স্বাগতম
 shubho,subho,shuvo শুভ jonmodin noboborsho sokal
 shubhechha,shubheccha শুভেচ্ছা
 jonmodin,janmadin জন্মদিন
@@ -261,7 +276,7 @@ naam,nam নাম
 manush মানুষ
 bhalobasa ভালবাসা
 utsav,utshob উৎসব
-onusthan,anusthan অনুষ্ঠান
+anushthan,onusthan,anusthan অনুষ্ঠান
 amontron আমন্ত্রণ
 nimantran নিমন্ত্রণ
 bibaho বিবাহ
@@ -344,6 +359,32 @@ budhbar বুধবার
 brihoshpotibar বৃহস্পতিবার
 shukrobar শুক্রবার
 shonibar শনিবার
+boishakh,baishakh বৈশাখ
+shilpokola,shilpakala শিল্পকলা
+poush পৌষ
+falgun ফাল্গুন
+utsober উৎসবের
+alpona আলপনা
+biyer বিয়ের nimantran
+biye বিয়ে
+chhapakhana,chapakhana ছাপাখানা
+prokashok,prakashak প্রকাশক
+jibon জীবন
+kichu কিছু
+mudron মুদ্রণ
+sampadok,sompadok সম্পাদক
+prochhod প্রচ্ছদ
+songskoron সংস্করণ
+mullyo,mulya মূল্য
+prishtha পৃষ্ঠা
+barshik,barshiki বার্ষিক
+utsab,utsob উৎসব
+bibaher বিবাহের
+otithi অতিথি
+shondhya সন্ধ্যা
+nibedon নিবেদন
+sador সাদর
+boier বইয়ের
 )words",
 R"words(
 hindi,hindii हिन्दी bhasha
@@ -409,7 +450,7 @@ achhi अच्छी
 bahut बहुत bahut dhanyavad
 kripya,kripaya कृपया
 swagat,svagat स्वागत hai
-shubh शुभ prabhat ratri
+shubh शुभ prabhat ratri vivah
 shubham शुभम
 prabhat प्रभात
 ratri रात्रि
@@ -422,7 +463,7 @@ din दिन
 samay समय
 janmadin,janamdin जन्मदिन ki
 badhai,badhaai बधाई
-shubhkamnaye,shubhkamnayein शुभकामनाएँ
+shubhkamnayen,shubhkamnaye,shubhkamnayein शुभकामनाएँ
 naya नया saal
 nav नव varsh
 varsh वर्ष
@@ -569,6 +610,34 @@ budhvar बुधवार
 guruvar गुरुवार
 shukravar शुक्रवार
 shanivar शनिवार
+deepawali,dipavali दीपावली
+rangoli रंगोली
+deepotsav दीपोत्सव
+utsavon उत्सवों
+diya दीया
+varshik वार्षिक samaroh
+nishulk निःशुल्क
+prakashan प्रकाशन
+deshbhakti देशभक्ति
+patang पतंग
+bachpan बचपन
+gaana गाना
+jeevanbhar जीवनभर
+prakashak प्रकाशक
+sampadak संपादक
+mudran मुद्रण
+mudrak मुद्रक
+sanskaran संस्करण
+prishth पृष्ठ
+moolya मूल्य
+aavaran आवरण
+pustakmela पुस्तकमेला
+vivahik वैवाहिक
+aamantrit आमंत्रित
+saparivar सपरिवार
+sandhya संध्या
+hardik हार्दिक shubhkamnayen
+sanskritik सांस्कृतिक
 )words"
 };
 }

@@ -215,6 +215,13 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
                 ff.as_array().push_back(f);
             }
             tj["fallback_fonts"] = std::move(ff);
+            JsonValue inks=JsonValue::make_array();
+            for(const auto& ink:layer.text.inks){
+                auto run=JsonValue::make_array();
+                run.as_array()={double(ink.start),double(ink.end),serialize_color(ink.color)};
+                inks.as_array().push_back(std::move(run));
+            }
+            if(!layer.text.inks.empty())tj["inks"]=std::move(inks);
             const std::string entry_path = "layers/text/" + id_str + ".json";
             entries[entry_path] = str_to_bytes(tj.dump(2));
             lj["text_path"] = entry_path;
@@ -590,6 +597,16 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                                 layer.text.guide_path = std::move(path_data);
                             }
                             if (const auto* po = tj.find("path_start_offset")) layer.text.path_start_offset = po->as_number(0.0);
+                            if(auto* inks=tj.find("inks");inks&&inks->is_array()){
+                                for(auto& run:inks->as_array()){
+                                    if(!run.is_array()||run.as_array().size()!=3)continue;
+                                    auto& v=run.as_array();
+                                    double a=v[0].as_number(-1),b=v[1].as_number(-1);
+                                    if(!(a>=0&&a<b&&b<=layer.text.text_utf8.size()))continue;
+                                    if(!layer.text.inks.empty()&&layer.text.inks.back().end>a)continue;
+                                    layer.text.inks.push_back({std::size_t(a),std::size_t(b),deserialize_color(&v[2],layer.text.fill_color)});
+                                }
+                            }
                             if (const auto* ff = tj.find("fallback_fonts"); ff && ff->is_array()) {
                                 for (const auto& f : ff->as_array()) {
                                     if (f.is_string()) layer.text.fallback_fonts.push_back(f.as_string());

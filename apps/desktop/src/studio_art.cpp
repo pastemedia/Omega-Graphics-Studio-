@@ -170,12 +170,42 @@ namespace omega::ui {
 doc::Document catalogue_art(int index,int palette,int variant){
     if(index>=10){
         Artwork a{doc::Document::create_from_physical(
-            index==10?"Birthday party":index==11?"Cafe menu":index==12?"Workshop certificate":"Market day",
+            index==10?"Birthday party":index==11?"Cafe menu":index==12?"Workshop certificate":index==13?"Market day":
+            index==14?"Bengali wedding":index==15?"Hindi annual programme":"Mayek book cover",
             index==12?PhysicalSize{1800,1240,PhysicalUnit::Pixels}:PhysicalSize{1240,1754,PhysicalUnit::Pixels},300,300)};
         constexpr unsigned navy=0x172643,coral=0xf76647,gold=0xffc740,cream=0xfff4de,green=0x135748;
         a.layer("Paper");
         a.box(0,0,index==12?1800:1240,index==12?1240:1754,index==10?navy:cream);
-        if(index==10){
+        if(index>=14){
+            const unsigned dark=index==14?0x781835:index==15?0x252666:0x123f43;
+            const unsigned light=index==14?0xf7c284:index==15?0xff9965:0x95dbc1;
+            a.layer("Frame");
+            a.box(40,40,1160,1674,dark);
+            a.box(77,77,1086,1600,light);
+            a.box(81,81,1078,1592,dark);
+            a.layer("Medallion");
+            for(int i=0;i<24;++i){
+                double angle=i*3.141592653589793/12;
+                a.oval(620+253*std::cos(angle),610+253*std::sin(angle),i%2?55:98,i%2?55:98,i%2?cream:light);
+            }
+            a.oval(620,610,418,418,light);
+            if(index==14){
+                a.oval(565,610,185,185,dark);a.oval(675,610,185,185,cream);
+                a.type("বিয়ের নিমন্ত্রণ",145,1090,113,cream);
+                a.type("রিয়া  ও  অর্ণব",150,1240,76,light);
+                a.type("১২ ডিসেম্বর    ·    কলকাতা",150,1510,53,cream);
+            }else if(index==15){
+                a.type("26",496,680,194,dark);
+                a.type("वार्षिक समारोह",143,1090,110,cream);
+                a.type("सांस्कृतिक कार्यक्रम",150,1240,72,light);
+                a.type("१५ दिसंबर    ·    शाम ६ बजे",150,1510,54,cream);
+            }else{
+                for(int j=0;j<5;++j)a.box(498,506+j*46,245-j*23,17,dark);
+                a.type("ꯃꯩꯇꯩ ꯃꯌꯦꯛ",146,1100,124,cream);
+                a.type("ꯂꯥꯏꯔꯤꯛ",150,1260,76,light);
+                a.type("ꯏꯝꯐꯥꯜ    ·    ꯲꯰꯲꯶",150,1510,56,cream);
+            }
+        }else if(index==10){
             a.layer("Confetti");
             for(int i=0;i<42;++i)a.oval(98+(i*187)%1030,700+(i*97)%460,23,23,i%2?gold:coral);
             a.layer("Birthday cake");

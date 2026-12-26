@@ -14,6 +14,7 @@ class Workspace final : public QTabWidget {
     void resizeEvent(QResizeEvent* event) override;
     void adapt_panels();
     void closeEvent(QCloseEvent* event) override;
+    void replace_text();
     void guide_first_design();
     void pages_dialog();
     bool book_test(const QString& file);

@@ -8,6 +8,8 @@ extern const Script scripts[3];
 struct Choice {
     QString word, reason;
 };
+int detectScript(QStringView text);
+QString manipuri(QString input,bool toMayek);
 QString mayekReading(QString word);
 QString convert(QStringView input,int id);
 QList<Choice> suggest(int id,QString roman,QString displayed,QString previous);

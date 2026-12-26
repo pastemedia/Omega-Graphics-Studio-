@@ -439,7 +439,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.1.7\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.1.8\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1396,6 +1396,7 @@ void MainWindow::refresh_panels() {
 }
 
 bool MainWindow::confirm_unsaved() {
+    finish_typing();
     if (saved_revision_ == doc_.revision) return true;
     const auto choice = QMessageBox::warning(
         this, "Unsaved changes", QString("Save changes to “%1”?").arg(current_path_.empty()?QString::fromStdString(doc_.title):QFileInfo(QString::fromStdU16String(current_path_.u16string())).fileName()),
@@ -1489,14 +1490,34 @@ bool MainWindow::save_project(bool asCopy) {
     saved_revision_ = doc_.revision;
     refresh_panels();
     statusBar()->showMessage("Project saved",3000);
-    if (!recovery_.checkpoint(doc_)) {
+    if (!recovery_.begin_session(doc_,current_path_)) {
         statusBar()->showMessage("Project saved, recovery checkpoint failed.", 15000);
     }
     return true;
 }
 
+bool MainWindow::check_output_text(bool print){
+    finish_typing();
+    auto warnings=text_warnings(doc_,print);
+    if(warnings.isEmpty())return true;
+    for(auto& [id,layer]:doc_.layers){
+        if(layer.common.kind!=doc::LayerKind::Text||!layer.common.visible||layer.common.lock_flags)continue;
+        if(!warnings.first().startsWith(QString::fromStdString(layer.common.name)+" — "))continue;
+        prepress::PreflightReport report;
+        prepress::PreflightEngine::check_text(report,doc_,layer.text,layer.common.transform,layer.common.name);
+        bool match=false;
+        for(auto& f:report.findings)if(QString::fromStdString(f.layer_name+" — "+f.message)==warnings.first())match=true;
+        if(!match&&QString::fromStdString(layer.common.name)+" — "+layout_conflict(doc_,id)!=warnings.first())continue;
+        return confirm_text(this,warnings,[this,id](int layout){
+            canvas_->set_selected_layer(id);refresh_panels();canvas_->update();
+            if(layout!=2)edit_type({},id,layout);
+        });
+    }
+    return confirm_text(this,warnings);
+}
+
 void MainWindow::on_export(const std::string& ext) {
-    if(!confirm_text(this,text_warnings(doc_,ext=="share"||ext.starts_with("pdf"))))return;
+    if(!check_output_text(ext=="share"||ext.starts_with("pdf")))return;
     const bool pdf = ext == "pdf" || ext == "pdfx1a";
     formats::ExportOptions opts;
     opts.outline_text_in_svg=true;
@@ -1555,6 +1576,11 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     auto typeWord=[&](QString word){
         for(QChar c:word)key(c.toUpper().unicode(),QString(c));
     };
+    typeWord("meitei");
+    key(Qt::Key_Z,{},Qt::ControlModifier);
+    typeWord("i");
+    if(inlineText->toPlainText()!="ꯃꯩꯇꯩ")return false;
+    inlineText->selectAll();
     typeWord("imphal");
     if(inlineText->toPlainText()!="ꯏꯝꯐꯥꯜ")return false;
     key(Qt::Key_M,"m",Qt::AltModifier);

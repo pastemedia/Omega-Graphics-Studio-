@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "safe_output.hpp"
+#include "text_ink.hpp"
 #include "workspace.hpp"
 #include "omega/prepress/preflight.hpp"
 #include <QPlainTextEdit>
@@ -96,9 +97,20 @@ doc::Document Workspace::compose_page(int index,int master,int scope,int positio
         for(auto& child:copy.group.child_ids)child=ids.at(child);
         if(auto& clip=copy.common.clipping_base_id;clip)clip=ids.at(*clip);
         if(copy.common.kind==doc::LayerKind::Text){
-            copy.text.text_utf8=QString::fromStdString(copy.text.text_utf8)
-                .replace("{page}",QString::number(std::max(1,start)+position-1))
-                .replace("{pages}",QString::number(total)).toStdString();
+            if(copy.text.text_utf8.find("{page")!=std::string::npos){
+                QPlainTextEdit editor;
+                load_ink(editor,copy.text);
+                auto replace=[&](QString key,int n){
+                    while(true){
+                        auto c=editor.document()->find(key,0,QTextDocument::FindCaseSensitively);
+                        if(c.isNull())break;
+                        c.insertText(QString::number(n));
+                    }
+                };
+                replace("{page}",std::max(1,start)+position-1);
+                replace("{pages}",total);
+                store_ink(editor,copy.text);
+            }
         }
         out.layers.emplace(ids.at(id),std::move(copy));
     }
