@@ -53,6 +53,8 @@ private:
     void bezier_lab();
     void type_pairs();
     void image_lab();
+    void photo_lab();
+    void mask_lab();
     bool suite_tests();
     void build_effects(QVBoxLayout* layout);
     void effect_dialog(std::string key,std::optional<Uuid> id={});

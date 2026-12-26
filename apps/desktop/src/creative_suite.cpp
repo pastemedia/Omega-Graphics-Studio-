@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QSpinBox>
+#include <QMouseEvent>
+#include <QSlider>
+#include <QTabWidget>
+#include <QProgressDialog>
+#include <deque>
+#include <future>
+#include "omega/compositor/photo_recipe.hpp"
 #include "main_window.hpp"
 #include "safe_output.hpp"
 #include "omega/formats/ogd_format.hpp"
@@ -45,6 +52,10 @@ void MainWindow::build_suite(){
     action("Bézier inspector…",&MainWindow::bezier_lab,"Ctrl+Alt+J");
     action("Type pairings…",&MainWindow::type_pairs,"Ctrl+Alt+T");
     auto* paths=action("Path workshop…",&MainWindow::vector_lab,"Ctrl+Alt+V");
+    auto* live=action("Live colour…",&MainWindow::photo_lab,"Ctrl+Alt+P");
+    auto* masks=action("Mask studio…",&MainWindow::mask_lab,"Ctrl+Alt+M");
+    context_->addAction("Live colour…",live,&QAction::trigger)->setObjectName("liveColour");
+    context_->addAction("Mask studio…",masks,&QAction::trigger)->setObjectName("maskStudio");
     auto* photos=action("Image assistant…",&MainWindow::image_lab,"Ctrl+Alt+I");
     context_->addAction("Path workshop…",paths,&QAction::trigger)->setObjectName("pathWorkshop");
     context_->addAction("Image assistant…",photos,&QAction::trigger)->setObjectName("imageAssistant");
@@ -382,6 +393,8 @@ QImage border_mask(const QImage& img,int tolerance){
     return mask;
 }
 }
+
+#include "photo_workshop.inc"
 
 void MainWindow::image_lab(){
     auto id=canvas_->selected_layer();
@@ -779,6 +792,49 @@ bool MainWindow::suite_tests(){
     auto& mask=doc_.layers.at(uid).raster_mask;
     if(!mask||mask->alpha_tiles.get_pixel(0,0).a||!mask->alpha_tiles.get_pixel(50,40).a||
         !undo_.undo(doc_)||doc_.layers.at(uid).raster_mask)return false;
+    // These photo edits must survive undo without rewriting a source tile.
+    const auto sourceTile=doc_.layers.at(uid).raster.tiles.get_tile({0,0});
+    QTimer::singleShot(0,this,[&]{
+        if(auto* dialog=modal()){
+            if(auto* ev=dialog->findChild<QDoubleSpinBox*>("Exposure"))ev->setValue(.5);
+            dialog->accept();
+        }
+    });
+    photo_lab();
+    if(current_recipe(doc_.layers.at(uid)).grade.exposure_ev!=.5||
+       sourceTile!=doc_.layers.at(uid).raster.tiles.get_tile({0,0})||
+       !undo_.undo(doc_)||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* dialog=modal()){
+            if(auto* source=dialog->findChild<QComboBox*>("maskSource"))source->setCurrentIndex(1);
+            dialog->accept();
+        }
+    });
+    mask_lab();
+    const auto& masked=doc_.layers.at(uid);
+    if(!masked.raster_mask||masked.raster_mask->alpha_tiles.get_pixel(50,40).a||
+       masked.raster_mask->alpha_tiles.get_pixel(40,20).a!=255||
+       sourceTile!=masked.raster.tiles.get_tile({0,0})||!undo_.undo(doc_))return false;
+    {
+        QImage dots(19,11,QImage::Format_Grayscale8);dots.fill(0);
+        dots.scanLine(4)[6]=255;
+        auto spread=shift_edge(dots,2);
+        if(spread.constScanLine(6)[8]!=255||spread.constScanLine(7)[8]!=0||
+            shift_edge(spread,-2)!=dots)return false;
+        auto tiles=write_mask(spread,{-9,-7});
+        if(read_mask(tiles,spread.size(),{-9,-7})!=spread)return false;
+        MaskPlan plan;plan.source=2;plan.tolerance=0;plan.soft=0;plan.sample=Qt::red;
+        QImage colors(19,11,QImage::Format_RGBA8888);colors.fill(Qt::blue);
+        colors.setPixelColor(6,4,Qt::red);
+        if(plan.make(colors,{},1)!=dots)return false;
+        plan.combine=2;
+        auto difference=plan.make(colors,spread,1);
+        if(difference.constScanLine(4)[6]||difference.constScanLine(6)[8]!=255)return false;
+        plan.combine=3;
+        if(plan.make(colors,spread,1)!=dots)return false;
+        plan.combine=1;
+        if(plan.make(colors,spread,1)!=spread)return false;
+    }
     QImage testMask(6,4,QImage::Format_Grayscale8);
     testMask.fill(0);
     testMask.scanLine(0)[0]=testMask.scanLine(3)[4]=testMask.scanLine(3)[5]=255;

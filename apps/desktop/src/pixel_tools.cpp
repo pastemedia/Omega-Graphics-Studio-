@@ -65,7 +65,7 @@ void MainWindow::build_pixels(){
         auto id=canvas_->selected_layer();
         if(!id || !canvas_->has_selection()){statusBar()->showMessage("Select a layer and a pixel region first",3500);return;}
         auto* layer=doc_.find_layer(*id);
-        if(!layer)return;
+        if(!layer||layer->common.lock_flags)return;
         auto inv=layer->common.transform.invert();
         if(!inv)return;
         const auto& sel=*canvas_->pixel_selection();
@@ -84,9 +84,24 @@ void MainWindow::build_pixels(){
         },"Create layer mask");
         canvas_->clear_selection();
     });
-    menu->addAction("Remove layer mask",[this]{
-        if(auto id=canvas_->selected_layer())edit_layer(*id,[](auto& l){l.raster_mask.reset();},"Remove mask");
-    });
+    for(int i=0;i<3;++i){
+        QString label=QStringList{"Toggle layer mask","Invert layer mask","Remove layer mask"}[i];
+        auto change=[this,i]{
+            auto id=canvas_->selected_layer();
+            auto* l=id?doc_.find_layer(*id):nullptr;
+            if(!l||l->common.lock_flags||!l->raster_mask){
+                statusBar()->showMessage("Choose an unlocked layer with a raster mask.",4000);return;
+            }
+            edit_layer(*id,[i](auto& dst){
+                auto& m=dst.raster_mask;
+                if(i==0)m->enabled=!m->enabled;
+                else if(i==1)m->inverted=!m->inverted;
+                else m.reset();
+            },"Change layer mask");
+        };
+        menu->addAction(label,this,change);
+        commands_.push_back({label,"Tools",change});
+    }
 }
 
 void MainWindow::pixel_action(ActiveTool tool,const std::vector<DocumentCoord>& points){

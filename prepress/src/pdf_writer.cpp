@@ -85,7 +85,7 @@ bool needs_composite(const doc::Layer& layer, bool x1a) {
     if (c.opacity < 1 || c.blend_mode != doc::BlendMode::Normal || c.clipping_base_id ||
         layer.raster_mask || layer.vector_mask || c.kind == Kind::Adjustment ||
         c.kind == Kind::SmartObject) return true;
-    if (c.kind == Kind::Raster) return x1a || c.transform.b != 0 || c.transform.c != 0 ||
+    if (c.kind == Kind::Raster) return x1a || c.extra_metadata.find("omega.photo.v1") || c.transform.b != 0 || c.transform.c != 0 ||
                                         c.transform.a < 0 || c.transform.d < 0;
     if (c.kind == Kind::Text) return layer.text.fill_color.a < 1;
     if (c.kind == Kind::Fill) return layer.fill.solid_color.a < 1;

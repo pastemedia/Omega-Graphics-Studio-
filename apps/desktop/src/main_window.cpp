@@ -510,7 +510,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.3.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.4.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1510,7 +1510,10 @@ void MainWindow::refresh_panels() {
             auto* item=new QListWidgetItem(QString::fromStdString(l->common.name),layers_list_);
             item->setData(Qt::UserRole,QString::fromStdString(uuid_to_string(rid)));
             item->setCheckState(l->common.visible ? Qt::Checked : Qt::Unchecked);
-            item->setToolTip(layer_kind_badge(l->common.kind)+"  "+item->text());
+            auto tip=layer_kind_badge(l->common.kind)+"  "+item->text();
+            if(l->common.extra_metadata.find("omega.photo.v1"))tip+="\nLive colour   Ctrl+Alt+P";
+            if(l->raster_mask)tip+="\nMask studio   Ctrl+Alt+M";
+            item->setToolTip(tip);
             QPixmap icon(24,24);
             icon.fill(Qt::transparent);
             QPainter painter(&icon);

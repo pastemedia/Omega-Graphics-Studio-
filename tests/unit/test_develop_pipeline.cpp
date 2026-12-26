@@ -3,6 +3,7 @@
 
 #include "omega/compositor/adjustments.hpp"
 #include "omega/compositor/compositor.hpp"
+#include "omega/compositor/photo_recipe.hpp"
 #include "omega/compositor/develop_pipeline.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include "omega/render/software_backend.hpp"
@@ -153,5 +154,38 @@ int main() {
         std::filesystem::remove(ogd_path);
     }
 
+    {
+        auto d=doc::Document::create_from_physical("Live colour",{32,32,PhysicalUnit::Pixels},300,300);
+        doc::Layer base;
+        base.common.kind=doc::LayerKind::Raster;
+        base.raster.tiles.fill_rect(0,0,32,32,{64,64,64,255});
+        auto id=base.common.id;
+        PhotoRecipe grade;grade.grade.exposure_ev=1;
+        base.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        d.layers.emplace(id,std::move(base));d.root_layer_ids.push_back(id);
+        auto path=std::filesystem::temp_directory_path()/"omega-live-recipe.ogd";
+        OMEGA_CHECK(formats::save_ogd(d,path).ok());
+        auto saved=formats::load_ogd(path);OMEGA_CHECK(saved.ok());
+        auto& layer=saved.value().layers.at(id);
+        OMEGA_CHECK(layer.raster.tiles.get_pixel(0,0).r==64);
+        render::SoftwareRenderBackend backend;
+        typo::TextShaper fonts;
+        TiledCompositor comp;
+        render::RenderSurface canvas(32,32);
+        auto sample=[&]{
+            auto r=comp.render(saved.value(),{},backend,canvas,fonts,{0,0,0,0});
+            return r.ok()?canvas.get_pixel(16,16).r:0;
+        };
+        OMEGA_CHECK(sample()==128);
+        grade.zone=3;layer.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        OMEGA_CHECK(sample()==64);
+        grade.zone=1;layer.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        OMEGA_CHECK(sample()>64&&sample()<128);
+        grade.enabled=false;layer.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        OMEGA_CHECK(sample()==64);
+        layer.raster_mask.emplace();
+        OMEGA_CHECK(sample()==0);
+        std::filesystem::remove(path);
+    }
     return omega_test::finish("unit.develop_pipeline");
 }

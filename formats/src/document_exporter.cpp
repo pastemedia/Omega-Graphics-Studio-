@@ -84,6 +84,8 @@ Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, c
     if (!layer.common.visible || layer.common.opacity <= 0.0f) {
         return {};
     }
+    if(layer.common.extra_metadata.find("omega.photo.v1"))
+        return Error{ErrorCode::Unsupported,"Live photo corrections require PNG or PDF export."};
     if(layer.raster_mask||layer.vector_mask||layer.common.clipping_base_id||layer.common.blend_mode!=doc::BlendMode::Normal)
         return Error{ErrorCode::Unsupported,"SVG cannot preserve masks, clipping or blend modes. Use PNG or PDF."};
     const Transform2d& t = layer.common.transform;

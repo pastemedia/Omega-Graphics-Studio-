@@ -2,6 +2,15 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Live colour and Mask studio in 0.4.0
+
+Select a single unlocked raster in Layers. Commands are available from Studio, the selection toolbar and Ctrl+K.
+
+- **Live colour (Ctrl+Alt+P)** stores an editable correction on this layer. Use Auto tone for a percentile-based starting point, Auto balance for grey-world balance, or click neutral grey in the preview. Refine exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance and saturation. Split tone adds colour to highlights and shadows. Range weights the correction by original luminance. Compare shows the original on the left. Clipping marks full black in blue and saturated channels in red.
+- **Mask studio (Ctrl+Alt+M)** builds a layer mask from a border-connected background, a luminance interval, a sampled colour or an existing matte. Choose Reveal all for hand painting. Combine with an existing mask by replacing, adding, subtracting or intersecting. Negative Edge contracts and positive Edge expands. Feather softens the result. Select Paint to reveal or Paint to hide to refine the preview. Apply commits the complete mask as one undoable edit. Reopen Existing mask to continue painting. Tools can toggle, invert or remove it.
+- Both dialogs work with the source raster up to 32 megapixels of allocated tile bounds. Preview is scaled. Border detection works best on uniform backgrounds. Full-size masking runs on a worker and cancellation discards its result when it finishes. Mask pixels persist, individual strokes and detection settings are session-only. Live colour is evaluated before the layer mask. Ordinary Image assistant filters still edit pixels.
+- Save as OGD to keep editable corrections. Older versions may ignore live colour. Use PNG or PDF for visual handoff. The PDF writer composites dependent layers. SVG export refuses live corrections. Verify interchange formats independently.
+
 ## Precision drawing in 0.3.0
 
 - **Pen (P)** — click for corners or drag for paired Bézier handles. Hold Shift for 15° angles. Backspace removes the last point. Enter or double-click finishes an open stroke. Shift+Enter or clicking the first point closes a shape with at least three anchors. Escape discards the draft.

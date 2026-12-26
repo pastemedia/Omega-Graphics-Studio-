@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
+#include <system_error>
 
 namespace omega::compositor {
 
@@ -270,7 +272,10 @@ void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSetting
     const float inv_hw = half_w > 0.0f ? 1.0f / half_w : 0.0f;
     const float inv_hh = half_h > 0.0f ? 1.0f / half_h : 0.0f;
 
-    for (int32_t y = 0; y < h; ++y) {
+    // Snapshot above is immutable. Workers write disjoint scanlines, preserving
+    // scalar rounding and the same clarity neighbourhood at every boundary.
+    const auto rows=[&](int32_t first,int32_t last) {
+    for (int32_t y = first; y < last; ++y) {
         const float ny = (static_cast<float>(y) + 0.5f - half_h) * inv_hh;
         for (int32_t x = 0; x < w; ++x) {
             const std::size_t i =
@@ -386,6 +391,21 @@ void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSetting
             surface.rgba8[idx + 2U] = to_u8(out_b * a);
         }
     }
+    };
+    if (n<512U*1024U || h<8) return rows(0,h);
+    const int parts=int(std::clamp(std::thread::hardware_concurrency(),1U,4U));
+    std::array<std::jthread,3> jobs;
+    int first=0;
+    for (int i=1;i<parts;++i) {
+        const int last=int(int64_t(h)*i/parts);
+        try {
+            jobs[size_t(i-1)]=std::jthread(rows,first,last);
+        } catch (const std::system_error&) {
+            break; // Process all unscheduled rows on the calling thread.
+        }
+        first=last;
+    }
+    rows(first,h);
 }
 
 } // namespace omega::compositor

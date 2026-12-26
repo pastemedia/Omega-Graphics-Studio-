@@ -441,7 +441,8 @@ void MainWindow::update_context(){
     auto* active=selected?doc_.find_layer(*selected):nullptr;
     if(auto* action=context_->findChild<QAction*>("pathWorkshop"))
         action->setVisible(active&&!active->vector.paths.empty()&&canvas_->objects().size()==1);
-    if(auto* action=context_->findChild<QAction*>("imageAssistant"))
+    for(const auto* name:{"liveColour","maskStudio","imageAssistant"})
+    if(auto* action=context_->findChild<QAction*>(name))
         action->setVisible(active&&active->common.kind==doc::LayerKind::Raster);
     auto* group=findChild<QToolBar*>("Tools")->actions().front()->actionGroup();
     if(auto* a=group->checkedAction()){
