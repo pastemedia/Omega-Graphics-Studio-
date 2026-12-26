@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "studio_widgets.hpp"
+#include <QMouseEvent>
 
 #include <QLabel>
 #include <QPainter>
@@ -83,18 +84,21 @@ NavigatorWidget::NavigatorWidget(QWidget* parent) : QWidget(parent) {
     setMaximumHeight(170);
 }
 
-void NavigatorWidget::update_preview(const render::RenderSurface& surface,
-                                     const Rect2d& visible_doc, PixelSize doc_size) {
-    visible_doc_ = visible_doc;
-    doc_size_ = doc_size;
-    if (surface.width > 0 && surface.height > 0 &&
-        surface.rgba8.size() >=
-            static_cast<std::size_t>(surface.width) * static_cast<std::size_t>(surface.height) * 4U) {
-        QImage img(surface.rgba8.data(), surface.width, surface.height, surface.width * 4,
-                   QImage::Format_RGBA8888_Premultiplied);
-        thumbnail_ = img.scaled(220, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
+void NavigatorWidget::update_preview(const QImage& image, const Rect2d& visible_doc, PixelSize doc_size) {
+    visible_doc_=visible_doc;
+    doc_size_=doc_size;
+    thumbnail_=image;
     update();
+}
+
+void NavigatorWidget::mousePressEvent(QMouseEvent* e) {
+    if (!on_navigate || thumbnail_.isNull()) return;
+    const QRect area((width()-thumbnail_.width())/2,(height()-thumbnail_.height())/2,
+                     thumbnail_.width(),thumbnail_.height());
+    if(!area.contains(e->position().toPoint())) return;
+    const auto pos=e->position()-area.topLeft();
+    on_navigate({pos.x()/area.width()*double(doc_size_.width),
+                 pos.y()/area.height()*double(doc_size_.height)});
 }
 
 void NavigatorWidget::paintEvent(QPaintEvent*) {
@@ -114,8 +118,8 @@ void NavigatorWidget::paintEvent(QPaintEvent*) {
     const double dh = std::max(1.0, static_cast<double>(doc_size_.height));
     const double rx = std::clamp(visible_doc_.x / dw, 0.0, 1.0);
     const double ry = std::clamp(visible_doc_.y / dh, 0.0, 1.0);
-    const double rw = std::clamp(visible_doc_.w / dw, 0.05, 1.0 - rx);
-    const double rh = std::clamp(visible_doc_.h / dh, 0.05, 1.0 - ry);
+    const double rw = std::clamp(visible_doc_.right() / dw, rx, 1.0)-rx;
+    const double rh = std::clamp(visible_doc_.bottom() / dh, ry, 1.0)-ry;
 
     const QRectF frame(static_cast<double>(ox) + rx * thumbnail_.width(),
                        static_cast<double>(oy) + ry * thumbnail_.height(),

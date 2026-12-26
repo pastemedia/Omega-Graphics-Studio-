@@ -351,6 +351,8 @@ if(OMEGA_HAS_QT6_WIDGETS)
         apps/desktop/src/theme_manager.cpp
         apps/desktop/src/studio_icons.cpp
         apps/desktop/src/studio_widgets.cpp
+        apps/desktop/src/studio_art.cpp
+        apps/desktop/src/creative_library.cpp
         apps/desktop/src/canvas_viewport_widget.cpp
         apps/desktop/src/main_window.cpp
     )

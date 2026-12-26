@@ -6,6 +6,8 @@
 #include "omega/tools/vector_shapes.hpp"
 
 #include <QImage>
+#include "omega/typography/text_layout.hpp"
+#include "omega/typography/font_fallback.hpp"
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -53,7 +55,7 @@ CanvasViewportWidget::CanvasViewportWidget(doc::Document& doc,
                                            history::CommandDispatcher& dispatcher,
                                            QWidget* parent)
     : QWidget(parent), doc_(doc), dispatcher_(dispatcher) {
-    setMinimumSize(640, 480);
+    setMinimumSize(300, 260);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     brush_settings_.size_px = 18.0;
@@ -95,18 +97,49 @@ void CanvasViewportWidget::set_snap_enabled(bool enabled) {
     snap_cfg_.enabled = enabled;
 }
 
-void CanvasViewportWidget::set_zoom(double zoom) {
-    viewport_.zoom = std::clamp(zoom, 0.05, 32.0);
+void CanvasViewportWidget::zoom_at(double level, QPointF anchor) {
+    fitting_ = false;
+    const int edge = show_rulers_ ? kRulerSize : 0;
+    const ViewportCoord point{anchor.x()-edge,anchor.y()-edge};
+    const auto before = viewport_.viewport_to_doc(point);
+    viewport_.zoom = std::clamp(level, 0.001, 32.0);
+    const auto after = viewport_.viewport_to_doc(point);
+    viewport_.pan.x += before.x - after.x;
+    viewport_.pan.y += before.y - after.y;
     if (on_state_changed) on_state_changed();
     update();
 }
 
-void CanvasViewportWidget::reset_view() {
-    viewport_.pan = DocumentCoord{0.0, 0.0};
-    viewport_.zoom = 1.0;
-    viewport_.rotation_rad = 0.0;
+void CanvasViewportWidget::set_zoom(double zoom) {
+    zoom_at(zoom, rect().center());
+}
+
+void CanvasViewportWidget::resizeEvent(QResizeEvent*) {
+    if (fitting_) fit_page();
+}
+
+void CanvasViewportWidget::fit_page() {
+    fitting_ = true;
+    const double edge = show_rulers_ ? kRulerSize : 0;
+    const double w = width()-edge, h = height()-edge;
+    const double pw = double(doc_.pixel_dimensions.width), ph = double(doc_.pixel_dimensions.height);
+    viewport_.zoom = std::clamp(std::min((w-72)/pw,(h-72)/ph),0.001,32.);
+    viewport_.pan = {(pw-w/viewport_.zoom)/2,(ph-h/viewport_.zoom)/2};
     if (on_state_changed) on_state_changed();
     update();
+}
+
+void CanvasViewportWidget::centre_on(DocumentCoord point) {
+    fitting_=false;
+    const int edge=show_rulers_ ? kRulerSize : 0;
+    viewport_.pan={point.x-(width()-edge)/(2*viewport_.zoom),
+                   point.y-(height()-edge)/(2*viewport_.zoom)};
+    update();
+}
+
+void CanvasViewportWidget::reset_view() {
+    viewport_.rotation_rad = 0;
+    fit_page();
 }
 
 void CanvasViewportWidget::set_brush_size(double px) {
@@ -172,6 +205,7 @@ void CanvasViewportWidget::reset_document_state() {
     crop_tool_ = {};
     brush_engine_ = {};
     viewport_ = {};
+    fit_page();
     last_snap_ = {};
     dragging_split_ = panning_ = space_pan_ = cropping_ = selecting_ = drawing_shape_ = false;
     update();
@@ -276,10 +310,17 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
     req.highlight_gamut_warning = gamut_warning_;
 
     QPainter p(this);
-    p.fillRect(rect(), QColor(25, 28, 34));
+    p.fillRect(rect(), QColor(22, 24, 30));
+    const auto origin = viewport_.doc_to_viewport({0,0});
+    const QRectF paper(origin.x + offset,origin.y + offset,
+                       double(doc_.pixel_dimensions.width)*viewport_.zoom,
+                       double(doc_.pixel_dimensions.height)*viewport_.zoom);
+    p.fillRect(paper.translated(3,5), QColor(0,0,0,95));
+    p.save();
+    p.setClipRect(paper);
 
     const bool rendered = comp.render(doc_, req, backend, base_surface, shaper_,
-                                      doc::ColorRgba{0.18f, 0.20f, 0.24f, 1.0f})
+                                      doc::ColorRgba{1,1,1,1})
                               .ok();
     const bool has_develop = !live_develop_.is_identity();
 
@@ -322,6 +363,7 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         }
     }
 
+    p.restore();
     p.save();
     p.translate(offset, offset);
 
@@ -454,7 +496,7 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         p.fillRect(0, 0, width(), kRulerSize, QColor(34, 38, 46));
         p.fillRect(0, 0, kRulerSize, height(), QColor(34, 38, 46));
         p.setPen(QColor(175, 184, 200));
-        const double step_px = (viewport_.zoom < 0.5) ? 100.0 : 50.0;
+        const double step_px = std::max(1., std::pow(2., std::ceil(std::log2(70. / viewport_.zoom / 100.))) * 100.);
         const Rect2d vis = req.visible_doc_rect;
         const double start_x = std::floor(vis.x / step_px) * step_px;
         for (double x = start_x; x <= vis.right(); x += step_px) {
@@ -472,6 +514,41 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
             }
         }
     }
+}
+
+std::optional<Uuid> CanvasViewportWidget::pick_layer(DocumentCoord point) {
+    for (auto it=doc_.root_layer_ids.rbegin();it!=doc_.root_layer_ids.rend();++it) {
+        const auto* layer=doc_.find_layer(*it);
+        if (!layer || !layer->common.visible || layer->common.opacity<=0) continue;
+        const auto inv=layer->common.transform.invert();
+        if (!inv) continue;
+        const auto local=inv->map_point(point.x,point.y);
+        if (layer->common.kind==doc::LayerKind::Raster) {
+            if (std::abs(local.x)<2e9 && std::abs(local.y)<2e9 &&
+                layer->raster.tiles.get_pixel(int(std::floor(local.x)),int(std::floor(local.y))).a) return *it;
+        } else if (layer->common.kind==doc::LayerKind::Text) {
+            const auto& t=layer->text;
+            typo::CharacterStyle style;
+            style.font_path=t.font_path;
+            style.font_size_px=t.font_size_px;
+            style.tracking_em=t.tracking_em;
+            style.leading_multiplier=t.leading_multiplier;
+            typo::ParagraphStyle paragraph;
+            paragraph.align=t.align;
+            paragraph.column_count=t.column_count;
+            paragraph.column_gap_px=t.column_gap_px;
+            auto fonts=typo::FontFallbackChain::system_default();
+            for(const auto& path:t.fallback_fonts) fonts.add_font(path);
+            auto layout=typo::TextLayoutEngine::layout(t.text_utf8,style,paragraph,t.layout_mode,
+                t.frame_width,t.frame_height,t.guide_path ? &*t.guide_path : nullptr,t.path_start_offset,shaper_,fonts);
+            if (layout && layout.value().bounds.intersects({local.x-t.origin_x-2,local.y-t.origin_y-2,4,4}))
+                return *it;
+        } else {
+            for(const auto& path:layer->vector.paths)
+                if(tools::hit_test_path(path,local,2./viewport_.zoom)) return *it;
+        }
+    }
+    return {};
 }
 
 void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
@@ -501,11 +578,32 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    if (active_tool_ == ActiveTool::Move && selected_layer_id_.has_value()) {
+    if (active_tool_ == ActiveTool::Move) {
+        if (!(event->modifiers() & Qt::AltModifier)) {
+            selected_layer_id_=pick_layer(doc_pt);
+            if(on_state_changed) on_state_changed();
+            update();
+        }
+        if(!selected_layer_id_) return;
         (void)transform_tool_.begin(doc_, *selected_layer_id_, doc_pt, tools::TransformMode::Move);
     } else if (active_tool_ == ActiveTool::Brush || active_tool_ == ActiveTool::Eraser) {
-        const auto target = find_target_raster_layer();
-        if (!target.has_value()) return;
+        auto target = find_target_raster_layer();
+        if (target && active_tool_ == ActiveTool::Brush) {
+            const auto* layer=doc_.find_layer(*target);
+            const auto& tr=layer->common.transform;
+            if (target!=selected_layer_id_ || !layer->common.visible ||
+                tr.tx!=0 || tr.ty!=0 || tr.a!=1 || tr.d!=1 || tr.b!=0 || tr.c!=0) target.reset();
+        }
+        if (!target && active_tool_ == ActiveTool::Brush) {
+            doc::Layer paint;
+            paint.common.name = "Paint";
+            const auto id = paint.common.id;
+            if (dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(paint)))) {
+                target = selected_layer_id_ = id;
+                if (on_state_changed) on_state_changed();
+            }
+        }
+        if (!target) return;
         brush_settings_.kind = (active_tool_ == ActiveTool::Eraser) ? tools::BrushKind::Eraser
                                                                     : tools::BrushKind::SoftBrush;
         const tools::SelectionMask* sel_ptr = selection_.has_value() ? &(*selection_) : nullptr;
@@ -585,25 +683,13 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
         drag_start_doc_ = doc_pt;
         drag_preview_rect_ = Rect2d{};
     } else if (active_tool_ == ActiveTool::Text) {
-        doc::Layer tl;
-        tl.common.name = "Text Layer";
-        tl.common.kind = doc::LayerKind::Text;
-        tl.text.text_utf8 = "Omega";
-        tl.text.font_path = typo::TextShaper::find_default_system_font();
-        tl.text.font_size_px = 32.0;
-        tl.text.origin_x = doc_pt.x;
-        tl.text.origin_y = doc_pt.y;
-        const Uuid id = tl.common.id;
-        (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(tl)));
-        selected_layer_id_ = id;
-        if (on_state_changed) on_state_changed();
-        update();
+        if (on_add_text) on_add_text(doc_pt);
     } else if (active_tool_ == ActiveTool::Crop) {
         cropping_ = true;
         crop_start_doc_ = doc_pt;
     } else if (active_tool_ == ActiveTool::Zoom) {
         const bool out = (event->modifiers() & Qt::AltModifier) != 0;
-        set_zoom(viewport_.zoom * (out ? 0.8 : 1.25));
+        zoom_at(viewport_.zoom * (out ? 0.8 : 1.25), event->position());
     }
 }
 
@@ -623,6 +709,7 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
     }
     if (panning_) {
         const QPointF delta = event->position() - last_mouse_pos_;
+        fitting_ = false;
         viewport_.pan.x -= delta.x() / viewport_.zoom;
         viewport_.pan.y -= delta.y() / viewport_.zoom;
         last_mouse_pos_ = event->position();
@@ -745,6 +832,11 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void CanvasViewportWidget::mouseDoubleClickEvent(QMouseEvent*) {
+    if (active_tool_==ActiveTool::Move && selected_layer_id_ && on_edit_text) {
+        transform_tool_.end();
+        on_edit_text(*selected_layer_id_);
+        return;
+    }
     if (active_tool_ == ActiveTool::Pen && pen_active_) {
         finish_pen_path();
     }
@@ -752,7 +844,7 @@ void CanvasViewportWidget::mouseDoubleClickEvent(QMouseEvent*) {
 
 void CanvasViewportWidget::wheelEvent(QWheelEvent* event) {
     const double factor = (event->angleDelta().y() > 0) ? 1.15 : (1.0 / 1.15);
-    set_zoom(viewport_.zoom * factor);
+    zoom_at(viewport_.zoom * factor, event->position());
 }
 
 void CanvasViewportWidget::keyPressEvent(QKeyEvent* event) {

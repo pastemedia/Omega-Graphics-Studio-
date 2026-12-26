@@ -19,6 +19,13 @@
 #include "omega/workers/trace_studio.hpp"
 
 #include <QAction>
+#include <QMenu>
+#include <QToolButton>
+#include <QSignalBlocker>
+#include <QScreen>
+#include <QStandardPaths>
+#include <QFileInfo>
+#include "studio_art.hpp"
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -38,6 +45,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
@@ -75,15 +83,17 @@ doc::ColorRgba to_omega_color(const QColor& c) {
 } // namespace
 
 MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
-                       recovery::SessionRecoveryManager& recovery, QWidget* parent, bool recovered)
+                       recovery::SessionRecoveryManager& recovery, std::filesystem::path library_path,
+                       bool recovered, QWidget* parent)
     : QMainWindow(parent),
+      library_path_(std::move(library_path)),
       doc_(std::move(doc)),
       active_journal_(recovery.journal_for(doc_.id)),
       dispatcher_(undo_, &active_journal_),
       settings_(settings),
       recovery_(recovery) {
     setWindowTitle(QStringLiteral("Omega Graphics Studio"));
-    resize(1440, 880);
+
     setDockNestingEnabled(true);
 
     if (!recovered) saved_revision_ = doc_.revision;
@@ -101,12 +111,20 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
 
     canvas_ = new CanvasViewportWidget(doc_, dispatcher_, this);
     canvas_->on_state_changed = [this] { refresh_panels(); };
-    canvas_->on_frame_rendered = [this](const render::RenderSurface& surf, const Rect2d& vis) {
+    canvas_->on_frame_rendered = [this, cached=QImage(), key=Uuid{}, revision=doc_.revision]
+        (const render::RenderSurface& surf, const Rect2d& vis) mutable {
         if (histogram_) {
             histogram_->set_histogram(compositor::DevelopPipeline::compute_histogram(surf));
         }
         if (navigator_) {
-            navigator_->update_preview(surf, vis, doc_.pixel_dimensions);
+            if (cached.isNull() || (navigator_->isVisible() && (key!=doc_.id || revision!=doc_.revision))) {
+                const auto width=std::clamp(int(std::min(214.,116.*double(doc_.pixel_dimensions.width)/
+                    double(doc_.pixel_dimensions.height))),1,214);
+                cached=artwork_preview(doc_,width).toImage();
+                key=doc_.id;
+                revision=doc_.revision;
+            }
+            navigator_->update_preview(cached,vis,doc_.pixel_dimensions);
         }
     };
     canvas_->on_cursor_moved = [this](DocumentCoord pt) {
@@ -120,16 +138,70 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
 
     build_menus_and_bars();
     build_docks();
+    build_library();
+    canvas_->on_edit_text=[this](Uuid id){ edit_type({},id); };
+    for (auto* dock : {vector_dock_,char_dock_,para_dock_,preflight_dock_,colour_dock_,
+                       trace_dock_,adjustments_dock_}) {
+        auto* content=dock->widget();
+        auto* scroll=new QScrollArea;
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setWidget(content);
+        dock->setWidget(scroll);
+    }
+    for (auto* dock : findChildren<QDockWidget*>()) dock->setObjectName(dock->windowTitle());
     build_command_palette();
     apply_theme(settings_.get_theme());
     switch_persona(StudioPersona::Photo);
+    if (!doc_.root_layer_ids.empty()) canvas_->set_selected_layer(doc_.root_layer_ids.back());
     refresh_panels();
+    // Qt resolves hidden dock tabs during the first layout pass.
+    QTimer::singleShot(0,this,[this]{
+        if(isMaximized() || isFullScreen()) return;
+        QSize initial(1440,880);
+        if (screen() && QApplication::platformName()!="offscreen")
+            initial=initial.boundedTo(screen()->availableGeometry().size()-QSize(24,60));
+        resize(initial);
+        if(initial.width()<1050) library_->hide();
+        resizeDocks({library_,layers_dock_},{235,300},Qt::Horizontal);
+        resizeDocks({histogram_dock_,layers_dock_,props_dock_},{180,430,165},Qt::Vertical);
+        canvas_->fit_page();
+    });
 }
 
 MainWindow::~MainWindow() = default;
 
 void MainWindow::apply_theme(settings::ThemeKind theme) {
-    setStyleSheet(stylesheet_for_theme(theme));
+    const bool dark=theme==settings::ThemeKind::Dark;
+    const QString fg=dark ? "#e4e7ee" : "#252935";
+    const QString accent=dark ? "#a69bff" : "#5840bd";
+    setStyleSheet(stylesheet_for_theme(theme) + QString(R"(
+        QWidget {font-size: 13px;}
+        QLabel, QCheckBox, QGroupBox, QDockWidget, QAbstractScrollArea > QWidget > QWidget {color:%1;}
+        QPlainTextEdit {background:%3; color:%1; padding:8px;}
+        QDockWidget::title {padding:7px 10px; font-weight:600;}
+        QToolBar {spacing:4px;}
+        QToolBar#Tools {background:#272932; padding:5px;}
+        QToolBar#Tools QToolButton {padding:5px;}
+        QToolBar#Tools QToolButton:checked, QPushButton:checked {background:#5547ae; color:white; border-color:#9e91fd;}
+        QToolBar#Tools QToolButton:hover {background:#484760;}
+        QToolButton#starter {padding:6px; border-radius:7px; background:%3;}
+        QToolButton#starter:hover {border:1px solid %2;}
+        QLabel#section {font-size:11px; letter-spacing:1px; color:%2; font-weight:700; padding:5px 0;}
+        QLabel#project {font-weight:600; padding:0 10px;}
+        QPushButton#element {font-size:19px; padding:4px;}
+        QPushButton#primary {background:#6a54db; border:1px solid #9f8afa; color:white; font-weight:600; padding:6px 16px;}
+        QPushButton#primary:hover {background:#806aef;}
+        QListWidget::item {padding:6px; border-radius:4px;}
+        QListWidget::item:selected {background:#514694; color:white;}
+        QTabBar::tab:selected {border-top:2px solid %2; color:%2;}
+        QSlider::sub-page:horizontal {background:%2;}
+        QSlider::handle:horizontal {background:%2; border:none;}
+        QScrollArea, QScrollArea > QWidget > QWidget {background:%3;}
+        QMainWindow::separator {width:4px; height:4px; background:%3;}
+        QPushButton:focus, QToolButton:focus {border:1px solid %2;}
+        QToolTip {background:#343748; color:white; padding:6px; border:1px solid #706a98;}
+    )").arg(fg,accent,dark ? "#20222b" : "#eceef5"));
     (void)settings_.set_theme(theme);
 }
 
@@ -167,16 +239,21 @@ void MainWindow::switch_persona(StudioPersona persona) {
     if (is_develop && develop_dock_) develop_dock_->raise();
     if (is_vector && vector_dock_) vector_dock_->raise();
     if (is_prepress && preflight_dock_) preflight_dock_->raise();
-    if (is_photo && layers_dock_) layers_dock_->raise();
+    if (is_photo && layers_dock_) { layers_dock_->raise(); histogram_dock_->raise(); props_dock_->raise(); }
 
     refresh_panels();
 }
 
 void MainWindow::build_menus_and_bars() {
     auto* file_menu = menuBar()->addMenu("&File");
-    file_menu->addAction("&New Document...", this, &MainWindow::on_new_document, QKeySequence::New);
+    file_menu->addAction("&New Document...", this, &MainWindow::new_project_dialog, QKeySequence::New);
     file_menu->addAction("&Open .ogd...", this, &MainWindow::on_open_ogd, QKeySequence::Open);
     file_menu->addAction("&Save .ogd...", this, &MainWindow::on_save_ogd, QKeySequence::Save);
+    file_menu->addAction("Save &As...", [this] {
+        const auto before=current_path_;
+        current_path_.clear();
+        if (!on_save_ogd()) current_path_=before;
+    }, QKeySequence::SaveAs);
     file_menu->addSeparator();
     file_menu->addAction("Export &PNG...", [this] { on_export("png"); });
     file_menu->addAction("Export &JPEG...", [this] { on_export("jpg"); });
@@ -235,25 +312,21 @@ void MainWindow::build_menus_and_bars() {
         doc::Layer l;
         l.common.name = "Raster Layer";
         l.common.kind = doc::LayerKind::Raster;
-        l.raster.tiles.fill_rect(40, 40, 160, 120, doc::Rgba8{40, 130, 220, 255});
+
         canvas_->set_selected_layer(l.common.id);
         (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(l)));
         refresh_panels();
         canvas_->update();
     });
-    layer_menu->addAction("New &Text Layer", [this] {
-        doc::Layer l;
-        l.common.name = "Text Layer";
-        l.common.kind = doc::LayerKind::Text;
-        l.text.text_utf8 = "Omega";
-        l.text.font_path = typo::TextShaper::find_default_system_font();
-        l.text.origin_x = 60.0;
-        l.text.origin_y = 140.0;
-        canvas_->set_selected_layer(l.common.id);
-        (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(l)));
-        refresh_panels();
-        canvas_->update();
-    });
+    layer_menu->addAction("New &Text Layer", [this] { edit_type({60,100}); });
+    layer_menu->addAction("Rename layer...", [this] {
+        const auto id=canvas_->selected_layer();
+        const auto* layer=id ? doc_.find_layer(*id) : nullptr;
+        if(!layer) return;
+        const auto name=QInputDialog::getText(this,"Rename layer","Layer name",QLineEdit::Normal,
+            QString::fromStdString(layer->common.name)).trimmed();
+        if(!name.isEmpty()) edit_layer(*id,[&](auto& l){l.common.name=name.toStdString();},"Rename layer");
+    }, QKeySequence("F2"));
 
     auto* view_menu = menuBar()->addMenu("&View");
     view_menu->addAction("Zoom &In", [this] { canvas_->set_zoom(canvas_->zoom() * 1.25); });
@@ -296,6 +369,24 @@ void MainWindow::build_menus_and_bars() {
         }
     });
 
+    auto* restore=window_menu->addMenu("Restore workspace");
+    connect(restore,&QMenu::aboutToShow,this,[this,restore]{
+        restore->clear();
+        for(const auto& name:settings_.list_workspace_presets()) {
+            restore->addAction(QString::fromStdString(name),[this,name]{
+                auto state=settings_.load_workspace_preset(name);
+                if(!state || !restoreState(QByteArray::fromBase64(QByteArray::fromStdString(*state))))
+                    statusBar()->showMessage("Could not restore this workspace",4000);
+            });
+        }
+        if(restore->isEmpty()) restore->addAction("Save a workspace first")->setEnabled(false);
+    });
+    auto* panels=window_menu->addMenu("Panels");
+    connect(panels,&QMenu::aboutToShow,this,[this,panels]{
+        panels->clear();
+        for(auto* dock:findChildren<QDockWidget*>()) panels->addAction(dock->toggleViewAction());
+    });
+
     auto* help_menu = menuBar()->addMenu("&Help");
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
@@ -307,6 +398,10 @@ void MainWindow::build_menus_and_bars() {
     // Top Persona Switcher + Contextual Tool Options Bar
     auto* top_bar = addToolBar("Studio Bar");
     top_bar->setMovable(false);
+    top_bar->setObjectName("Studio");
+    auto* brand = new QLabel("  Ω   OMEGA   ");
+    brand->setStyleSheet("font-size:15px; font-weight:700; letter-spacing:1px; color:#9583ef;");
+    top_bar->addWidget(brand);
     auto* persona_container = new QWidget(top_bar);
     auto* p_layout = new QHBoxLayout(persona_container);
     p_layout->setContentsMargins(4, 2, 8, 2);
@@ -334,20 +429,35 @@ void MainWindow::build_menus_and_bars() {
             &CanvasViewportWidget::set_brush_size);
     top_bar->addWidget(brush_sz_spin);
 
-    auto* brush_col_btn = new QPushButton("Brush Color", top_bar);
-    connect(brush_col_btn, &QPushButton::clicked, this, [this] {
-        const QColor c = QColorDialog::getColor(QColor(25, 115, 230), this, "Brush Color");
-        if (c.isValid()) canvas_->set_brush_color(to_omega_color(c));
+    ink_button_=new QPushButton;
+    ink_button_->setToolTip("Brush, shape and text colour");
+    connect(ink_button_,&QPushButton::clicked,this,[this]{
+        choose_ink(QColorDialog::getColor(ink_,this,"Studio colour"));
     });
-    top_bar->addWidget(brush_col_btn);
-
-    auto* cmd_btn = new QPushButton("Quick Command (Ctrl+K)", top_bar);
-    connect(cmd_btn, &QPushButton::clicked, this, [this] { open_command_palette(); });
+    top_bar->addWidget(ink_button_);
+    project_title_=new QLabel;
+    project_title_->setObjectName("project");
+    project_title_->setAlignment(Qt::AlignCenter);
+    project_title_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+    top_bar->addWidget(project_title_);
+    auto* cmd_btn=new QPushButton("Search   Ctrl+K");
+    connect(cmd_btn,&QPushButton::clicked,this,[this]{ open_command_palette(); });
     top_bar->addWidget(cmd_btn);
+    auto* save=new QPushButton("Save");
+    connect(save,&QPushButton::clicked,this,&MainWindow::on_save_ogd);
+    top_bar->addWidget(save);
+    auto* export_btn=new QPushButton("Export");
+    export_btn->setObjectName("primary");
+    auto* exports=new QMenu(export_btn);
+    for(auto* action:file_menu->actions())
+        if(action->text().startsWith("Export")) exports->addAction(action);
+    export_btn->setMenu(exports);
+    top_bar->addWidget(export_btn);
 
     // Left Studio Tool Palette with crisp vector icons & single-key shortcuts
     auto* left_bar = addToolBar("Tools");
     left_bar->setMovable(false);
+    left_bar->setObjectName("Tools");
     left_bar->setIconSize(QSize(20, 20));
     addToolBar(Qt::LeftToolBarArea, left_bar);
     auto* tool_group = new QActionGroup(this);
@@ -356,6 +466,7 @@ void MainWindow::build_menus_and_bars() {
     auto add_tool = [&](const char* label, const char* icon_key, const char* shortcut,
                         ActiveTool tool, bool checked = false) {
         auto* act = left_bar->addAction(make_tool_icon(icon_key), label);
+        act->setData(int(tool));
         act->setCheckable(true);
         act->setChecked(checked);
         act->setShortcut(QKeySequence(shortcut));
@@ -383,11 +494,22 @@ void MainWindow::build_menus_and_bars() {
     add_tool("Hand", "hand", "H", ActiveTool::Hand);
     add_tool("Zoom", "zoom", "Z", ActiveTool::Zoom);
 
+    auto* fit=new QPushButton("Fit page");
+    fit->setShortcut(QKeySequence("Ctrl+0"));
+    connect(fit,&QPushButton::clicked,canvas_,&CanvasViewportWidget::fit_page);
+    statusBar()->addPermanentWidget(fit);
+    for(auto label:QStringList{"−","100%","+"}) {
+        auto* btn=new QPushButton(label);
+        connect(btn,&QPushButton::clicked,this,[this,label]{
+            canvas_->set_zoom(label=="100%" ? 1 : canvas_->zoom()*(label=="+" ? 1.25 : 0.8));
+        });
+        statusBar()->addPermanentWidget(btn);
+    }
     // Status bar
     cursor_label_ = new QLabel(QStringLiteral("X: 0  Y: 0"), this);
     status_label_ = new QLabel(this);
     statusBar()->addWidget(cursor_label_);
-    statusBar()->addPermanentWidget(status_label_);
+    statusBar()->addWidget(status_label_,1);
 }
 
 void MainWindow::build_docks() {
@@ -400,6 +522,12 @@ void MainWindow::build_docks() {
     // 2. Live Navigator Dock
     nav_dock_ = new QDockWidget("Navigator", this);
     navigator_ = new NavigatorWidget(nav_dock_);
+    navigator_->setCursor(Qt::CrossCursor);
+    navigator_->setToolTip("Click to centre the canvas here");
+    navigator_->on_navigate=[this](DocumentCoord point){canvas_->centre_on(point);};
+    connect(nav_dock_,&QDockWidget::visibilityChanged,this,[this](bool visible){
+        if(visible) canvas_->update();
+    });
     nav_dock_->setWidget(navigator_);
     addDockWidget(Qt::RightDockWidgetArea, nav_dock_);
 
@@ -415,17 +543,38 @@ void MainWindow::build_docks() {
     opacity_slider_->setValue(100);
     blend_row->addWidget(blend_combo_);
     blend_row->addWidget(opacity_slider_);
+    opacity_value_=new QLabel("100%");
+    blend_row->addWidget(opacity_value_);
     ll->addLayout(blend_row);
 
     layers_list_ = new QListWidget(lw);
+    layers_list_->setToolTip("Tick to show or hide · Double-click text to edit · F2 to rename");
     ll->addWidget(layers_list_);
+    connect(layers_list_,&QListWidget::itemChanged,this,[this](QListWidgetItem* item){
+        if(syncing_layers_ui_) return;
+        const auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
+        if(!id) return;
+        const bool visible=item->checkState()==Qt::Checked;
+        QTimer::singleShot(0,this,[this,id,visible]{
+            edit_layer(*id,[visible](auto& l){ l.common.visible=visible; },"Layer visibility");
+        });
+    });
+    connect(layers_list_,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
+        auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
+        if(id) edit_type({},id);
+    });
 
     auto* btn_row = new QHBoxLayout();
-    auto* add_r_btn = new QPushButton("+R", lw);
-    auto* dup_btn = new QPushButton("Dup", lw);
+    auto* add_r_btn = new QPushButton("+", lw);
+    auto* dup_btn = new QPushButton("Copy", lw);
     auto* del_btn = new QPushButton("Del", lw);
-    auto* up_btn = new QPushButton("Up", lw);
-    auto* dn_btn = new QPushButton("Dn", lw);
+    auto* up_btn = new QPushButton("↑", lw);
+    auto* dn_btn = new QPushButton("↓", lw);
+    add_r_btn->setToolTip("New paint layer");
+    dup_btn->setToolTip("Duplicate selected layer");
+    del_btn->setToolTip("Delete selected layer");
+    up_btn->setToolTip("Raise layer");
+    dn_btn->setToolTip("Lower layer");
     btn_row->addWidget(add_r_btn);
     btn_row->addWidget(dup_btn);
     btn_row->addWidget(del_btn);
@@ -438,28 +587,19 @@ void MainWindow::build_docks() {
     connect(layers_list_, &QListWidget::currentRowChanged, this, [this](int row) {
         if (syncing_layers_ui_) return;
         if (row >= 0 && static_cast<std::size_t>(row) < doc_.root_layer_ids.size()) {
-            const Uuid id = doc_.root_layer_ids[static_cast<std::size_t>(row)];
-            canvas_->set_selected_layer(id);
-            if (const auto* l = doc_.find_layer(id)) {
-                syncing_layers_ui_ = true;
-                blend_combo_->setCurrentIndex(static_cast<int>(l->common.blend_mode));
-                opacity_slider_->setValue(static_cast<int>(std::lround(l->common.opacity * 100.0f)));
-                syncing_layers_ui_ = false;
-            }
+            canvas_->set_selected_layer(doc_.root_layer_ids[doc_.root_layer_ids.size()-1-static_cast<size_t>(row)]);
+            sync_selection();
         }
     });
     connect(blend_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (syncing_layers_ui_) return;
         if (const auto sid = canvas_->selected_layer()) {
-            if (auto* l = doc_.find_layer(*sid)) {
-                l->common.blend_mode = static_cast<doc::BlendMode>(std::clamp(idx, 0, 3));
-                ++doc_.revision;
-                canvas_->update();
-            }
+            edit_layer(*sid,[idx](auto& l){l.common.blend_mode=static_cast<doc::BlendMode>(std::clamp(idx,0,3));},"Blend mode");
         }
     });
     connect(opacity_slider_, &QSlider::valueChanged, this, [this](int val) {
         if (syncing_layers_ui_) return;
+        opacity_value_->setText(QString::number(val)+"%");
         if (const auto sid = canvas_->selected_layer()) {
             (void)dispatcher_.dispatch(
                 doc_, std::make_unique<cmd::SetLayerOpacityCommand>(
@@ -471,7 +611,7 @@ void MainWindow::build_docks() {
         doc::Layer l;
         l.common.name = "Raster Layer";
         l.common.kind = doc::LayerKind::Raster;
-        l.raster.tiles.fill_rect(30, 30, 120, 80, doc::Rgba8{40, 140, 225, 255});
+
         canvas_->set_selected_layer(l.common.id);
         (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(l)));
         refresh_panels();
@@ -530,6 +670,7 @@ void MainWindow::build_docks() {
         }
     });
 
+    connect(opacity_slider_,&QSlider::sliderReleased,this,&MainWindow::refresh_panels);
     // 4. Adjustments Dock (1-click non-destructive layers)
     adjustments_dock_ = new QDockWidget("Adjustments", this);
     auto* adj_w = new QWidget(adjustments_dock_);
@@ -933,14 +1074,17 @@ void MainWindow::build_docks() {
 void MainWindow::build_command_palette() {
     commands_.clear();
     commands_.push_back({"Switch to Photo Persona", "Persona", [this] { switch_persona(StudioPersona::Photo); }});
-    commands_.push_back({"Switch to Develop Persona (Lightroom)", "Persona", [this] { switch_persona(StudioPersona::Develop); }});
-    commands_.push_back({"Switch to Vector Persona (Illustrator)", "Persona", [this] { switch_persona(StudioPersona::Vector); }});
+    commands_.push_back({"Switch to Develop", "Persona", [this] { switch_persona(StudioPersona::Develop); }});
+    commands_.push_back({"Switch to Vector", "Persona", [this] { switch_persona(StudioPersona::Vector); }});
     commands_.push_back({"Switch to Prepress Persona", "Persona", [this] { switch_persona(StudioPersona::Prepress); }});
-    commands_.push_back({"Brush Tool (B)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::Brush); }});
-    commands_.push_back({"Clone Stamp (S)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::CloneStamp); }});
-    commands_.push_back({"Healing Brush (J)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::Heal); }});
-    commands_.push_back({"Pen Tool (P)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::Pen); }});
-    commands_.push_back({"Node Edit Tool (A)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::NodeEdit); }});
+    commands_.push_back({"New blank document", "File", [this]{new_project_dialog();}});
+    commands_.push_back({"Open project", "File", [this]{on_open_ogd();}});
+    commands_.push_back({"Save project", "File", [this]{on_save_ogd();}});
+    commands_.push_back({"Fit page", "View", [this]{canvas_->fit_page();}});
+    commands_.push_back({"Loktak", "Starter", [this]{start_art(0);}});
+    commands_.push_back({"Frequency", "Starter", [this]{start_art(1);}});
+    for(auto* action:findChild<QToolBar*>("Tools")->actions())
+        if(action->isCheckable()) commands_.push_back({action->toolTip(),"Tool",[action]{action->trigger();}});
     commands_.push_back({"Pathfinder: Unite", "Vector", [this] { run_pathfinder(0); }});
     commands_.push_back({"Pathfinder: Intersect", "Vector", [this] { run_pathfinder(1); }});
     commands_.push_back({"Pathfinder: Subtract", "Vector", [this] { run_pathfinder(2); }});
@@ -1032,17 +1176,51 @@ void MainWindow::run_pathfinder(int op_kind) {
     canvas_->update();
 }
 
+void MainWindow::sync_selection() {
+    const QSignalBlocker blockBlend(blend_combo_), blockOpacity(opacity_slider_);
+    const auto id=canvas_->selected_layer();
+    const auto* l=id ? doc_.find_layer(*id) : nullptr;
+    blend_combo_->setEnabled(l);
+    opacity_slider_->setEnabled(l);
+    blend_combo_->setCurrentIndex(l ? int(l->common.blend_mode) : 0);
+    opacity_slider_->setValue(l ? int(std::lround(l->common.opacity*100)) : 100);
+    opacity_value_->setText(QString::number(opacity_slider_->value())+"%");
+}
+
 void MainWindow::refresh_panels() {
+    const auto title=current_path_.empty() ? QString::fromStdString(doc_.title) :
+        QFileInfo(QString::fromStdU16String(current_path_.u16string())).fileName();
+    const auto shown=title+(saved_revision_==doc_.revision ? "" : "  •");
+    project_title_->setText(shown.left(26));
+    setWindowTitle(shown+"   —   Omega Graphics Studio");
     syncing_layers_ui_ = true;
     layers_list_->clear();
     int sel_row = -1;
     const auto sid = canvas_->selected_layer();
     for (std::size_t i = 0; i < doc_.root_layer_ids.size(); ++i) {
-        const Uuid& rid = doc_.root_layer_ids[i];
+        const Uuid& rid = doc_.root_layer_ids[doc_.root_layer_ids.size()-1-i];
         if (const auto* l = doc_.find_layer(rid)) {
-            layers_list_->addItem(QString("%1 %2")
-                                      .arg(layer_kind_badge(l->common.kind),
-                                           QString::fromStdString(l->common.name)));
+            auto* item=new QListWidgetItem(QString::fromStdString(l->common.name),layers_list_);
+            item->setData(Qt::UserRole,QString::fromStdString(uuid_to_string(rid)));
+            item->setCheckState(l->common.visible ? Qt::Checked : Qt::Unchecked);
+            item->setToolTip(layer_kind_badge(l->common.kind)+"  "+item->text());
+            QPixmap icon(24,24);
+            icon.fill(Qt::transparent);
+            QPainter painter(&icon);
+            painter.setPen(Qt::NoPen);
+            QColor tint("#555e79");
+            if (!l->vector.paths.empty() && l->vector.paths.front().fill) {
+                auto c=l->vector.paths.front().fill->color;
+                tint=QColor::fromRgbF(c.r,c.g,c.b);
+            }
+            painter.setBrush(tint);
+            painter.drawRoundedRect(icon.rect(),4,4);
+            if (l->common.kind!=doc::LayerKind::Vector) {
+                painter.setPen(Qt::white);
+                painter.drawText(icon.rect(),Qt::AlignCenter,layer_kind_badge(l->common.kind).mid(1,1));
+            }
+            painter.end();
+            item->setIcon(QIcon(icon));
             if (sid && *sid == rid) {
                 sel_row = static_cast<int>(i);
             }
@@ -1053,11 +1231,13 @@ void MainWindow::refresh_panels() {
     }
     syncing_layers_ui_ = false;
 
+    sync_selection();
     history_list_->clear();
     history_list_->addItem(QString("Undo steps: %1 | Redo steps: %2")
                                .arg(undo_.undo_count())
                                .arg(undo_.redo_count()));
 
+    for (const auto& name:undo_.undo_names()) history_list_->addItem(QString::fromStdString(name));
     properties_label_->setText(
         QString("Title: %1\nSize: %2 x %3 px\nDPI: %4 x %5\nArtboards: %6\nGuides: %7\nLayers: %8")
             .arg(QString::fromStdString(doc_.title))
@@ -1112,6 +1292,7 @@ void MainWindow::replace_document(doc::Document next, std::filesystem::path path
         QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
     }
     canvas_->reset_document_state();
+    if (!doc_.root_layer_ids.empty()) canvas_->set_selected_layer(doc_.root_layer_ids.back());
     develop_settings_ = {};
     sync_develop_controls();
     refresh_panels();
@@ -1152,6 +1333,8 @@ bool MainWindow::on_save_ogd() {
     }
     current_path_ = std::move(path);
     saved_revision_ = doc_.revision;
+    refresh_panels();
+    statusBar()->showMessage("Project saved",3000);
     if (!recovery_.checkpoint(doc_)) {
         statusBar()->showMessage("Project saved, recovery checkpoint failed.", 15000);
     }
@@ -1183,10 +1366,40 @@ void MainWindow::on_export(const std::string& ext) {
     else opts.format = formats::ExportFormat::Png;
     if (auto r = formats::export_document(doc_, std::filesystem::path(file.toStdU16String()), opts); !r) {
         QMessageBox::warning(this, "Export Failed", QString::fromStdString(r.error().message));
-    }
+    } else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
 }
 
 bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
+    start_art(0);
+    if (!doc_.validate_invariants() || !canvas_->selected_layer()) return false;
+    if (height()>1000 || width()>1540) return false;
+    if (const auto preview=qEnvironmentVariable("OMEGA_WORKSPACE_CAPTURE"); !preview.isEmpty()) {
+        if (QFileInfo::exists(preview)) return false;
+        statusBar()->clearMessage();
+        QApplication::processEvents();
+        canvas_->fit_page();
+        if (!grab().save(preview)) return false;
+    }
+    const auto type_id = *canvas_->selected_layer();
+    save_asset();
+    if (assets_->count()!=1) return false;
+    edit_layer(type_id,[](auto& l){l.common.visible=false;},"Visibility");
+    if(doc_.find_layer(type_id)->common.visible || !undo_.undo(doc_) ||
+       !doc_.find_layer(type_id)->common.visible) return false;
+    auto image_path=sandbox / "placed.png";
+    if(!artwork_preview(studio_art(1),160).save(QString::fromStdU16String(image_path.u16string()))) return false;
+    place_image(QString::fromStdU16String(image_path.u16string()));
+    if(!canvas_->selected_layer() || doc_.find_layer(*canvas_->selected_layer())->common.kind!=doc::LayerKind::Raster) return false;
+    current_path_=sandbox / "lake.ogd";
+    if(!on_save_ogd()) return false;
+    auto lake=formats::load_ogd(current_path_);
+    if(!lake || lake.value().layers.size()!=doc_.layers.size()) return false;
+    on_new_document();
+    load_asset();
+    if(doc_.layers.size()!=1 || doc_.layers.contains(type_id) ||
+       doc_.layers.begin()->second.text.text_utf8.empty() || !undo_.undo(doc_)) return false;
+    replace_document(doc::Document::create_from_physical("Untitled",
+        {210,297,PhysicalUnit::Millimeters},150,150),{});
     // 1. Photo Persona: Raster layer, Brush stroke, Clone Stamp, Undo/Redo
     switch_persona(StudioPersona::Photo);
     doc::Layer raster;
@@ -1312,7 +1525,8 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if (doc_.id != second || !undo_.can_redo()) return false;
     replies.append(QMessageBox::Discard);
     open_project(sandbox / "saved.ogd");
-    return doc_.id == original && replies.empty() && !undo_.can_redo() && !undo_.can_undo() && !canvas_->selected_layer() &&
+    return doc_.id == original && replies.empty() && !undo_.can_redo() && !undo_.can_undo() &&
+           canvas_->selected_layer() == doc_.root_layer_ids.back() &&
            saved_revision_ == doc_.revision;
 }
 

@@ -54,6 +54,11 @@ public:
     void set_snap_enabled(bool enabled);
     void set_zoom(double zoom);
     void reset_view();
+    void fit_page();
+    void centre_on(DocumentCoord point);
+    std::function<void(Uuid)> on_edit_text;
+    void zoom_at(double level, QPointF anchor);
+    std::function<void(DocumentCoord)> on_add_text;
 
     void set_brush_size(double px);
     [[nodiscard]] double brush_size() const noexcept { return brush_settings_.size_px; }
@@ -86,6 +91,7 @@ public:
     std::function<void(DocumentCoord)> on_cursor_moved;
 
 protected:
+    void resizeEvent(QResizeEvent*) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -96,6 +102,7 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
 
 private:
+    std::optional<Uuid> pick_layer(DocumentCoord point);
     std::optional<Uuid> find_target_raster_layer() const noexcept;
     std::optional<Uuid> find_target_vector_layer() const noexcept;
     void commit_vector_layer(doc::VectorPath path, const std::string& name);
@@ -118,6 +125,7 @@ private:
 
     std::optional<Uuid> selected_layer_id_;
     std::optional<DocumentCoord> retouch_source_;
+    bool fitting_ = true;
     bool show_rulers_ = true;
     bool show_guides_ = true;
     bool soft_proof_ = false;

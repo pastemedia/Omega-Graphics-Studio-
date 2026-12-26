@@ -19,6 +19,11 @@ public:
     Result<void> undo(doc::Document& doc);
     Result<void> redo(doc::Document& doc);
 
+    [[nodiscard]] std::vector<std::string> undo_names() const {
+        std::vector<std::string> names;
+        for (auto i=undo_stack_.rbegin(); i!=undo_stack_.rend(); ++i) names.push_back((*i)->name());
+        return names;
+    }
     [[nodiscard]] bool can_undo() const noexcept { return !undo_stack_.empty(); }
     [[nodiscard]] bool can_redo() const noexcept { return !redo_stack_.empty(); }
     [[nodiscard]] std::size_t undo_count() const noexcept { return undo_stack_.size(); }

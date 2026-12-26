@@ -26,7 +26,7 @@ enum class StudioPersona : uint8_t { Photo, Develop, Vector, Prepress };
 class MainWindow final : public QMainWindow {
 public:
     MainWindow(doc::Document doc, settings::SettingsStore& settings,
-               recovery::SessionRecoveryManager& recovery, QWidget* parent = nullptr, bool recovered = false);
+               recovery::SessionRecoveryManager& recovery, std::filesystem::path library_path, bool recovered = false, QWidget* parent = nullptr);
     ~MainWindow() override;
 
     void switch_persona(StudioPersona persona);
@@ -35,6 +35,26 @@ public:
 private:
     void build_menus_and_bars();
     void build_docks();
+    void build_library();
+    void new_project_dialog();
+    void save_asset();
+    void load_asset();
+    std::filesystem::path library_path_;
+    QComboBox* assets_ = nullptr;
+    void start_art(int index);
+    void insert_layer(doc::Layer layer);
+    void edit_layer(const Uuid& id, const std::function<void(doc::Layer&)>& change, const char* label);
+    void edit_type(DocumentCoord point, std::optional<Uuid> existing = {});
+    void place_image(const QString& file);
+    void choose_ink(QColor colour);
+    void dragEnterEvent(QDragEnterEvent*) override;
+    void dropEvent(QDropEvent*) override;
+    void sync_selection();
+    QDockWidget* library_ = nullptr;
+    QLabel* opacity_value_ = nullptr;
+    QLabel* project_title_ = nullptr;
+    QPushButton* ink_button_ = nullptr;
+    QColor ink_{QStringLiteral("#F15B38")};
     void build_command_palette();
     void refresh_panels();
     void apply_theme(settings::ThemeKind theme);

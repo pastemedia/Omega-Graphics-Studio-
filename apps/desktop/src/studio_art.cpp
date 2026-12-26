@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "studio_art.hpp"
+#include "omega/tools/vector_shapes.hpp"
+#include "omega/typography/text_shaper.hpp"
+#include "omega/compositor/compositor.hpp"
+#include "omega/render/qpainter_backend.hpp"
+
+#include <QPainter>
+#include <cmath>
+#include <random>
+
+namespace omega::ui {
+namespace {
+doc::ColorRgba ink(unsigned rgb) {
+    return {float((rgb >> 16) & 255) / 255, float((rgb >> 8) & 255) / 255,
+            float(rgb & 255) / 255, 1};
+}
+
+struct Artwork {
+    doc::Document page;
+    doc::Layer& layer(const char* title, doc::LayerKind kind = doc::LayerKind::Vector) {
+        doc::Layer l;
+        l.common.name = title;
+        l.common.kind = kind;
+        const auto id = l.common.id;
+        page.root_layer_ids.push_back(id);
+        return page.layers.emplace(id, std::move(l)).first->second;
+    }
+    void shape(doc::VectorPath path, unsigned color) {
+        path.fill = doc::FillStyle{ink(color), doc::FillRule::NonZero};
+        path.stroke.reset();
+        page.layers.at(page.root_layer_ids.back()).vector.paths.push_back(std::move(path));
+    }
+    void box(double x,double y,double w,double h,unsigned color) {
+        shape(tools::make_rectangle({x,y,w,h}), color);
+    }
+    void oval(double x,double y,double w,double h,unsigned color) {
+        shape(tools::make_ellipse({x-w/2,y-h/2,w,h}), color);
+    }
+    void type(const char* label,double x,double y,double size,unsigned color) {
+        auto& t = layer(label, doc::LayerKind::Text).text;
+        t.text_utf8 = label;
+        t.font_path = typo::TextShaper::find_default_system_font();
+        t.font_size_px = size;
+        t.origin_x = x;
+        t.origin_y = y;
+        t.fill_color = ink(color);
+    }
+};
+
+void lake(Artwork& a) {
+    constexpr unsigned paper = 0xffedc9, dark = 0x102f37, red = 0xf15b38;
+    a.layer("Rice paper");
+    a.box(0,0,1440,1080,paper);
+    a.layer("Evening sun");
+    a.oval(1010,393,486,486,red);
+    for (int i=0; i<8; ++i) a.box(760,407+i*21,500,2+i,paper);
+    std::mt19937 rng(719);
+    auto rand01 = [&] { return double(rng()%10000) / 10000.; };
+    constexpr unsigned hills[]{0xe9ad72,0xd98256,0x718e7b,0x336b66,0x154952};
+    for (int k=0;k<5;++k) {
+        a.layer(("Ridge 0"+std::to_string(k+1)).c_str());
+        doc::VectorPath p;
+        p.move_to(62,700);
+        for(int i=0;i<=658;++i) {
+            double x=62+2*i;
+            double y=423+k*47 + (88-12*k)*std::sin(x/172.+k*1.45)
+                     + 22*std::sin(x/56.+k*2.) + 9*std::sin(x/17.+k)
+                     + 3*std::sin(x/4.) + rand01()*7;
+            p.line_to(x,std::min(680.,y));
+        }
+        p.line_to(1378,700);
+        p.close();
+        a.shape(std::move(p),hills[k]);
+    }
+    a.layer("Water and light");
+    a.box(62,682,1316,300,0x78b4a5);
+    for (int i=0;i<195;++i) {
+        double x=75+rand01()*1160, y=684+rand01()*288;
+        a.box(x,y,rand01()*134+2,rand01()*3+1,i%3 ? 0xa8cfaf : 0x54998e);
+    }
+    for (int i=0;i<54;++i)
+        a.box(950+rand01()*107,684+i*5,rand01()*123+3,1+rand01()*4,i%3 ? paper : 0xffac67);
+    a.layer("Floating gardens");
+    for (int i=0;i<13;++i) {
+        double x=120+rand01()*635, y=713+i*21;
+        double w=std::min(2*(x-65),100+rand01()*221);
+        a.oval(x,y,w,15+i*2,dark);
+        a.oval(x,y-4,w*0.97,11+i*2,0x306658);
+        a.oval(x,y-8,w*0.87,8+i,0xb0b953);
+    }
+    a.layer("Fisher and canoe");
+    doc::VectorPath boat;
+    boat.move_to(875,807); boat.cubic_to(920,822,1040,822,1084,802);
+    boat.line_to(1058,826); boat.line_to(904,826); boat.close();
+    a.shape(boat,dark);
+    a.oval(980,776,25,61,dark);
+    a.oval(978,744,16,20,dark);
+    a.oval(978,739,36,7,dark);
+    a.oval(978,736,21,10,dark);
+    doc::VectorPath pole;
+    pole.move_to(962,750); pole.line_to(966,750); pole.line_to(1046,857);
+    pole.line_to(1042,857); pole.close(); a.shape(pole,dark);
+    a.layer("Migrating birds");
+    for (int i=0;i<9;++i) {
+        double x=661+i*41, y=275-std::sin(i*0.55)*50+rand01()*27, s=12+rand01()*12;
+        doc::VectorPath p;
+        p.move_to(x-s,y-5); p.cubic_to(x-s/2,y-6,x-3,y-3,x,y);
+        p.cubic_to(x+4,y-7,x+s/2,y-8,x+s,y-9);
+        p.cubic_to(x+s/2,y-5,x+4,y-1,x,y+6);
+        p.close(); a.shape(p,dark);
+    }
+    a.type("M A N I P U R     /     I N D I A",64,89,23,dark);
+    a.type("LOKTAK",55,242,146,dark);
+    a.type("24°33′ N     93°47′ E",64,1037,23,dark);
+    a.type("LAKE SERIES     /     01",1100,1037,23,dark);
+}
+
+void rhythm(Artwork& a) {
+    constexpr unsigned night=0x211841, lime=0xdfff59, violet=0x9276ff, peach=0xff9379;
+    a.layer("Midnight"); a.box(0,0,1440,1080,night);
+    for (int i=0;i<3;++i) {
+        a.layer(("Wave 0"+std::to_string(i+1)).c_str());
+        for (int j=0;j<17;++j) {
+            const double w=725-j*43;
+            a.oval(377+i*344,562,w,w,j%2 ? night : (i==0 ? violet : i==1 ? peach : lime));
+        }
+    }
+    a.type("FREQUENCY",55,146,128,lime);
+    a.type("NIGHT SESSIONS",65,1017,50,peach);
+    a.type("VOL.   03",1166,1017,48,lime);
+}
+} // namespace
+
+doc::Document studio_art(int index) {
+    Artwork art{doc::Document::create_from_physical(index ? "Frequency" : "Loktak",
+        {1440,1080,PhysicalUnit::Pixels}, 144,144)};
+    if (index) rhythm(art); else lake(art);
+    return std::move(art.page);
+}
+
+QPixmap artwork_preview(const doc::Document& doc, int width) {
+    const double aspect=double(doc.pixel_dimensions.height)/double(doc.pixel_dimensions.width);
+    const int height=std::clamp(int(std::lround(std::min(2.,aspect)*width)),1,width*2);
+    render::RenderSurface pixels(width,height);
+    render::QPainterRenderBackend backend;
+    compositor::TiledCompositor comp;
+    typo::TextShaper shaper;
+    render::ViewportRenderRequest req;
+    req.zoom_factor = std::min(width / double(doc.pixel_dimensions.width),
+                               height / double(doc.pixel_dimensions.height));
+    req.doc_to_device = Transform2d::scale(req.zoom_factor,req.zoom_factor);
+    if (!comp.render(doc,req,backend,pixels,shaper)) return {};
+    return QPixmap::fromImage(QImage(pixels.rgba8.data(),pixels.width,pixels.height,
+                                    QImage::Format_RGBA8888_Premultiplied));
+}
+} // namespace omega::ui

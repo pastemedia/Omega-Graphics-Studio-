@@ -2,6 +2,17 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Creative workspace
+
+The first launch opens **Loktak**, a layered travel poster. The Creative library also offers **Frequency**, a geometric music poster. Click a starter to open a fresh editable copy. A saved project remains separate from its starter. Use **Ctrl+N** for a blank print or screen preset, custom pixel dimensions and resolution.
+
+- **Place artwork** by dropping a PNG, JPEG, BMP or WebP on the workspace or pressing **Ctrl+Shift+I**. Support depends on installed Qt image plugins. Images up to 64 megapixels are centred and scaled to fit. The layer retains its source pixels.
+- **Select and arrange** with **V**. Click visible vector, text or raster artwork to select its root layer. Alt-drag moves the current selection without changing it. In Layers, use the checkbox for visibility, F2 to rename and the arrows to reorder. Groups and adjustments are selected from the panel.
+- **Set type** with **T**, then click the canvas. Double-click a text layer to edit the wording, font file, size and tracking. Saved Character styles are available in the editor. Font files stay on the local system.
+- **Build a palette** by choosing one of four colour sets or selecting a custom colour from the top bar. A swatch sets the drawing colour. Apply to selected layer recolours text, fills or vector paths and can be undone.
+- **Reuse a layer** with My assets → Save layer. Insert makes an independent copy in the current project, preserving relative placement. Assets are local, single-layer .ogd files under the application data library directory. Groups and layers linked to a clipping base are excluded.
+- **Navigate** with pointer-centred wheel zoom, Ctrl+0 to fit, or a click in Navigator. Ctrl+K searches tools, starters, effects and exports. Window → Panels reopens hidden docks. Save and restore named panel layouts from Window.
+
 ## Protecting projects
 
 Save editable projects as `.ogd`. New, Open and Close prompt you to save, discard or cancel if the document revision has changed. A cancelled or failed save keeps the current project open. Undo and redo belong to the current project and reset on reload. Recovered sessions prompt for a new save.

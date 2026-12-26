@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "src/main_window.hpp"
+#include "src/studio_art.hpp"
 
 #include <QApplication>
 #include <QMessageBox>
@@ -54,9 +55,13 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (!smoke_test && !recovered_session && settings.get_preference("studio.welcome").empty()) {
+        doc = omega::ui::studio_art(0);
+        (void)settings.set_preference("studio.welcome", "seen");
+    }
     int exit_code = 0;
     {
-        omega::ui::MainWindow win(std::move(doc), settings, recovery, nullptr, recovered_session);
+        omega::ui::MainWindow win(std::move(doc), settings, recovery, data_dir / "library", recovered_session);
         win.show();
         QApplication::processEvents();
         if (smoke_test) {
