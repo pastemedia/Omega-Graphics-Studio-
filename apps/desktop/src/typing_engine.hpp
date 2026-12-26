@@ -8,6 +8,7 @@ extern const Script scripts[3];
 struct Choice {
     QString word, reason;
 };
+QString mayekReading(QString word);
 QString convert(QStringView input,int id);
 QList<Choice> suggest(int id,QString roman,QString displayed,QString previous);
 QString validateWords(QString data,int id);

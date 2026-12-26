@@ -368,7 +368,8 @@ class CanvasText final : public QPlainTextEdit {
         }
         if(event->type()==QEvent::ShortcutOverride){
             auto* key=static_cast<QKeyEvent*>(event);
-            if((key->modifiers()==Qt::AltModifier && key->key()>=Qt::Key_1 && key->key()<=Qt::Key_3 && !choices_.isEmpty()) ||
+            if((key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_M && mode_->currentIndex()==1 && !roman_.isEmpty()) ||
+               (key->modifiers()==Qt::AltModifier && key->key()>=Qt::Key_1 && key->key()<=Qt::Key_3 && !choices_.isEmpty()) ||
                (key->key()==Qt::Key_Space && key->modifiers()==Qt::ControlModifier && mode_->currentIndex()>0) ||
                !(key->modifiers()&(Qt::ControlModifier|Qt::MetaModifier|Qt::AltModifier)) ||
                key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter){
@@ -408,6 +409,16 @@ class CanvasText final : public QPlainTextEdit {
     void keyPressEvent(QKeyEvent* e) override {
         if(e->key()==Qt::Key_Shift||e->key()==Qt::Key_Alt||e->key()==Qt::Key_Control||
            e->key()==Qt::Key_Meta||e->key()==Qt::Key_AltGr)return;
+        if(e->modifiers()==Qt::AltModifier && e->key()==Qt::Key_M &&
+           mode_->currentIndex()==1 && !roman_.isEmpty()){
+            auto reading=typing::mayekReading(roman_);
+            if(reading.isEmpty())return;
+            choices_={{reading,"Mayek AI"}};
+            from_=start_;
+            until_=textCursor().position();
+            choose(0);
+            return;
+        }
         if(e->key()==Qt::Key_F8){
             predictions_=!predictions_;
             predict(true);
@@ -613,6 +624,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     auto hint=[this]{
         int id=typing_language_->currentIndex()-1;
         QString example=id<0?"System keyboard":QString("Try %1 → %2").arg(scripts[id].example,convert(scripts[id].example,id));
+        if(id==0)example+="   Alt+M  Mayek AI reading";
         statusBar()->showMessage(example+"   Tab  Choose   Alt+1–3  Options   F6  Language   F8  Hints   Ctrl+Enter  Done");
     };
     connect(typing_language_,&QComboBox::currentIndexChanged,field,hint);

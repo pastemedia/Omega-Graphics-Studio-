@@ -46,3 +46,13 @@
 Omega includes unmodified Noto Sans Meetei Mayek, Noto Sans Bengali and
 Noto Sans Devanagari Regular from Debian fonts-noto-core, licensed under
 SIL Open Font License 1.1. See typography/fonts/OFL.txt or Help → Noto font license.
+
+### Meitei Mayek phonetic reference
+
+Omega uses its own Qt implementation. Its alternate reading for Roman words
+was checked against the Latin input direction of Mayek AI's MayekScript
+by SB Luwang, Omega Offset Printers. The reference identifies the
+meiteilon/meitei-mayek phonetic specification v0.2.0 under Apache-2.0.
+Reference file https://github.com/pastemedia/Manipuri-AI/blob/main/training/mayekscript.py
+Git blob bca1acc89a0bf1c483ec4d15fc585f6d01c6be6f.
+Omega does not bundle the Mayek AI translation model or its memory.

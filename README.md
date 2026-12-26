@@ -2,7 +2,7 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
-## Direct canvas typing in 0.1.6
+## Direct canvas typing in 0.1.7
 
 Press **T**, choose **Meitei Mayek**, **Bengali** or **Hindi** in the Text toolbar, then click the page and type with Latin keys. The word changes as you type. Use **F6** to cycle scripts in the same layer. **System keyboard** accepts your installed IME and normal English input. Pasted Unicode stays unchanged.
 
@@ -11,6 +11,8 @@ Press **T**, choose **Meitei Mayek**, **Bengali** or **Hindi** in the Text toolb
 | Meitei Mayek | `meitei mayek` | ꯃꯩꯇꯩ ꯃꯌꯦꯛ |
 | Bengali | `aami bangla` | আমি বাংলা |
 | Hindi | `namaste hindii` | नमस्ते हिन्दी |
+
+**Mayek AI reference** — While composing a Meitei Mayek word, press **Alt+M** before adding a space to select its rule-based MayekScript-style reading. For example, the preferred spelling of `imphal` is ꯏꯝꯐꯥꯜ and the alternate phonetic reading is ꯏꯝꯐꯜ. Personal dictionary entries remain the default. Review names before printing. This offline shortcut handles Roman words and digits up to 128 characters. Use `|` for ꯫. No translation service is invoked.
 
 ### Predictions and spelling
 

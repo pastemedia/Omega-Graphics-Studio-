@@ -186,6 +186,82 @@ void setWords(QString data,int id){
     dictionaries[id]=std::move(d);
 }
 
+// Independent look-ahead spelling rules for Roman words. Compare with the
+// Latin input direction in Mayek AI's MayekScript (see NOTICE.md).
+QString mayekReading(QString word){
+    if(word.isEmpty()||word.size()>128)return {};
+    if(!std::all_of(word.begin(),word.end(),asciiLetter)){
+        QString result;
+        int begin=0;
+        for(int i=0;i<word.size();++i){
+            if(asciiLetter(word[i]))continue;
+            if(word[i]<'0'||word[i]>'9')return {};
+            result+=mayekReading(word.mid(begin,i-begin));
+            result+=scripts[0].numbers[word[i].digitValue()];
+            begin=i+1;
+        }
+        return result+mayekReading(word.mid(begin));
+    }
+    word=word.toLower();
+    struct Sound {QString key,letter; int vowel=-1;};
+    QList<Sound> sounds;
+    QStringView rest(word);
+    while(!rest.isEmpty()){
+        Sound sound;
+        for(const auto& c:consonants){
+            if(!c.mayek.isEmpty()&&c.roman.size()>sound.key.size()&&rest.startsWith(c.roman))
+                sound={c.roman,c.mayek};
+        }
+        for(int i=0;i<int(std::size(vowels));++i){
+            const auto& v=vowels[i];
+            if(v.roman=="ai"||v.roman=="au"||v.roman=="ii"||v.roman=="uu")continue;
+            if(!v.mayek.isEmpty()&&v.roman.size()>sound.key.size()&&rest.startsWith(v.roman))
+                sound={v.roman,v.mayek,i};
+        }
+        if(sound.key=="q")sound={rest.startsWith(u"qu")?"qu":"q","ꯀ꯭ꯋ"};
+        if(sound.key=="x")sound.letter="ꯀ꯭ꯁ";
+        if(sound.key=="v")sound.letter="ꯚ";
+        if(sound.key.isEmpty())return {};
+        rest=rest.sliced(sound.key.size());
+        sounds.append(sound);
+    }
+    // The following glide or liquid determines whether an explicit linker
+    // is needed. A vowel following a final restores its full consonant.
+    static const QHash<QString,QStringList> joins={
+        {"r",{"b","dh","f","g","j","kh","p","ph","t","th"}},
+        {"w",{"k","kh","s","sh"}},{"y",{"dh","g","j","k","n","p","s","sh","v"}}
+    };
+    QString result;
+    bool previousFinal=false;
+    for(qsizetype i=0;i<sounds.size();++i){
+        const auto& current=sounds[i];
+        auto* prev=i?&sounds[i-1]:nullptr;
+        auto* next=i+1<sounds.size()?&sounds[i+1]:nullptr;
+        if(current.vowel>=0){
+            if(prev&&prev->vowel<0){
+                if(current.vowel)result+=marks[0][current.vowel];
+                else if(next&&next->vowel>0&&next->key!="aa"&&next->key!="e"&&
+                        next->key!="ei"&&next->key!="ou")result+="ꯥ";
+            }else result+=current.letter;
+            previousFinal=false;
+            continue;
+        }
+        bool joined=prev&&joins.value(current.key).contains(prev->key);
+        if(joined)result+="꯭";
+        bool closed=!next||(next->vowel<0&&!joins.value(next->key).contains(current.key));
+        // A second adjacent vowel is written as a full letter, so a closing
+        // ng takes Nung here too (as in the Roman sequence "aing").
+        const bool pair=i>=2&&prev->vowel>=0&&sounds[i-2].vowel>=0;
+        bool nasal=closed&&current.key=="ng"&&prev&&(prev->key=="a"||prev->vowel<0||pair);
+        auto final=QStringLiteral("ꯀꯂꯃꯄꯅꯇꯉ").indexOf(current.letter);
+        previousFinal=prev&&!joined&&closed&&!previousFinal&&final>=0&&!nasal;
+        if(nasal)result+="ꯪ";
+        else if(previousFinal)result+=QChar(static_cast<ushort>(0xabdb+final));
+        else result+=current.letter;
+    }
+    return result;
+}
+
 // Preserve a known stem across a productive suffix. More ambiguous spellings
 // are offered separately, so an unknown name can still be typed literally.
 static QString derivedWord(const Dictionary& d,QStringView key,int id){
@@ -244,6 +320,8 @@ QString convert(QStringView input,int id){
             result+=d.preferred.value(key.toLower());
         else {
             auto derived=derivedWord(d,key,id);
+            if(derived.isEmpty()&&id==0&&!key.contains('M'))
+                derived=mayekReading(key);
             result+=derived.isEmpty()?phonetic(key,id):derived;
         }
     }
@@ -289,7 +367,13 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
         }
     }
     std::stable_sort(matches.begin(),matches.end(),[](const Match& a,const Match& b){return a.rank<b.rank;});
-    for(const auto& match:matches)add(match.text,match.reason);
+    const auto reading=id==0&&!native?mayekReading(roman):QString();
+    for(const auto& match:matches){
+        if(output.size()==2)add(reading,"Mayek AI");
+        add(match.text,match.reason);
+    }
+    add(reading,"Mayek AI");
+    if(id==0&&!native)add(phonetic(roman,id),"Literal");
     if(!native&&(known||!derivedWord(d,roman,id).isEmpty()))add(phonetic(roman,id),"Literal");
     if(!native&&!known&&roman.size()>=3&&id==0){
         if(roman.contains("ao"))
@@ -349,6 +433,9 @@ bool checkEngine(){
     setWords("hindi हिंदी",2);
     bool personal=convert(u"hindi",2)=="हिंदी";
     setWords({},2);
+    if(mayekReading("2026")!="꯲꯰꯲꯶"||mayekReading("k")!="ꯀ"||mayekReading("kang")!="ꯀꯪ"||mayekReading("kaing")!="ꯀꯥꯏꯪ"||mayekReading("khwaai")!="ꯈ꯭ꯋꯥꯏ"||
+       mayekReading("meitei")!="ꯃꯩꯇꯩ"||mayekReading("pao")!="ꯄꯥꯑꯣ"||
+       mayekReading("khrong")!="ꯈ꯭ꯔꯣꯡ"||!mayekReading("hello!").isEmpty())return false;
     return convert(u"boigulo",1)=="বইগুলো"&&convert(u"kitaabwala",2)=="किताबवाला"&&
         convert(u"lairiksing",0)=="ꯂꯥꯏꯔꯤꯛꯁꯤꯡ"&&personal&&convert(u"hindi",2)=="हिन्दी"&&convert(u"kRi",2)=="कृ"&&
         convert(u"kRi",1)=="কৃ"&&convert(u"loktakgi",0)=="ꯂꯣꯛꯇꯥꯛꯒꯤ";
