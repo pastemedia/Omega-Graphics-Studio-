@@ -22,7 +22,7 @@ struct PdfExportOptions {
     BleedMargins bleed = BleedMargins::uniform(3.0);
     SafeMargins safe = SafeMargins::uniform(5.0);
     PrintMarksConfig marks{};
-    bool embed_fonts = true;
+    bool embed_fonts = false; // Reserved for live text. Outlined text never embeds font files.
     bool outline_complex_text = true;
     bool compress_streams = true;
     std::filesystem::path output_profile{}; // required CMYK printer ICC for PDF/X

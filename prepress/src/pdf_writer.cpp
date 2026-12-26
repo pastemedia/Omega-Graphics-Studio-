@@ -21,13 +21,13 @@
 #include <iomanip>
 #include <limits>
 #include <sstream>
-#include <unordered_map>
+#include <ctime>
 
 namespace omega::prepress {
 
 namespace {
 
-constexpr std::size_t kMaxEmbeddedFontBytes = 2U * 1024U * 1024U;
+
 
 std::vector<uint8_t> zlib_compress(std::span<const uint8_t> src) {
     uLongf dest_len = compressBound(static_cast<uLong>(src.size()));
@@ -96,7 +96,7 @@ bool needs_composite(const doc::Layer& layer, bool x1a) {
     return false;
 }
 
-std::string build_xmp_metadata(const std::string& title, PdfStandard std_kind) {
+std::string build_xmp_metadata(const std::string& title, PdfStandard std_kind, const std::tm& utc) {
     std::ostringstream x;
     x << "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
       << "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
@@ -104,9 +104,14 @@ std::string build_xmp_metadata(const std::string& title, PdfStandard std_kind) {
       << "  <rdf:Description rdf:about=\"\"\n"
       << "   xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
       << "   xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n"
+      << "   xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\"\n"
       << "   xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\">\n"
       << "   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" << xml_text(title)
       << "</rdf:li></rdf:Alt></dc:title>\n"
+      << "   <pdf:Producer>Omega Graphics Studio</pdf:Producer>\n"
+      << "   <pdf:Trapped>False</pdf:Trapped>\n"
+      << "   <xmp:CreateDate>" << std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ") << "</xmp:CreateDate>\n"
+      << "   <xmp:ModifyDate>" << std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ") << "</xmp:ModifyDate>\n"
       << "   <xmp:CreatorTool>Omega Graphics Studio</xmp:CreatorTool>\n";
     if (std_kind == PdfStandard::PdfX4) {
         x << "   <pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>\n";
@@ -321,44 +326,9 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
 
     std::ostringstream cs;
     std::vector<std::pair<std::string, int>> xobj_refs;
-    std::vector<std::pair<std::string, int>> font_refs;
-    std::unordered_map<std::string, int> embedded_font_cache;
+    bool incomplete_text=false;
     typo::TextShaper shaper;
     typo::FontFallbackChain fallback = typo::FontFallbackChain::system_default();
-
-    auto maybe_embed_font = [&](const std::string& font_path) -> int {
-        if (!options.embed_fonts || font_path.empty()) return 0;
-        if (auto it = embedded_font_cache.find(font_path); it != embedded_font_cache.end()) {
-            return it->second;
-        }
-        std::ifstream in(font_path, std::ios::binary | std::ios::ate);
-        if (!in) return 0;
-        const auto sz = in.tellg();
-        if (sz <= 0 || static_cast<std::size_t>(sz) > kMaxEmbeddedFontBytes) return 0;
-        in.seekg(0, std::ios::beg);
-        std::vector<uint8_t> fbytes(static_cast<std::size_t>(sz));
-        in.read(reinterpret_cast<char*>(fbytes.data()), sz);
-        if (!in) return 0;
-
-        const std::string font_name = "OmegaFont" + std::to_string(font_refs.size() + 1);
-        const int ff_id = pdf.add_stream_object(
-            "/Length1 " + std::to_string(fbytes.size()), fbytes, options.compress_streams);
-        std::ostringstream desc;
-        desc << "<< /Type /FontDescriptor /FontName /" << font_name
-             << " /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 "
-                "/Descent -200 /CapHeight 700 /StemV 80 /FontFile2 "
-             << ff_id << " 0 R >>";
-        const int desc_id = pdf.add_object(desc.str());
-        std::ostringstream fdict;
-        fdict << "<< /Type /Font /Subtype /TrueType /BaseFont /" << font_name
-              << " /Encoding /WinAnsiEncoding /FontDescriptor " << desc_id << " 0 R >>";
-        const int font_id = pdf.add_object(fdict.str());
-        const std::string rname = "F" + std::to_string(font_refs.size() + 1);
-        font_refs.emplace_back(rname, font_id);
-        embedded_font_cache.emplace(font_path, font_id);
-        ++summary.embedded_fonts;
-        return font_id;
-    };
 
     auto emit_layer = [&](auto& self, const doc::Layer& layer,
                           const Transform2d& parent_xform) -> void {
@@ -404,7 +374,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
             const std::string resolved_font =
                 layer.text.font_path.empty() ? typo::TextShaper::find_default_system_font()
                                              : layer.text.font_path;
-            (void)maybe_embed_font(resolved_font);
+
 
             typo::CharacterStyle ch;
             ch.font_path = resolved_font;
@@ -425,12 +395,13 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                 layer.text.text_utf8, ch, para, layer.text.layout_mode, layer.text.frame_width,
                 layer.text.frame_height, layer.text.guide_path ? &(*layer.text.guide_path) : nullptr,
                 layer.text.path_start_offset, shaper, fb);
+            if (!laid || laid.value().has_overflow) incomplete_text=true;
             if (laid) {
                 const Transform2d text_base =
                     Transform2d::translate(layer.text.origin_x, layer.text.origin_y)
                         .compose(world_xform);
                 for (const auto& pg : laid.value().glyphs) {
-                    (void)maybe_embed_font(pg.font_path);
+                    if (pg.glyph.glyph_id==0) incomplete_text=true;
                     if (pg.glyph.outline.segments.empty()) continue;
                     doc::VectorPath vp = pg.glyph.outline;
                     vp.fill = doc::FillStyle{layer.text.fill_color, doc::FillRule::NonZero};
@@ -595,6 +566,9 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         }
     }
 
+    if (press && incomplete_text)
+        return Error{ErrorCode::InvalidArgument, "PDF/X blocked by missing glyphs, layout failure or overset text"};
+
     // Print marks in PDF point coordinates outside TrimBox
     const auto marks = generate_print_marks_paths(boxes, options.marks);
     for (const auto& mp : marks) {
@@ -617,13 +591,6 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         }
         resources << ">> ";
     }
-    if (!font_refs.empty()) {
-        resources << "/Font << ";
-        for (const auto& [name, id] : font_refs) {
-            resources << "/" << name << " " << id << " 0 R ";
-        }
-        resources << ">> ";
-    }
     resources << ">>";
 
     const int pages_id = static_cast<int>(pdf.offsets.size()) + 1;
@@ -639,7 +606,14 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         pdf.add_object("<< /Type /Pages /Kids [" + std::to_string(page_id) + " 0 R] /Count 1 >>");
 
     const std::string doc_title = options.title.empty() ? doc.title : options.title;
-    const std::string xmp = build_xmp_metadata(doc_title, options.standard);
+    std::time_t now=std::time(nullptr);
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc,&now);
+#else
+    gmtime_r(&now,&utc);
+#endif
+    const std::string xmp = build_xmp_metadata(doc_title, options.standard, utc);
     const int meta_id = pdf.add_stream_object(
         "/Type /Metadata /Subtype /XML",
         std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(xmp.data()), xmp.size()), false);
@@ -661,6 +635,8 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
 
     std::ostringstream info;
     info << "<< /Title (" << pdf_escape_string(doc_title) << ")"
+         << " /CreationDate (D:" << std::put_time(&utc,"%Y%m%d%H%M%SZ") << ")"
+         << " /ModDate (D:" << std::put_time(&utc,"%Y%m%d%H%M%SZ") << ")"
          << " /Producer (Omega Graphics Studio)"
          << " /Creator (Omega Graphics Studio)"
          << " /Trapped /False";

@@ -64,6 +64,11 @@ int main(int argc, char** argv) {
     {
         omega::ui::Workspace win(std::move(doc), settings, recovery, data_dir / "library", recovered_session);
         for(auto& d:additional)win.add_project(std::move(d),{},true);
+        if(!smoke_test){
+            for(const auto& argument:app.arguments().mid(1)){
+                if(!argument.startsWith('-'))win.open_file(argument);
+            }
+        }
         win.show();
         QApplication::processEvents();
         if (smoke_test) {

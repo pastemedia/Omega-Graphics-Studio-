@@ -131,8 +131,26 @@ bool Workspace::save_book(const QString& file,const std::vector<int>& order,int 
 void Workspace::open_book(){
     auto file=QFileDialog::getOpenFileName(this,"Open editable book",{},"Omega book (*.ogbook)");
     if(file.isEmpty())return;
+    load_book(file);
+}
+
+bool Workspace::open_file(const QString& file){
+    const QFileInfo info(file);
+    if(info.suffix().compare("ogbook",Qt::CaseInsensitive)==0)return load_book(info.absoluteFilePath());
+    if(info.suffix().compare("ogd",Qt::CaseInsensitive)!=0)return false;
+    auto path=std::filesystem::path(info.absoluteFilePath().toStdU16String());
+    auto doc=formats::load_ogd(path);
+    if(!doc || !doc.value().validate_invariants()){
+        QMessageBox::warning(this,"Open project","Cannot open "+info.fileName()+". Check the document and file permissions.");
+        return false;
+    }
+    add_project(std::move(doc.value()),path);
+    return true;
+}
+
+bool Workspace::load_book(const QString& file){
     auto book=read_book(file);
-    if(!book){QMessageBox::warning(this,"Open book","Invalid or oversized book. No tabs were added.");return;}
+    if(!book){QMessageBox::warning(this,"Open book","Invalid or oversized book. No tabs were added.");return false;}
     auto group=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
     int first=count();
     int missing=0;
@@ -143,7 +161,7 @@ void Workspace::open_book(){
     }
     if(missing && QMessageBox::question(this,"Unavailable fonts",
         QString("%1 text layers reference missing fonts. Open copies with the system font and review line breaks before printing?").arg(missing))
-        !=QMessageBox::Yes)return;
+        !=QMessageBox::Yes)return false;
     for(auto& doc:book->pages){
         if(missing)for(auto& pair:doc.layers){
             auto& layer=pair.second;
@@ -161,6 +179,7 @@ void Workspace::open_book(){
     if(book->scope>=0)page(count()-1)->setProperty("masterScope",book->scope);
     setCurrentIndex(first);
     page(first)->statusBar()->showMessage("Book opened as editable copies. Use Pages to save an updated book.",9000);
+    return true;
 }
 
 void Workspace::pages_dialog(){
@@ -334,6 +353,17 @@ bool Workspace::book_test(const QString& file){
     if(!save_book(file,{1,2},0,"",0,2))return false;
     auto linked=read_book(file);
     if(!linked||linked->scope!=2||linked->pages.size()!=3||linked->pages.back().title!="Folio master")return false;
+    // Exercise the same dispatch used by Explorer and prove the restored link is live.
+    const int previous=count();
+    if(!open_file(file)||count()!=previous+3||page(previous+2)->property("masterScope").toInt()!=2)return false;
+    auto& reopened=page(previous+2)->doc_;
+    reopened.layers.at(reopened.root_layer_ids.back()).text.text_utf8="Issue {page}";
+    auto first=compose_page(previous,previous+2,2,1,2,0);
+    if(first.layers.at(first.root_layer_ids.back()).text.text_utf8!="Issue 1"||
+       compose_page(previous+1,previous+2,2,2,2,0).layers.size()!=page(previous+1)->doc_.layers.size())return false;
+    page(previous+2)->setProperty("masterScope",QVariant());
+    while(count()>previous)close_tab(count()-1);
+    setCurrentIndex(1);
     if(!save_book(file,{2,1,2},7,"Studio"))return false;
     auto result=read_book(file);
     return result&&result->pages.size()==3&&result->start==7&&result->footer=="Studio"&&

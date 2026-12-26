@@ -46,7 +46,7 @@ int main() {
     doc::Layer text;
     text.common.name = "Title";
     text.common.kind = doc::LayerKind::Text;
-    text.text.text_utf8 = "Omega ꯃꯩꯇꯩ";
+    text.text.text_utf8 = "Omega Ω";
     text.text.font_path = typo::TextShaper::find_default_system_font();
     text.text.font_size_px = 40.0;
     text.text.origin_x = 120.0;
@@ -78,7 +78,14 @@ int main() {
     OMEGA_CHECK(summary.raster_images_emitted == 1);
     OMEGA_CHECK(summary.vector_paths_emitted >= 2);
     OMEGA_CHECK(summary.text_layers_emitted == 1);
-    OMEGA_CHECK(summary.embedded_fonts >= 1);
+    OMEGA_CHECK(summary.embedded_fonts == 0);
+    const std::string pdf(bytes.begin(),bytes.end());
+    OMEGA_CHECK(pdf.find("/FontFile")==std::string::npos);
+    OMEGA_CHECK(pdf.find("/CreationDate (D:")!=std::string::npos);
+    OMEGA_CHECK(pdf.find("/ModDate (D:")!=std::string::npos);
+    auto missing=doc.snapshot();
+    missing.layers.at(tid).text.text_utf8="Missing \xF4\x8F\xBF\xBF";
+    OMEGA_CHECK(!PdfXWriter::export_pdf_bytes(missing,opts));
 
     const auto val = PdfXWriter::validate_pdf_bytes(bytes);
     OMEGA_CHECK(val.valid);

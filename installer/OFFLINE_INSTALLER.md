@@ -4,7 +4,7 @@
 
 ## Bundle Layout
 
-The Inno Setup 6 installer packages an offline Windows x64 installation requiring the Microsoft Visual C++ 2015–2022 x64 runtime (zero runtime downloads, no Ghostscript/AGPL bundling per [ADR-001](../docs/adr/ADR-001-licensing-gplv3.md)):
+The Inno Setup 6 installer packages an offline Windows x64 installation with app-local Visual C++ runtime DLLs (zero runtime downloads, no Ghostscript/AGPL bundling per [ADR-001](../docs/adr/ADR-001-licensing-gplv3.md)):
 
 - `omega-desktop.exe` — Qt 6 desktop shell
 - `omega-cli.exe` — headless CLI (`export`, `preflight`, `render-demo`, `--self-test`)
@@ -33,7 +33,7 @@ iscc /DSignToolCmd="/fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f c
 1. Disconnect network adapter in a clean Windows 10/11 x64 VM.
 2. Run `OmegaGraphicsStudio-0.1.0-win-x64-offline.exe`.
 3. Launch from Start Menu, create a document from a print preset (e.g., `Offset A4 Flyer`), run **Preflight**, and export `.ogd`, `.png`, `.ora`, and PDF/X-4.
-4. Verify `.ogd` file association opens documents by double-click.
+4. Verify Open With opens .ogd and .ogbook files and preserves existing defaults.
 5. Uninstall via Windows Settings and confirm registry entries and application binaries are cleanly removed.
 
 Run the staging script from a fresh Release build with windeployqt on PATH.
@@ -44,3 +44,11 @@ Before distribution, verify third-party notices, corresponding source, runtime,
 SBOM and signatures. Test on clean Windows 10 and 11 x64 installations at 100%,
 150% and 200% scaling, including a standard user, accented project folders,
 saving over an existing book, shutdown recovery and uninstall.
+
+### Installer verification
+
+Use a disposable MSVC x64 runner with Inno Setup 6. After staging, run
+`pwsh -File installer/test-install.ps1`. It installs into a unique folder,
+checks registration and license files, runs both installed binaries with the
+development PATH removed, uninstalls and creates SHA256SUMS.txt. The installer
+is per-user. The optional Open With entries preserve existing defaults.

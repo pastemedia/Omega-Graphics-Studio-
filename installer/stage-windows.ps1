@@ -5,6 +5,10 @@ $root = Split-Path $PSScriptRoot
 $build = Join-Path $root 'build\win-msvc-x64'
 $stage = New-Item -ItemType Directory -Path "$build\portable"
 Copy-Item "$build\bin\*.dll","$build\bin\omega-desktop.exe","$build\bin\omega-cli.exe","$root\LICENSE","$root\NOTICE.md","$build\sbom.cdx.json" $stage
+# App-local MSVC redistributables from the build toolchain.
+$crt = (Get-ChildItem -Path "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+if (!(Test-Path "$crt\vcruntime140.dll")) { throw "MSVC redistributable directory missing at $crt" }
+Copy-Item "$crt\*.dll" $stage -Force
 $deploy = (Get-Command windeployqt.exe).Source
 & $deploy --release --no-translations --no-compiler-runtime "$stage\omega-desktop.exe"
 if ($LASTEXITCODE) { throw 'Qt deployment failed' }
