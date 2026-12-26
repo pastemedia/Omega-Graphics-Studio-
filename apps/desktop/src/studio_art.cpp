@@ -168,6 +168,22 @@ QPixmap artwork_preview(const doc::Document& doc, int width) {
 
 namespace omega::ui {
 doc::Document catalogue_art(int index,int palette,int variant){
+    if(index==28){
+        Artwork a{doc::Document::create_from_physical("Instagram Story",{1080,1920,PhysicalUnit::Pixels},144,144)};
+        constexpr unsigned ink=0x132c32,mint=0xbff5cd,sun=0xff854f;
+        a.layer("Night sky");a.box(0,0,1080,1920,ink);
+        a.layer("Setting sun");a.oval(540,945,712,712,sun);
+        a.layer("Reflections");
+        for(int j=0;j<13;++j){
+            a.box(0,954+j*37,1080,9+j*2,ink);
+            a.box(148+(j*87)%176,978+j*37,510-j*23,4,mint);
+        }
+        a.type("LOKTAK    /    SATURDAY",88,268,45,mint);
+        a.type("Afterglow",75,478,172,mint);
+        a.type("A walk by the lake",88,1518,69,mint);
+        a.type("MEET AT THE PIER    /    17:00",91,1634,42,sun);
+        return std::move(a.page);
+    }
     if(index>=10){
         Artwork a{doc::Document::create_from_physical(
             index==10?"Birthday party":index==11?"Cafe menu":index==12?"Workshop certificate":index==13?"Market day":

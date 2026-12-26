@@ -62,7 +62,7 @@ void Workspace::welcome(){
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC3");
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC4");
     brand->setObjectName("eyebrow");
     layout->addWidget(brand);
     int action=0;
@@ -229,7 +229,7 @@ void Workspace::welcome(){
     case 1:w->new_project_dialog();break;
     case 2:w->show_catalogue();break;
     case 3:w->start_art(0);break;
-    case 4:selected=QFileDialog::getOpenFileName(this,"Open project or book",{},"Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
+    case 4:selected=QFileDialog::getOpenFileName(this,"Open project or book",{},"Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;Layered images (*.psd *.ora);;Place image (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)");
         if(!selected.isEmpty())open_file(selected);
         break;
     case 5:open_file(selected);break;
@@ -687,7 +687,7 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
         int number=start;
         int position=0;
         for(int i:order) {
-            auto d=compose_page(i,master,scope,++position,int(order.size()),start,alternate);
+            auto d=compose_page(i,master,scope,++position,int(order.size()),start,alternate,order);
             if(start>0||!footer.isEmpty()){
                 doc::Layer label;
                 label.common.kind=doc::LayerKind::Text;

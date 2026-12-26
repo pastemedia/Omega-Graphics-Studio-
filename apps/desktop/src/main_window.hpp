@@ -108,6 +108,7 @@ private:
     void writing_tools();
     bool check_output_text(bool print);
     void edit_type(DocumentCoord point, std::optional<Uuid> existing = {},int layout=-1);
+    bool import_layered(const QString& path);
     void place_image(const QString& file);
     void choose_ink(QColor colour);
     void dragEnterEvent(QDragEnterEvent*) override;

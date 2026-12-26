@@ -39,6 +39,23 @@ void MainWindow::open_design(doc::Document next){
     if(launch_)launch_(std::move(next),{});
     else if(confirm_unsaved())replace_document(std::move(next),{});
 }
+bool MainWindow::import_layered(const QString& path){
+    auto load=[this](auto result){
+        if(!result){QMessageBox::warning(this,"Import",QString::fromStdString(result.error().message));return false;}
+        auto& src=result.value();
+        if(!src.document.validate_invariants()){QMessageBox::warning(this,"Import","Invalid layer structure");return false;}
+        if(!src.report.issues.empty()){
+            QStringList lines;
+            for(const auto& issue:src.report.issues)lines<<QString::fromStdString(issue.message);
+            QMessageBox::information(this,"Import compatibility",lines.mid(0,8).join("\n"));
+        }
+        open_design(std::move(src.document));
+        return true;
+    };
+    if(path.endsWith(".psd",Qt::CaseInsensitive))return load(formats::import_psd(path.toStdU16String()));
+    return load(formats::import_ora(path.toStdU16String()));
+}
+
 void MainWindow::build_production(){
     build_pixels();
     auto* m=menuBar()->addMenu("Create");
@@ -50,19 +67,7 @@ void MainWindow::build_production(){
     action("Import PSD or OpenRaster…",[this]{
         auto path=QFileDialog::getOpenFileName(this,"Import a copy",{},"Layered images (*.ora *.psd)");
         if(path.isEmpty())return;
-        auto load=[this](auto result){
-            if(!result){QMessageBox::warning(this,"Import",QString::fromStdString(result.error().message));return;}
-            auto& src=result.value();
-            if(!src.document.validate_invariants()){QMessageBox::warning(this,"Import","Invalid layer structure");return;}
-            if(!src.report.issues.empty()){
-                QStringList lines;
-                for(const auto& issue:src.report.issues)lines<<QString::fromStdString(issue.message);
-                QMessageBox::information(this,"Import compatibility",lines.mid(0,8).join("\n"));
-            }
-            open_design(std::move(src.document));
-        };
-        if(path.endsWith(".psd",Qt::CaseInsensitive))load(formats::import_psd(path.toStdU16String()));
-        else load(formats::import_ora(path.toStdU16String()));
+        import_layered(path);
     });
     action("Text layout…",[this]{layout_dialog();});
     action("Type echo…",[this]{type_echo();});
@@ -97,7 +102,7 @@ void MainWindow::show_catalogue(){
     auto* heading=new QLabel("Template gallery");
     heading->setStyleSheet("font-size:21px;font-weight:600");
     form.addRow(heading);
-    form.addRow(new QLabel("10 customisable formats and 18 ready-made designs. All layers are editable."));
+    form.addRow(new QLabel("10 customisable formats and 19 ready-made designs. All layers are editable."));
     form.addRow("Colourway",&mood);form.addRow("Artwork",&style);form.addRow(&search);
     QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
     list.setResizeMode(QListView::Adjust);list.setIconSize({158,156});list.setGridSize({181,198});
@@ -122,11 +127,18 @@ void MainWindow::show_catalogue(){
         for(int i=0;i<list.count();++i){
             auto* item=list.item(i);
             auto tags=item->text();
+            auto size=item->toolTip().split(" × ");
+            if(size.size()==2){
+                const auto width=size[0].toInt(),height=size[1].section(' ',0,0).toInt();
+                tags+=width==height?" square 1:1":width>height?" landscape horizontal":" portrait vertical";
+            }
             if(tags.contains("Flyer",Qt::CaseInsensitive))tags+=" event promotion";
             if(tags.contains("Birthday"))tags+=" flyer invitation celebration cake";
             if(tags.contains("Cafe"))tags+=" coffee restaurant lunch price list";
             if(tags.contains("Market"))tags+=" food produce farmers sale";
-            if(tags.contains("Invitation"))tags+=" wedding";
+            if(tags.contains("Invitation"))tags+=" wedding शादी বিবাহ";
+            if(i==5)tags+=" visiting card name card contact विजिटिंग कार्ड ভিজিটিং কার্ড";
+            if(i==28)tags+=" vertical 9:16 story social 1080x1920";
             if(i==1)tags+=" social instagram square post facebook 1080x1080";
             if(tags.startsWith("Poster"))tags+=" promotion event";
             if(tags.startsWith("Postcard"))tags+=" mail greeting";
@@ -156,7 +168,7 @@ void MainWindow::show_catalogue(){
     auto refresh=[&]{
         int current=list.currentRow();
         list.clear();
-        for(int i=0;i<28;++i){
+        for(int i=0;i<29;++i){
             auto art=design(i);
             auto title=i>=10?QString::fromStdString(art.title):QString::fromStdString(art.title+" · "+art.layers.at(art.root_layer_ids[4]).text.text_utf8);
             auto* entry=new QListWidgetItem(artwork_preview(art,186),title,&list);
@@ -556,7 +568,7 @@ bool MainWindow::pro_tests(){
     if(ean("400638133393")!="4006381333931"||bars("4006381333931").size()!=95)return false;
     QTemporaryDir tmp;
     if(!tmp.isValid())return false;
-    for(int i=0;i<28;++i){
+    for(int i=0;i<29;++i){
         auto art=catalogue_art(i,i%10,i%5);
         if(!art.validate_invariants()||artwork_preview(art,96).isNull())return false;
         auto dir=qEnvironmentVariable("OMEGA_EXAMPLE_DIR");
@@ -578,7 +590,7 @@ bool MainWindow::pro_tests(){
         auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
         if(!d)return;
         auto* list=d->findChild<QListWidget*>();
-        if(list&&list->count()==28){
+        if(list&&list->count()==29){
             gallery=true;
             auto out=qEnvironmentVariable("OMEGA_GALLERY_CAPTURE");
             if(!out.isEmpty()&&!QFileInfo::exists(out))gallery=d->grab().save(out);
@@ -586,6 +598,10 @@ bool MainWindow::pro_tests(){
             auto* use=d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
             search->setText("instagram");
             gallery=gallery&&list->currentRow()==1&&list->item(0)->isHidden();
+            search->setText("instagram story");
+            gallery=gallery&&list->currentRow()==28;
+            search->setText("visiting card");
+            gallery=gallery&&list->currentRow()==5;
             search->setText("unmatched phrase");
             gallery=gallery&&list->currentRow()<0&&!use->isEnabled();
             search->setText("বিয়ে");

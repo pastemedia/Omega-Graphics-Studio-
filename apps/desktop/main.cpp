@@ -11,6 +11,10 @@
 #include <QApplication>
 #include <QDialogButtonBox>
 #include <QDialog>
+#include <QListWidget>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSet>
 #include <QLockFile>
 #include <QUuid>
 #include <QDir>
@@ -71,6 +75,13 @@ int main(int argc, char** argv) {
         "Untitled", {210.0, 297.0, omega::PhysicalUnit::Millimeters}, 150.0, 150.0);
     std::vector<omega::doc::Document> additional;
     bool recovered_session = false;
+    QMap<QString,QVariantMap> bookLinks;
+    auto readLink=[](const auto& info){
+        QFile file(QString::fromStdU16String((info.session_dir/"book-link.json").u16string()));
+        if(!QFileInfo(file).isSymLink()&&file.open(QIODevice::ReadOnly)&&file.size()<=8192)
+            return QJsonDocument::fromJson(file.readAll()).object().toVariantMap();
+        return QVariantMap{};
+    };
     if(!smoke_test){
         for(const auto& name:profile.entryList({"recovery","recovery-*"},QDir::Dirs|QDir::NoSymLinks)){
             if(name==slot)continue;
@@ -78,7 +89,76 @@ int main(int argc, char** argv) {
             claim.setStaleLockTime(0);
             if(!claim.tryLock())continue;
             omega::recovery::SessionRecoveryManager previous(profile.filePath(name).toStdU16String());
-            for(const auto& session:previous.scan_incomplete_sessions()){
+            auto sessions=previous.scan_incomplete_sessions();
+            QSet<int> chosen;
+            bool inspect=true;
+            if(sessions.size()>1){
+                std::vector<std::pair<QString,int>> sequence;
+                for(int i=0;i<int(sessions.size());++i){
+                    const auto link=readLink(sessions[size_t(i)]);
+                    sequence.emplace_back(link.value("group").toString()+QString::number(100+link.value("position").toInt()),i);
+                }
+                std::sort(sequence.begin(),sequence.end());
+                QDialog center;
+                center.setWindowTitle("Recover workspace");
+                QVBoxLayout panel(&center);
+                panel.addWidget(new QLabel("Select copies to recover. Unchecked items stay available next time."));
+                QListWidget list;
+                list.setMinimumSize(480,220);
+                panel.addWidget(&list);
+                for(const auto& item:sequence){
+                    int i=item.second;
+                    auto& info=sessions[size_t(i)];
+                    const auto link=readLink(info);
+                    const bool typing=QFileInfo::exists(QString::fromStdU16String((info.session_dir/"typing.ogd").u16string()));
+                    const bool changed=typing||!info.previous_path.empty();
+                    auto* row=new QListWidgetItem(QString(typing?"Typing draft    ·    ":"Checkpoint    ·    ")+
+                        (link.isEmpty()?QString{}:QString("Book %1  /  %2    ·    ").arg(link.value("group").toString().left(4)).arg(link.value("position").toInt()+1))+
+                        QString::fromStdString(info.title)+QString("    ·    r%1").arg(info.checkpoint_revision));
+                    row->setData(Qt::UserRole,i);
+                    row->setCheckState(changed?Qt::Checked:Qt::Unchecked);
+                    if(typing)list.insertItem(0,row);
+                    else list.addItem(row);
+                }
+                QDialogButtonBox actions;
+                auto* latest=actions.addButton("Recover selected",QDialogButtonBox::AcceptRole);
+                auto* review=actions.addButton("Review versions",QDialogButtonBox::ActionRole);
+                auto* dismiss=actions.addButton("Dismiss selected",QDialogButtonBox::DestructiveRole);
+                dismiss->setAutoDefault(false);
+                latest->setDefault(true);
+                QObject::connect(dismiss,&QPushButton::clicked,&center,[&]{
+                    if(QMessageBox::question(&center,"Delete recovery copies?",
+                        "Delete the checked recovery copies permanently? Saved projects will stay unchanged.",
+                        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+                    for(int i=list.count()-1;i>=0;--i){
+                        auto* row=list.item(i);
+                        if(row->checkState()!=Qt::Checked)continue;
+                        auto id=sessions[size_t(row->data(Qt::UserRole).toInt())].document_id;
+                        if(previous.end_session_clean(id))delete list.takeItem(i);
+                    }
+                    if(!list.count())center.reject();
+                });
+                auto* all=actions.addButton("Select all",QDialogButtonBox::ActionRole);
+                actions.addButton("Later",QDialogButtonBox::RejectRole);
+                panel.addWidget(&actions);
+                QObject::connect(all,&QPushButton::clicked,&center,[&]{
+                    for(int i=0;i<list.count();++i)list.item(i)->setCheckState(Qt::Checked);
+                });
+                auto pick=[&](bool preview){
+                    for(int i=0;i<list.count();++i)if(list.item(i)->checkState()==Qt::Checked)
+                        chosen.insert(list.item(i)->data(Qt::UserRole).toInt());
+                    if(chosen.isEmpty()){QMessageBox::information(&center,"Recovery","Select at least one item.");return;}
+                    inspect=preview;
+                    center.accept();
+                };
+                QObject::connect(latest,&QPushButton::clicked,&center,[&]{pick(false);});
+                QObject::connect(review,&QPushButton::clicked,&center,[&]{pick(true);});
+                QObject::connect(&actions,&QDialogButtonBox::rejected,&center,&QDialog::reject);
+                if(center.exec()!=QDialog::Accepted)continue;
+            }
+            for(int index=0;index<int(sessions.size());++index){
+                if(sessions.size()>1&&!chosen.contains(index))continue;
+                const auto& session=sessions[size_t(index)];
                 auto legacy=QFileInfo(QString::fromStdU16String(session.wal_path.u16string())).size()>0;
                 bool fallback=false;
                 auto recovered=previous.recover_session(session,&fallback);
@@ -103,7 +183,7 @@ int main(int argc, char** argv) {
                         if(preview.isEmpty())preview="Text formatting changes";
                     }
                 }
-                if(!draft&&recovered&&!fallback&&!legacy&&session.previous_path.empty()&&
+                if(!draft&&recovered&&!fallback&&!legacy&&session.previous_path.empty()&&readLink(session).isEmpty()&&
                    session.title=="Untitled"&&session.original_ogd_path.empty()&&
                    recovered.value().layers.empty()&&recovered.value().revision==0&&
                    recovered.value().guides.empty()&&recovered.value().artboards.size()<=1){
@@ -167,10 +247,14 @@ int main(int argc, char** argv) {
                         .arg(selected->revision).arg(selected->layers.size())+(index==0?"\n"+preview:QString()));
                 };
                 QObject::connect(&versions,&QComboBox::currentIndexChanged,&dialog,select);
-                select();
-                if(dialog.exec()!=QDialog::Accepted||!selected)continue;
+                if(inspect||fallback||legacy||(!draft&&QFileInfo::exists(QString::fromStdU16String(path.u16string())))){
+                    select();
+                    if(dialog.exec()!=QDialog::Accepted||!selected)continue;
+                }else selected=draft?&*draft:&recovered.value();
                 auto next=std::move(*selected);
                 next.id=omega::generate_uuid_v4();
+                auto link=readLink(session);
+                if(!link.isEmpty())bookLinks[QString::fromStdString(omega::uuid_to_string(next.id))]=link;
                 // Opening an older state must never discard a newer edit or typing draft.
                 const bool keepNewer=versions.currentData().toInt()==2||(draft&&versions.currentData().toInt()!=0);
                 if(recovery.begin_session(next)&&!keepNewer)(void)previous.end_session_clean(session.document_id);
@@ -185,6 +269,7 @@ int main(int argc, char** argv) {
     {
         omega::ui::Workspace win(std::move(doc), settings, recovery, data_dir / "library", recovered_session);
         for(auto& d:additional)win.add_project(std::move(d),{},true);
+        if(!bookLinks.isEmpty())win.restore_book_links(bookLinks);
         if(!smoke_test){
             for(const auto& argument:app.arguments().mid(1)){
                 if(!argument.startsWith('-'))win.open_file(argument);

@@ -567,6 +567,7 @@ krishna कृष्ण
 ram राम
 ganesh गणेश
 delhi,dilli दिल्ली
+nayi,nayee,nai नई
 mumbai मुंबई
 manipur मणिपुर
 imphal इंफाल

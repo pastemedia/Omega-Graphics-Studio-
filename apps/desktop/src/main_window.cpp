@@ -550,7 +550,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC3\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC4\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1574,7 +1574,7 @@ void MainWindow::on_new_document() {
 }
 
 void MainWindow::on_open_ogd() {
-    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
+    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;Layered images (*.psd *.ora);;Place image (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)");
     if(file.isEmpty())return;
     if(open_any_){open_any_(file);return;}
     open_project(std::filesystem::path(file.toStdU16String()));
@@ -1688,20 +1688,34 @@ void MainWindow::on_export(const std::string& ext) {
         options.embed_fonts=ext=="share";
         options.bleed=prepress::BleedMargins::uniform(0);
         options.marks.crop_marks=options.marks.registration_marks=options.marks.page_info=false;
-        auto limited=std::make_shared<bool>(false);
+        auto limited=std::make_shared<QString>();
+        bool declined=false;
         auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options,limited](const auto& stage)->Result<void>{
             auto pdf=prepress::PdfXWriter::export_pdf_bytes(snapshot,options);
             if(!pdf)return pdf.error();
             auto& summary=pdf.value().second;
-            *limited=options.embed_fonts&&(summary.searchable_layers<summary.text_layers_emitted||
-                                         summary.flattened_root_layers>0);
+            const auto textCount=std::count_if(snapshot.layers.begin(),snapshot.layers.end(),[](const auto& pair){
+                const auto& layer=pair.second;
+                return layer.common.visible&&layer.common.kind==doc::LayerKind::Text&&!layer.text.text_utf8.empty();
+            });
+            if(options.embed_fonts&&textCount&&(summary.searchable_layers<summary.text_layers_emitted||
+                                                summary.flattened_root_layers>0)){
+                *limited=summary.text_layers_emitted?
+                    QString("%1 of %2 emitted text layers are searchable.").arg(summary.searchable_layers).arg(summary.text_layers_emitted):
+                    QString("This PDF has no searchable text.");
+                *limited+=QString("\n%1 root layers flattened. Some words may become shapes or pixels.\nSave this PDF anyway?")
+                    .arg(summary.flattened_root_layers);
+            }
             return formats::atomic_write_file(stage,pdf.value().first);
-        },[]{return true;});
+        },[&]{
+            if(!limited->isEmpty())declined=QMessageBox::question(this,"Check PDF text",*limited,
+                QMessageBox::Save|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Save;
+            return !declined;
+        });
         if(!result){
-            if(result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
+            if(declined||result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
             else QMessageBox::warning(this,"PDF",QString::fromStdString(result.error().message));
-        }else if(*limited)QMessageBox::information(this,"Check PDF text",
-            "Saved with outlined text or flattened artwork. Some words may not be searchable. Check the PDF before sharing.");
+        }
         else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
         return;
     }
@@ -1889,6 +1903,26 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     auto typeWord=[&](QString word){
         for(QChar c:word)key(c.toUpper().unicode(),QString(c));
     };
+    for(int i=0;i<100;++i){
+        const auto sample=QString(i%2?"studio.%1+jobs@example.com":"https://www.example.org/order/%1").arg(i);
+        typeWord(sample);
+        if(inlineText->toPlainText()!=sample)return false;
+        inlineText->selectAll();
+    }
+    for(QString sample:{"hello@example.com","www.example.com","https://omega.in/id/123","+919812345678","AB123"}){
+        typeWord(sample);
+        if(inlineText->toPlainText()!=sample)return false;
+        inlineText->selectAll();
+    }
+    typeWord("123");
+    key(Qt::Key_0,"0",Qt::AltModifier);
+    if(inlineText->toPlainText()!="123")return false;
+    inlineText->selectAll();
+    key(Qt::Key_F7);
+    typeWord("Order 123");
+    key(Qt::Key_F7);
+    if(inlineText->toPlainText()!="Order 123")return false;
+    inlineText->selectAll();
     typeWord("Omega");
     key(Qt::Key_0,"0",Qt::AltModifier);
     if(inlineText->toPlainText()!="Omega")return false;

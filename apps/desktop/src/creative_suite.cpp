@@ -2,6 +2,10 @@
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QInputDialog>
+#include <QDirIterator>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <QStandardPaths>
 #include "studio_widgets.hpp"
 #include <QSpinBox>
 #include <QMouseEvent>
@@ -42,6 +46,27 @@
 #include <numbers>
 
 namespace omega::ui {
+namespace {
+// Store face identity alongside the portable filename. Never follow a kit path.
+QJsonObject face_identity(const QString& path){
+    if(!QFileInfo(path).isAbsolute())return {};
+    QFile file(path);
+    if(!file.open(QIODevice::ReadOnly)||file.size()>64*1024*1024)return {};
+    auto data=file.readAll();
+    FT_Library library{};
+    if(FT_Init_FreeType(&library))return {};
+    FT_Face face{};
+    QJsonObject identity;
+    if(!FT_New_Memory_Face(library,reinterpret_cast<const FT_Byte*>(data.constData()),FT_Long(data.size()),0,&face)){
+        identity["family"]=QString::fromUtf8(face->family_name);
+        identity["style"]=QString::fromUtf8(face->style_name);
+        identity["postscript"]=QString::fromUtf8(FT_Get_Postscript_Name(face));
+        FT_Done_Face(face);
+    }
+    FT_Done_FreeType(library);
+    return identity;
+}
+}
 void MainWindow::build_suite(){
     auto* menu=menuBar()->addMenu("Studio");
     auto action=[&](QString name,void(MainWindow::*slot)(),QString shortcut){
@@ -552,7 +577,8 @@ void MainWindow::brand_kits(){
     form.addRow("Logo from My assets",&logo);
     auto* tip=new QLabel("Save a logo layer to My assets before linking it here.");
     layout.addWidget(tip);
-    QString fonts[2];
+    QString fonts[2],requested[2];
+    QJsonObject identities[2];
     QPushButton* files[2];QDoubleSpinBox* sizes[2];QComboBox* inks[2];
     for(int i=0;i<2;++i){
         auto* line=new QHBoxLayout;
@@ -565,6 +591,8 @@ void MainWindow::brand_kits(){
         connect(files[i],&QPushButton::clicked,&d,[&,i]{
             auto file=QFileDialog::getOpenFileName(&d,"Choose a local font",{},"Fonts (*.ttf *.otf)");
             if(file.isEmpty())return;
+            requested[i]=QFileInfo(file).fileName();
+            identities[i]=face_identity(file);
             fonts[i]=file;files[i]->setText(QFileInfo(file).fileName());
         });
     }
@@ -595,7 +623,9 @@ void MainWindow::brand_kits(){
         for(int i=0;i<2;++i){
             QString prefix=i?"body":"heading";
             fonts[i]=obj[prefix+"Font"].toString(QString::fromStdString(typo::TextShaper::find_default_system_font()));
-            files[i]->setText(QFileInfo(fonts[i]).fileName());
+            requested[i]=obj[prefix+"Requested"].toString(QFileInfo(fonts[i]).fileName());
+            identities[i]=obj[prefix+"Face"].toObject();
+            files[i]->setText((QFileInfo(fonts[i]).isAbsolute()?QString{}:QString("Missing · "))+requested[i]);
             sizes[i]->setValue(obj[prefix+"Size"].toDouble(i?24:72));
             inks[i]->setCurrentIndex(std::clamp(obj[prefix+"Ink"].toInt(i),0,5));
         }
@@ -609,6 +639,8 @@ void MainWindow::brand_kits(){
         QJsonObject obj{{"colors",QJsonArray::fromStringList(colors)},{"logo",logo.currentData().toString()}};
         for(int i=0;i<2;++i){
             QString prefix=i?"body":"heading";
+            obj[prefix+"Requested"]=requested[i];
+            obj[prefix+"Face"]=identities[i];
             obj[prefix+"Font"]=fonts[i];obj[prefix+"Size"]=sizes[i]->value();obj[prefix+"Ink"]=inks[i]->currentIndex();
         }
         if(!logo.currentIndex()&&symbolIndex>=0)obj["symbol"]=symbolIndex;
@@ -635,7 +667,13 @@ void MainWindow::brand_kits(){
             if(!image.open(QIODevice::ReadOnly)||image.size()>16*1024*1024){status.setText("Cannot read logo. Limit 16 MiB.");return;}
             obj["logoData"]=QString::fromLatin1(image.readAll().toBase64());
         }
-        for(auto k:{"headingFont","bodyFont"})obj[k]=QFileInfo(obj[k].toString()).fileName();
+        for(QString role:{"heading","body"}){
+            auto path=obj[role+"Font"].toString();
+            auto face=obj[role+"Face"].toObject();
+            if(face.isEmpty())face=face_identity(path);
+            if(!face.isEmpty())obj[role+"Face"]=face;
+            obj[role+"Font"]=obj.take(role+"Requested").toString(QFileInfo(path).fileName());
+        }
         obj["version"]=1;obj["name"]=key;
         auto path=choose_output(&d,"Export kit with logo and style settings","Brand.ogkit","ogkit");
         if(path.isEmpty())return;
@@ -660,11 +698,42 @@ void MainWindow::brand_kits(){
         for(auto c:colours)if(!QColor(c.toString()).isValid())return;
         QJsonObject obj{{"colors",colours},{"symbol",src["symbol"].toInt(-1)}};
         QStringList missingFonts;
+        auto roots=QStandardPaths::standardLocations(QStandardPaths::FontsLocation);
+#ifdef Q_OS_WIN
+        roots<<qEnvironmentVariable("WINDIR")+"/Fonts"
+             <<qEnvironmentVariable("LOCALAPPDATA")+"/Microsoft/Windows/Fonts";
+#elif defined(Q_OS_MACOS)
+        roots<<"/System/Library/Fonts"<<"/Library/Fonts";
+#else
+        roots<<"/usr/share/fonts"<<"/usr/local/share/fonts"<<QDir::homePath()+"/.fonts";
+#endif
+        roots.removeDuplicates();
+        QMultiHash<QString,QString> installed;
+        for(const auto& dir:roots){
+            if(dir.isEmpty())continue;
+            QDirIterator it(dir,QDir::Files|QDir::Readable,QDirIterator::Subdirectories);
+            while(it.hasNext()){
+                const auto path=it.next();
+                const auto key=it.fileName().toCaseFolded();
+                if((key.endsWith(".ttf")||key.endsWith(".otf"))&&!installed.contains(key,path))installed.insert(key,path);
+            }
+        }
         for(QString role:{"heading","body"}){
-            auto basename=src[role+"Font"].toString();
-            QString resolved=QString::fromStdString(typo::TextShaper::find_default_system_font());
-            if(QFileInfo(resolved).fileName()!=basename){
-                missingFonts<<role+" · "+QFileInfo(basename).fileName().left(60);
+            const auto basename=src[role+"Font"].toString().replace('\\','/').section('/',-1);
+            const auto identity=src[role+"Face"].toObject();
+            auto candidates=installed.values(basename.toCaseFolded());
+            if(!identity.isEmpty()){
+                candidates.removeIf([&](const QString& path){return face_identity(path)!=identity;});
+                if(candidates.isEmpty()&&!identity["family"].toString().isEmpty()){
+                    for(const auto& path:installed)if(face_identity(path)==identity)candidates<<path;
+                }
+            }
+            auto resolved=candidates.size()==1?candidates.front():QString{};
+            obj[role+"Requested"]=basename;
+            obj[role+"Face"]=identity;
+            if(resolved.isEmpty()){
+                missingFonts<<role+" · "+basename.left(60);
+                resolved=basename;
             }
             obj[role+"Font"]=resolved;
             obj[role+"Size"]=std::clamp(src[role+"Size"].toDouble(24),1.,4096.);
@@ -688,7 +757,7 @@ void MainWindow::brand_kits(){
         if(!settings_.set_preference("studio.brandkits",QJsonDocument(next).toJson(QJsonDocument::Compact).toStdString()))return;
         kits=next;picker.addItem(key);picker.setCurrentText(key);
         status.setTextFormat(Qt::PlainText);
-        status.setText(missingFonts.isEmpty()?"Imported kit.":"Substituted "+missingFonts.join(", ")+". Choose local fonts and save.");
+        status.setText(missingFonts.isEmpty()?"Imported kit.":"Missing "+missingFonts.join(", ")+". Choose local fonts to remap. Export preserves unresolved names.");
         status.setWordWrap(true);
     });
     connect(&use,&QPushButton::clicked,&d,[&]{
@@ -711,7 +780,7 @@ void MainWindow::brand_kits(){
         if(!id||!doc_.find_layer(*id)||doc_.layers.at(*id).common.kind!=doc::LayerKind::Text||canvas_->objects().size()!=1){
             status.setText("Select one text layer before applying this style.");return;
         }
-        if(!QFileInfo::exists(fonts[i])){status.setText("Choose an installed font file first.");return;}
+        if(!QFileInfo(fonts[i]).isAbsolute()||!QFileInfo(fonts[i]).isFile()){status.setText("Choose an installed font file first.");return;}
         edit_layer(*id,[&](auto& layer){
             layer.text.font_path=fonts[i].toStdString();layer.text.font_size_px=sizes[i]->value();
             layer.text.fill_color=paint(QColor(colors[inks[i]->currentIndex()]));

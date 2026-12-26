@@ -2,6 +2,17 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 4
+
+- **Books** — Each visit to Pages starts with the book membership. Proof selections expire. Saving with missing pages or masters requires a separate edition with a new filename. Overwriting the open book first creates a verified, adjacent `*.previous.ogbook` copy. Open it like a book to restore work. These copies retain all content and consume disk space. Manage them with the same privacy and retention practices as the originals.
+- **Contents** — Generated section headings and numbers follow output order and starting folio. Use Preview before publishing. Keep generated layer names and layout intact. Rebuild the publication if it needs additional rows. Custom tables, edited templates and arbitrary cross-references need manual checks. Extracts are renumbered.
+- **Typing** — F7 switches between phonetic and system input for literal fields. Alt+0 restores a contiguous token while typing. Common email addresses, www links, HTTP links and mixed product codes are protected automatically. Check unfamiliar patterns. A plus beside a suggestion indicates an extension. Try `nayi dilli` for नई दिल्ली.
+- **Brand kits** — New exports can carry family, style and PostScript identifiers. Older files use the filename. Missing or ambiguous faces retain the requested name until remapped. Choose local fonts and save the kit before applying those styles.
+- **Recovery** — Select all components of an interrupted RC4 book in Recover workspace to restore saved order and master assignments as a new group. Partial recovery opens loose copies. Choose Review versions to inspect individual checkpoints. Later preserves unchecked items. Dismiss selected permanently removes checked recovery copies after confirmation.
+- **Sharing and discovery** — Sharing PDF warns before committing limited searchable output. Ctrl+O can place supported raster images and import layered PSD or OpenRaster copies. Search the 29 gallery designs for visiting card, vertical, square or Instagram Story.
+
+See [RC4 acceptance and scoring](docs/RC4-acceptance.md) for test cases and remaining release gates.
+
 ## 1.0.0 release candidate 3
 
 ### Publish one book at a time
@@ -137,7 +148,7 @@ Select a single unlocked raster in Layers. Commands are available from Studio, t
 - Select one visible, unlocked, canvas-aligned raster before using Eraser, Clone, Heal or Magic Wand. The tool strip shows the target. Duplicate a raster or add a mask to protect the original.
 - Press **C** and choose a ratio before dragging. **Enter** applies the crop, **Esc** cancels, **Ctrl+Z** undoes it. Develop previews stay pending until applied or discarded. Cancel returns to editing.
 - **Prepress → Colour** can assign or convert a profile with undo. Conversion runs on a working copy. Built-in P3, Adobe RGB and linear RGB exports go through sRGB. The canvas targets an sRGB screen. CMYK simulation is approximate. Verify press files separately with your printer.
-- **Pages** remembers the last published proof layout for this set of open tabs. Use **Save book** to persist it before closing or changing tabs. Press export lists outstanding findings for the composed pages. Review them before choosing to proceed.
+- **Pages** starts fresh after a proof. Use **Save book** to commit a layout. Press export lists outstanding findings for the composed pages. Review them before choosing to proceed.
 - **Ctrl+K** finds share PDF, replace, typing lessons and menu commands. **Ctrl+Shift+N** includes Loktak journal, Handloom market, Tea label and Bilingual book fair.
 - Shift-click a suggested word while composing to store its spelling for that Roman key locally. This replaces any existing mapping. Edit or remove mappings in **My spellings**. Ordinary clicks accept once.
 
