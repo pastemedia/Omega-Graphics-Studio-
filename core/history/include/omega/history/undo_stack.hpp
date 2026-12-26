@@ -5,6 +5,7 @@
 #include "omega/history/recovery_journal.hpp"
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace omega::history {
@@ -13,7 +14,8 @@ class UndoStack {
 public:
     explicit UndoStack(std::size_t max_entries = 200) : max_entries_(max_entries) {}
 
-    void push_executed(std::unique_ptr<cmd::ICommand> command, bool allow_coalesce);
+    void reset(const Uuid& document_id);
+    void push_executed(const Uuid& document_id, std::unique_ptr<cmd::ICommand> command, bool allow_coalesce);
     Result<void> undo(doc::Document& doc);
     Result<void> redo(doc::Document& doc);
 
@@ -24,6 +26,7 @@ public:
     [[nodiscard]] std::size_t estimated_memory_bytes() const noexcept;
 
 private:
+    std::optional<Uuid> document_id_;
     std::size_t max_entries_;
     std::vector<std::unique_ptr<cmd::ICommand>> undo_stack_;
     std::vector<std::unique_ptr<cmd::ICommand>> redo_stack_;

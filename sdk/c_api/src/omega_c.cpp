@@ -141,6 +141,11 @@ omega_status_t omega_doc_add_raster_rect(omega_doc_t* doc, const char* name, int
 
 omega_status_t omega_doc_export(const omega_doc_t* doc, const char* format_name,
                                 const char* path_utf8) {
+    return omega_doc_export_profiled(doc, format_name, path_utf8, nullptr);
+}
+
+omega_status_t omega_doc_export_profiled(const omega_doc_t* doc, const char* format_name,
+                                         const char* path_utf8, const char* profile_utf8) {
     if (!doc || !format_name || !path_utf8) {
         return set_err(OMEGA_STATUS_INVALID_ARGUMENT, "doc, format_name, and path must be non-null");
     }
@@ -158,7 +163,8 @@ omega_status_t omega_doc_export(const omega_doc_t* doc, const char* format_name,
     else if (fmt == "pdfx1a") opts.format = omega::formats::ExportFormat::PdfX1a;
     else return set_err(OMEGA_STATUS_UNSUPPORTED, "Unsupported format: " + std::string(fmt));
 
-    auto res = omega::formats::export_document(doc->doc, path_utf8, opts);
+    if (profile_utf8) opts.output_profile = std::filesystem::u8path(profile_utf8);
+    auto res = omega::formats::export_document(doc->doc, std::filesystem::u8path(path_utf8), opts);
     if (!res) return map_error(res.error());
     g_last_error.clear();
     return OMEGA_STATUS_OK;

@@ -26,11 +26,11 @@ enum class StudioPersona : uint8_t { Photo, Develop, Vector, Prepress };
 class MainWindow final : public QMainWindow {
 public:
     MainWindow(doc::Document doc, settings::SettingsStore& settings,
-               recovery::SessionRecoveryManager& recovery, QWidget* parent = nullptr);
+               recovery::SessionRecoveryManager& recovery, QWidget* parent = nullptr, bool recovered = false);
     ~MainWindow() override;
 
     void switch_persona(StudioPersona persona);
-    bool run_smoke_test();
+    bool run_smoke_test(const std::filesystem::path& sandbox);
 
 private:
     void build_menus_and_bars();
@@ -44,7 +44,14 @@ private:
 
     void on_new_document();
     void on_open_ogd();
-    void on_save_ogd();
+    void open_project(const std::filesystem::path& path);
+    bool on_save_ogd();
+    bool confirm_unsaved();
+    void closeEvent(QCloseEvent* event) override;
+    void replace_document(doc::Document next, std::filesystem::path path);
+    void sync_develop_controls();
+    std::optional<uint64_t> saved_revision_;
+    uint64_t checkpoint_revision_ = 0;
     void on_export(const std::string& ext);
 
     doc::Document doc_;

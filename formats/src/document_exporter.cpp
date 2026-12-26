@@ -156,14 +156,10 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
     if (options.format == ExportFormat::Ora) {
         return export_ora(doc, path);
     }
-    if (options.format == ExportFormat::Pdf) {
-        auto r = prepress::PdfXWriter::export_pdf(doc, path);
-        if (!r) return r.error();
-        return {};
-    }
-    if (options.format == ExportFormat::PdfX1a) {
+    if (options.format == ExportFormat::Pdf || options.format == ExportFormat::PdfX1a) {
         prepress::PdfExportOptions popts;
-        popts.standard = prepress::PdfStandard::PdfX1a;
+        popts.output_profile = options.output_profile;
+        if (options.format == ExportFormat::PdfX1a) popts.standard = prepress::PdfStandard::PdfX1a;
         auto r = prepress::PdfXWriter::export_pdf(doc, path, popts);
         if (!r) return r.error();
         return {};

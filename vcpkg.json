@@ -13,6 +13,7 @@
     "libwebp",
     "zlib",
     "sqlite3",
+    "qpdf",
     "expat"
   ],
   "features": {

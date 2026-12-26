@@ -162,6 +162,21 @@ void CanvasViewportWidget::set_split_view(bool on) {
     update();
 }
 
+void CanvasViewportWidget::reset_document_state() {
+    selected_layer_id_.reset();
+    retouch_source_.reset();
+    selection_.reset();
+    dragging_node_idx_.reset();
+    cancel_pen_path();
+    transform_tool_ = {};
+    crop_tool_ = {};
+    brush_engine_ = {};
+    viewport_ = {};
+    last_snap_ = {};
+    dragging_split_ = panning_ = space_pan_ = cropping_ = selecting_ = drawing_shape_ = false;
+    update();
+}
+
 void CanvasViewportWidget::clear_selection() {
     selection_.reset();
     selecting_ = false;

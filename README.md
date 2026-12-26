@@ -1,17 +1,22 @@
 # Omega Graphics Studio
 
-> **Status:** Governance & Architecture Documentation Baseline (pre–Phase 0). Application code scaffolding begins in Phase 0.
+**Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
-**Omega Graphics Studio** is an offline-first, open-source (`GPL-3.0-or-later`) desktop raster–vector graphics editor targeting **Windows x64** (developed and verified cross-platform on Ubuntu 24.04 Linux and Windows x64 MSVC CI).
+## Protecting projects
 
-It combines an authoritative, single-writer C++20 document core and Qt 6 dockable workspace with:
+Save editable projects as `.ogd`. New, Open and Close prompt you to save, discard or cancel if the document revision has changed. A cancelled or failed save keeps the current project open. Undo and redo belong to the current project and reset on reload. Recovered sessions prompt for a new save.
 
-- An abstracted **`IRenderBackend`** (`QPainter` CPU backend from Day 1, plus an optional **Skia** GPU/CPU backend)
-- **GEGL/Babl** in-process raster filtering and **GIMP 3** out-of-process batch workers
-- A native vector editing core paired with an **Inkscape CLI** worker and hardened SVG sanitizer
-- **VTracer** Rust-based raster-to-vector tracing with live split preview and editable Bézier output
-- Multilingual typography powered by **HarfBuzz**, **FreeType**, and **ICU** (including English, Hindi/Devanagari, Bengali, and Manipuri in **Meitei Mayek** and Bengali script)
-- **LittleCMS 2** ICC colour management, soft-proofing, preflight checks, and print/packaging workflows
+The desktop writes a recovery checkpoint every minute when edits are pending. These checkpoints are local crash recovery data. A normal close or a deliberate discard removes them. Save important changes explicitly and keep backups. Checkpoints run on the UI thread and can pause large projects.
+
+## Printing a proof
+
+Choose **Export PDF/X-4** or **Export PDF/X-1a** and select the CMYK printer ICC file for the intended press and paper. Ask the printer for the correct profile. Omega treats RGB samples as sRGB, converts through LittleCMS with relative colorimetric intent and black point compensation, and embeds the chosen profile. Missing or unusable profiles stop export. The generated test profile in the build tree is artificial and unsuitable for printing.
+
+PDF/X-1a composites layers up to the last raster or other layer that requires flattening. PDF/X-4 can preserve image transparency. Masks, translucent vector paint and other effects can rasterize underlying artwork at document resolution. The current limit for this compositing pass is 100 megapixels.
+
+The built-in check uses QPDF, Expat and LittleCMS to inspect Omega's single-page output. A successful check does **not** establish ISO PDF/X conformance. Use independent preflight and proof the page on the intended RIP before a press run. Check fonts, transparency, separations, trim, bleed and colour against the approved artwork.
+
+The CLI exports its built-in demo with `omega-cli export pdf proof.pdf printer.icc` or `omega-cli export pdfx1a proof.pdf printer.icc`. In Python use `doc.export("pdf", "proof.pdf", "printer.icc")`. C++ accepts a third profile argument to `export_to`. C callers can use `omega_doc_export_profiled`.
 
 ## System Architecture
 
@@ -36,7 +41,7 @@ flowchart TD
     DOC --> PREPRESS
 ```
 
-## Planned Repository Layout
+## Repository Layout and Roadmap
 
 ```text
 Omega-Graphics-Studio-/
@@ -75,16 +80,18 @@ Omega-Graphics-Studio-/
     └── ROADMAP.md           # Phase 0–6 roadmap & acceptance gates
 ```
 
-## Target Platforms & Planned Build Commands
+## Building and testing
 
 Primary runtime target is **Windows x64** (`MSVC 2022`), with cross-platform development and verification on **Ubuntu 24.04 Linux** (`GCC 13` / `Clang`) using CMake Presets, `vcpkg`, and Cargo.
 
-*(These presets and build files will be added in Phase 0.)*
+Use CMake 3.25+, Ninja, a C++20 compiler and Rust with Cargo. Install Qt 6 Widgets for the desktop. The core build requires SQLite, FreeType, libpng, zlib, LittleCMS 2, QPDF and Expat. See [Linux CI](.github/workflows/ci-linux.yml) and [Windows CI](.github/workflows/ci-windows.yml) for the full dependencies. On Windows set `VCPKG_ROOT` and make the Qt installation visible to CMake.
+
+The desktop smoke test runs offscreen when Qt Widgets is available. It exercises the workspace, save prompts, failed writes and history isolation.
 
 **Linux (Ubuntu 24.04):**
 
 ```bash
-cmake --preset linux-debug
+cmake --preset linux-debug -DOMEGA_ENABLE_QT=ON
 cmake --build --preset linux-debug --parallel
 ctest --preset linux-debug --output-on-failure
 cargo test --workspace
@@ -93,7 +100,7 @@ cargo test --workspace
 **Windows x64 (MSVC 2022):**
 
 ```powershell
-cmake --preset win-msvc-x64
+cmake --preset win-msvc-x64 -DOMEGA_ENABLE_QT=ON
 cmake --build --preset win-msvc-x64 --config Release
 ctest --preset win-msvc-x64 -C Release --output-on-failure
 cargo test --workspace --release

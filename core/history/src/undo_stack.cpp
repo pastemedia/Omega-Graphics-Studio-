@@ -3,7 +3,14 @@
 
 namespace omega::history {
 
-void UndoStack::push_executed(std::unique_ptr<cmd::ICommand> command, bool allow_coalesce) {
+void UndoStack::reset(const Uuid& document_id) {
+    undo_stack_.clear();
+    redo_stack_.clear();
+    document_id_ = document_id;
+}
+
+void UndoStack::push_executed(const Uuid& document_id, std::unique_ptr<cmd::ICommand> command, bool allow_coalesce) {
+    if (document_id_ != document_id) reset(document_id);
     redo_stack_.clear();
     if (allow_coalesce && !undo_stack_.empty() &&
         command->can_coalesce_with(*undo_stack_.back())) {
@@ -20,6 +27,9 @@ Result<void> UndoStack::undo(doc::Document& doc) {
     if (undo_stack_.empty()) {
         return Error{ErrorCode::NotFound, "Nothing to undo"};
     }
+    if (document_id_ != doc.id) {
+        return Error{ErrorCode::InvalidArgument, "History belongs to another document"};
+    }
     auto cmd_ptr = std::move(undo_stack_.back());
     undo_stack_.pop_back();
     cmd_ptr->undo(doc);
@@ -31,6 +41,9 @@ Result<void> UndoStack::undo(doc::Document& doc) {
 Result<void> UndoStack::redo(doc::Document& doc) {
     if (redo_stack_.empty()) {
         return Error{ErrorCode::NotFound, "Nothing to redo"};
+    }
+    if (document_id_ != doc.id) {
+        return Error{ErrorCode::InvalidArgument, "History belongs to another document"};
     }
     auto cmd_ptr = std::move(redo_stack_.back());
     redo_stack_.pop_back();
@@ -73,7 +86,7 @@ Result<void> CommandDispatcher::dispatch(doc::Document& doc,
         --doc.revision;
         return inv;
     }
-    history_.push_executed(std::move(command), allow_coalesce);
+    history_.push_executed(doc.id, std::move(command), allow_coalesce);
     if (journal_) {
         (void)journal_->append(WalRecord{doc.revision, cmd_name, wal_payload});
     }

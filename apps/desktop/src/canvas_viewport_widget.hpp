@@ -72,6 +72,7 @@ public:
     void set_split_view(bool on);
     [[nodiscard]] bool split_view() const noexcept { return split_view_; }
 
+    void reset_document_state();
     void clear_selection();
     [[nodiscard]] bool has_selection() const noexcept;
     void finish_pen_path();

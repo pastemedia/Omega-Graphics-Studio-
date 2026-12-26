@@ -4,6 +4,8 @@
 #include <QApplication>
 #include <QMessageBox>
 #include <QStandardPaths>
+#include <QTemporaryDir>
+#include <optional>
 #include <filesystem>
 #include <iostream>
 #include <string_view>
@@ -20,15 +22,11 @@ int main(int argc, char** argv) {
     app.setApplicationName("Omega Graphics Studio");
     app.setOrganizationName("Omega");
 
-    const std::filesystem::path data_dir =
-        smoke_test
-            ? (std::filesystem::temp_directory_path() / "omega_desktop_smoke")
-            : std::filesystem::path(
-                  QStandardPaths::writableLocation(QStandardPaths::AppDataLocation).toStdString());
-    if (smoke_test) {
-        std::error_code ec;
-        std::filesystem::remove_all(data_dir, ec);
-    }
+    std::optional<QTemporaryDir> sandbox;
+    if (smoke_test && !sandbox.emplace().isValid()) return 1;
+    const auto data_dir = std::filesystem::path(
+        (smoke_test ? sandbox->path() : QStandardPaths::writableLocation(
+            QStandardPaths::AppDataLocation)).toStdU16String());
 
     omega::settings::SettingsStore settings;
     (void)settings.open(data_dir / "settings.sqlite");
@@ -38,6 +36,7 @@ int main(int argc, char** argv) {
     omega::doc::Document doc = omega::doc::Document::create_from_physical(
         "Untitled", {210.0, 297.0, omega::PhysicalUnit::Millimeters}, 150.0, 150.0);
 
+    bool recovered_session = false;
     if (!smoke_test) {
         const auto incomplete = recovery.scan_incomplete_sessions();
         if (!incomplete.empty()) {
@@ -49,6 +48,7 @@ int main(int argc, char** argv) {
             if (choice == QMessageBox::Yes) {
                 if (auto recovered = recovery.recover_session(incomplete.front())) {
                     doc = std::move(recovered.value());
+                    recovered_session = true;
                 }
             }
         }
@@ -56,11 +56,11 @@ int main(int argc, char** argv) {
 
     int exit_code = 0;
     {
-        omega::ui::MainWindow win(std::move(doc), settings, recovery);
+        omega::ui::MainWindow win(std::move(doc), settings, recovery, nullptr, recovered_session);
         win.show();
         QApplication::processEvents();
         if (smoke_test) {
-            const bool ok = win.run_smoke_test();
+            const bool ok = win.run_smoke_test(data_dir);
             std::cout << (ok ? "omega-desktop smoke-test OK\n" : "omega-desktop smoke-test FAILED\n");
             exit_code = ok ? 0 : 1;
         } else {
@@ -68,9 +68,5 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (smoke_test) {
-        std::error_code ec;
-        std::filesystem::remove_all(data_dir, ec);
-    }
     return exit_code;
 }

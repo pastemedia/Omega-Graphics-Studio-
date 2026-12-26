@@ -26,6 +26,10 @@
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QCloseEvent>
+#include <QTimer>
+#include <QApplication>
+#include <QAbstractButton>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -71,7 +75,7 @@ doc::ColorRgba to_omega_color(const QColor& c) {
 } // namespace
 
 MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
-                       recovery::SessionRecoveryManager& recovery, QWidget* parent)
+                       recovery::SessionRecoveryManager& recovery, QWidget* parent, bool recovered)
     : QMainWindow(parent),
       doc_(std::move(doc)),
       active_journal_(recovery.journal_for(doc_.id)),
@@ -82,7 +86,18 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     resize(1440, 880);
     setDockNestingEnabled(true);
 
-    (void)recovery_.begin_session(doc_);
+    if (!recovered) saved_revision_ = doc_.revision;
+    if (!recovery_.begin_session(doc_)) {
+        QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
+    }
+    checkpoint_revision_ = doc_.revision;
+    auto* checkpoint = new QTimer(this);
+    connect(checkpoint, &QTimer::timeout, this, [this] {
+        if (doc_.revision == checkpoint_revision_ || saved_revision_ == doc_.revision) return;
+        if (recovery_.checkpoint(doc_)) checkpoint_revision_ = doc_.revision;
+        else statusBar()->showMessage("Recovery checkpoint failed. Save your work.", 15000);
+    });
+    checkpoint->start(60000);
 
     canvas_ = new CanvasViewportWidget(doc_, dispatcher_, this);
     canvas_->on_state_changed = [this] { refresh_panels(); };
@@ -111,9 +126,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     refresh_panels();
 }
 
-MainWindow::~MainWindow() {
-    (void)recovery_.end_session_clean(doc_.id);
-}
+MainWindow::~MainWindow() = default;
 
 void MainWindow::apply_theme(settings::ThemeKind theme) {
     setStyleSheet(stylesheet_for_theme(theme));
@@ -956,6 +969,10 @@ void MainWindow::apply_develop_preset(const std::string& preset_id) {
     auto found = compositor::DevelopPipeline::find_preset(preset_id);
     if (!found) return;
     develop_settings_ = found->settings;
+    sync_develop_controls();
+}
+
+void MainWindow::sync_develop_controls() {
     const double vals[12] = {
         develop_settings_.temperature, develop_settings_.tint,
         develop_settings_.exposure_ev * 10.0, develop_settings_.contrast,
@@ -1066,53 +1083,95 @@ void MainWindow::refresh_panels() {
             .arg(doc_.revision));
 }
 
-void MainWindow::on_new_document() {
+bool MainWindow::confirm_unsaved() {
+    if (saved_revision_ == doc_.revision) return true;
+    const auto choice = QMessageBox::warning(
+        this, "Unsaved changes", "Save changes to the current project?",
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    return choice == QMessageBox::Discard || (choice == QMessageBox::Save && on_save_ogd());
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (!confirm_unsaved()) {
+        event->ignore();
+        return;
+    }
     (void)recovery_.end_session_clean(doc_.id);
-    doc_ = doc::Document::create_from_physical("Untitled", {210.0, 297.0, PhysicalUnit::Millimeters},
-                                               150.0, 150.0);
+    event->accept();
+}
+
+void MainWindow::replace_document(doc::Document next, std::filesystem::path path) {
+    (void)recovery_.end_session_clean(doc_.id);
+    doc_ = std::move(next);
+    current_path_ = std::move(path);
+    saved_revision_ = doc_.revision;
+    checkpoint_revision_ = doc_.revision;
+    undo_.reset(doc_.id);
     active_journal_ = recovery_.journal_for(doc_.id);
-    (void)recovery_.begin_session(doc_);
-    current_path_.clear();
+    if (!recovery_.begin_session(doc_, current_path_)) {
+        QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
+    }
+    canvas_->reset_document_state();
+    develop_settings_ = {};
+    sync_develop_controls();
     refresh_panels();
-    canvas_->update();
+}
+
+void MainWindow::on_new_document() {
+    if (!confirm_unsaved()) return;
+    replace_document(doc::Document::create_from_physical(
+        "Untitled", {210.0, 297.0, PhysicalUnit::Millimeters}, 150.0, 150.0), {});
 }
 
 void MainWindow::on_open_ogd() {
     const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega Document (*.ogd)");
-    if (file.isEmpty()) return;
-    auto loaded = formats::load_ogd(file.toStdString());
+    if (!file.isEmpty()) open_project(std::filesystem::path(file.toStdU16String()));
+}
+
+void MainWindow::open_project(const std::filesystem::path& path) {
+    if (!confirm_unsaved()) return;
+    auto loaded = formats::load_ogd(path);
     if (!loaded) {
         QMessageBox::warning(this, "Open Failed", QString::fromStdString(loaded.error().message));
         return;
     }
-    (void)recovery_.end_session_clean(doc_.id);
-    doc_ = std::move(loaded.value());
-    current_path_ = file.toStdString();
-    active_journal_ = recovery_.journal_for(doc_.id);
-    (void)recovery_.begin_session(doc_, current_path_);
-    refresh_panels();
-    canvas_->update();
+    replace_document(std::move(loaded.value()), path);
 }
 
-void MainWindow::on_save_ogd() {
-    if (current_path_.empty()) {
+bool MainWindow::on_save_ogd() {
+    auto path = current_path_;
+    if (path.empty()) {
         const QString file =
             QFileDialog::getSaveFileName(this, "Save Project", {}, "Omega Document (*.ogd)");
-        if (file.isEmpty()) return;
-        current_path_ = file.toStdString();
+        if (file.isEmpty()) return false;
+        path = std::filesystem::path(file.toStdU16String());
     }
-    if (auto r = formats::save_ogd(doc_, current_path_); !r) {
+    if (auto r = formats::save_ogd(doc_, path); !r) {
         QMessageBox::warning(this, "Save Failed", QString::fromStdString(r.error().message));
-        return;
+        return false;
     }
-    (void)recovery_.checkpoint(doc_);
+    current_path_ = std::move(path);
+    saved_revision_ = doc_.revision;
+    if (!recovery_.checkpoint(doc_)) {
+        statusBar()->showMessage("Project saved, recovery checkpoint failed.", 15000);
+    }
+    return true;
 }
 
 void MainWindow::on_export(const std::string& ext) {
-    const QString filter = QString("Export (*.%1)").arg(QString::fromStdString(ext));
+    const bool pdf = ext == "pdf" || ext == "pdfx1a";
+    formats::ExportOptions opts;
+    if (pdf) {
+        const auto profile = QFileDialog::getOpenFileName(
+            this, "Select printer CMYK profile", {}, "Printer ICC (*.icc *.icm *.ICC *.ICM)");
+        if (profile.isEmpty()) return;
+        opts.output_profile = std::filesystem::path(profile.toStdU16String());
+        QMessageBox::information(this, "Print proof",
+            "Source colours are treated as sRGB. Check the proof with independent PDF/X preflight before printing.");
+    }
+    const QString filter = QString("Export (*.%1)").arg(QString::fromStdString(pdf ? "pdf" : ext));
     const QString file = QFileDialog::getSaveFileName(this, "Export Document", {}, filter);
     if (file.isEmpty()) return;
-    formats::ExportOptions opts;
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
     else if (ext == "tiff") opts.format = formats::ExportFormat::Tiff;
     else if (ext == "jpg" || ext == "jpeg") opts.format = formats::ExportFormat::Jpeg;
@@ -1122,12 +1181,12 @@ void MainWindow::on_export(const std::string& ext) {
     else if (ext == "pdf") opts.format = formats::ExportFormat::Pdf;
     else if (ext == "pdfx1a") opts.format = formats::ExportFormat::PdfX1a;
     else opts.format = formats::ExportFormat::Png;
-    if (auto r = formats::export_document(doc_, file.toStdString(), opts); !r) {
+    if (auto r = formats::export_document(doc_, std::filesystem::path(file.toStdU16String()), opts); !r) {
         QMessageBox::warning(this, "Export Failed", QString::fromStdString(r.error().message));
     }
 }
 
-bool MainWindow::run_smoke_test() {
+bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     // 1. Photo Persona: Raster layer, Brush stroke, Clone Stamp, Undo/Redo
     switch_persona(StudioPersona::Photo);
     doc::Layer raster;
@@ -1206,7 +1265,55 @@ bool MainWindow::run_smoke_test() {
     (void)pf;
 
     const QPixmap shot = canvas_->grab();
-    return !shot.isNull() && shot.width() > 0 && shot.height() > 0;
+    if (shot.isNull() || shot.width() <= 0 || shot.height() <= 0) return false;
+
+    // Exercise actual modal decisions in the offscreen Qt event loop.
+    QList<QMessageBox::StandardButton> replies;
+    QTimer responder;
+    connect(&responder, &QTimer::timeout, this, [&replies] {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            if (!replies.empty()) {
+                if (auto* button = box->button(replies.front())) {
+                    replies.pop_front();
+                    button->click();
+                }
+            }
+        }
+    });
+    responder.start(20);
+    const auto original = doc_.id;
+    replies.append(QMessageBox::Cancel);
+    on_new_document();
+    if (doc_.id != original || !undo_.can_undo()) return false;
+    replies.append(QMessageBox::Cancel);
+    if (close() || doc_.id != original) return false;
+
+    // A directory cannot be replaced with a project file.
+    current_path_ = sandbox / "recovery";
+    replies.append(QMessageBox::Save);
+    replies.append(QMessageBox::Ok);
+    on_new_document();
+    if (doc_.id != original || saved_revision_ == doc_.revision) return false;
+    current_path_ = sandbox / "saved.ogd";
+    replies.append(QMessageBox::Save);
+    on_new_document();
+    if (doc_.id == original || undo_.can_undo() || undo_.can_redo()) return false;
+    const auto saved = formats::load_ogd(sandbox / "saved.ogd");
+    if (!saved || saved.value().id != original) return false;
+    if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(doc::Layer{}))) return false;
+    if (!undo_.undo(doc_)) return false;
+    const auto second = doc_.id;
+    replies.append(QMessageBox::Cancel);
+    open_project(sandbox / "saved.ogd");
+    if (doc_.id != second || !undo_.can_redo()) return false;
+    replies.append(QMessageBox::Discard);
+    replies.append(QMessageBox::Ok);
+    open_project(sandbox / "missing.ogd");
+    if (doc_.id != second || !undo_.can_redo()) return false;
+    replies.append(QMessageBox::Discard);
+    open_project(sandbox / "saved.ogd");
+    return doc_.id == original && replies.empty() && !undo_.can_redo() && !undo_.can_undo() && !canvas_->selected_layer() &&
+           saved_revision_ == doc_.revision;
 }
 
 } // namespace omega::ui

@@ -43,7 +43,7 @@ int main() {
         const auto ogd_path = tmp / "sdk_test.ogd";
         const auto pdfx1a_path = tmp / "sdk_test_x1a.pdf";
         OMEGA_CHECK(d->save_ogd(ogd_path.string()));
-        OMEGA_CHECK(d->export_to("pdfx1a", pdfx1a_path.string()));
+        OMEGA_CHECK(d->export_to("pdfx1a", pdfx1a_path.string(), OMEGA_TEST_PROFILE));
 
         std::ifstream pin(pdfx1a_path, std::ios::binary);
         std::string hdr(8, '\0');

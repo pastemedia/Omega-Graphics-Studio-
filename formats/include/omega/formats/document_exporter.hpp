@@ -15,6 +15,7 @@ struct ExportOptions {
     ExportFormat format = ExportFormat::Png;
     int quality = 90;
     bool outline_text_in_svg = false;
+    std::filesystem::path output_profile{};
 };
 
 Result<void> export_document(const doc::Document& doc, const std::filesystem::path& path,

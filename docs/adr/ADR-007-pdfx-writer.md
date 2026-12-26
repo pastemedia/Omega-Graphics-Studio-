@@ -22,11 +22,12 @@ Phase 5 requires print-ready PDF export (targeting PDF/X-4 / ISO 15930-7) that p
 | **PoDoFo** | `LGPL-2.0-or-later` | Medium (extra OpenSSL/libxml2/fontconfig deps) | Full | Harder offline `vcpkg` maintenance |
 | **Native `PdfXWriter`** (`zlib` only) | `GPL-3.0-or-later` | Zero extra deps (`ZLIB::ZLIB` already linked) | Exact byte-level control over boxes, `OutputIntents`, XMP, vectors, and `xref` | 100% deterministic across Linux & Windows |
 
-## Decision
+## Revised decision
 
-Implement a self-contained native **PDF 1.6 / PDF/X-4 stream writer** (`omega_prepress::PdfXWriter`) directly in `prepress/` using only `zlib` (`FlateDecode`), paired with a built-in structural validator (`validate_pdf_bytes`).
+Keep the native writer and zlib compression. Require an explicit CMYK output profile for both PDF/X targets. LittleCMS opens that file, builds the transform and checks the embedded profile again on readback. The profile description replaces the old hard-coded FOGRA39 label. Plain PDF 1.6 is available through the low-level API without a PDF/X declaration.
+
+Before publishing a proof, QPDF parses the object graph with automatic repair disabled. The checker follows the catalog to the output intent, reads the ICC stream and checks the page boxes, resources and content operators. Expat reads the PDF/X version from XML with namespace resolution. The check is specific to this writer's single-page output.
 
 ## Consequences
 
-- **Positive**: Zero new external dependencies, zero AGPL risk, exact `MediaBox`/`BleedBox`/`TrimBox` coordinates, byte-verified `xref` tables, preserved vectors, and consistent complex-script rendering via outlined glyph Bézier paths plus embedded `/FontFile2` font streams.
-- **Negative / Follow-Up**: Native CMYK planar storage and third-party commercial RIP certification (e.g., veraPDF / Callas pdfToolbox / physical press proofing) remain scheduled for Phase 6.
+Builds require QPDF, Expat and LittleCMS. Existing PDF/X integrations must pass a printer profile. The profile fixture in the tests is synthetic and has no production colour meaning. A release still needs independent standards validation, comparison with a reference RIP and physical proofing. The built-in report cannot establish visual equivalence or full ISO conformance.

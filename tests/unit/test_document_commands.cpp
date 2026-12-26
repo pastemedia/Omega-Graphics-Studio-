@@ -134,5 +134,21 @@ int main() {
     OMEGA_CHECK_NEAR(doc_back.x, doc_pt.x, 1.0);
     OMEGA_CHECK_NEAR(doc_back.y, doc_pt.y, 1.0);
 
+    // History cannot follow another document, even if the dispatcher is reused.
+    doc::Document first, second;
+    history::UndoStack stack;
+    history::CommandDispatcher commands(stack);
+    OMEGA_CHECK(commands.dispatch(first, std::make_unique<cmd::AddLayerCommand>(doc::Layer{})));
+    OMEGA_CHECK(!stack.undo(second));
+    OMEGA_CHECK(stack.undo(first));
+    OMEGA_CHECK(!stack.redo(second));
+    OMEGA_CHECK(second.layers.empty() && second.revision == 0);
+    OMEGA_CHECK(stack.redo(first));
+    OMEGA_CHECK(commands.dispatch(second, std::make_unique<cmd::AddLayerCommand>(doc::Layer{})));
+    OMEGA_CHECK(stack.undo_count() == 1);
+    OMEGA_CHECK(stack.undo(second));
+    stack.reset(second.id); // reopening a saved copy with the same UUID
+    OMEGA_CHECK(!stack.can_undo() && !stack.can_redo());
+
     return omega_test::finish("unit.document_commands");
 }

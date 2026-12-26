@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/prepress/pdf_writer.hpp"
 
-#include "omega/color/color_manager.hpp"
+#include "press_profile.hpp"
+#include "omega/compositor/compositor.hpp"
+#include "omega/render/software_backend.hpp"
 #include "omega/typography/font_fallback.hpp"
 #include "omega/typography/text_layout.hpp"
 #include "omega/typography/text_shaper.hpp"
@@ -39,34 +41,6 @@ std::vector<uint8_t> zlib_compress(std::span<const uint8_t> src) {
     return out;
 }
 
-std::vector<uint8_t> zlib_decompress(std::span<const uint8_t> src, std::size_t max_bytes = 64U * 1024U * 1024U) {
-    std::vector<uint8_t> out;
-    z_stream zs{};
-    zs.next_in = const_cast<Bytef*>(src.data());
-    zs.avail_in = static_cast<uInt>(src.size());
-    if (inflateInit(&zs) != Z_OK) {
-        return out;
-    }
-    std::array<uint8_t, 16384> buf{};
-    int ret = Z_OK;
-    while (ret == Z_OK) {
-        zs.next_out = buf.data();
-        zs.avail_out = static_cast<uInt>(buf.size());
-        ret = inflate(&zs, 0);
-        const std::size_t produced = buf.size() - static_cast<std::size_t>(zs.avail_out);
-        if (out.size() + produced > max_bytes) {
-            inflateEnd(&zs);
-            return {};
-        }
-        out.insert(out.end(), buf.data(), buf.data() + produced);
-    }
-    inflateEnd(&zs);
-    if (ret != Z_STREAM_END) {
-        return {};
-    }
-    return out;
-}
-
 std::string pdf_escape_string(std::string_view s) {
     std::string out;
     out.reserve(s.size());
@@ -91,38 +65,34 @@ std::string fmt_box(const Rect2d& r) {
            fmt_num(r.bottom()) + "]";
 }
 
-std::vector<uint8_t> build_minimal_icc_profile(bool is_cmyk) {
-    // Minimal structurally valid 128-byte ICC v2.4 header (zero external files needed).
-    std::vector<uint8_t> icc(128, 0);
-    // Size (big-endian)
-    icc[3] = 128;
-    // Preferred CMM: 'lcms'
-    icc[4] = 'l'; icc[5] = 'c'; icc[6] = 'm'; icc[7] = 's';
-    // Version 2.4.0.0
-    icc[8] = 2; icc[9] = 0x40;
-    // Device class: 'prtr' (output) or 'mntr' (display)
-    const char* cls = is_cmyk ? "prtr" : "mntr";
-    std::memcpy(icc.data() + 12, cls, 4);
-    // Color space: 'CMYK' or 'RGB '
-    const char* cs = is_cmyk ? "CMYK" : "RGB ";
-    std::memcpy(icc.data() + 16, cs, 4);
-    // PCS: 'XYZ '
-    std::memcpy(icc.data() + 20, "XYZ ", 4);
-    // Signature: 'acsp'
-    std::memcpy(icc.data() + 36, "acsp", 4);
-    // Illuminant D50 (0.9642, 1.0, 0.8249) in s15Fixed16Number
-    auto put_u32be = [&](std::size_t off, uint32_t v) {
-        icc[off] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
-        icc[off + 1] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
-        icc[off + 2] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
-        icc[off + 3] = static_cast<uint8_t>(v & 0xFFU);
-    };
-    put_u32be(68, 0x0000F6D6U);
-    put_u32be(72, 0x00010000U);
-    put_u32be(76, 0x0000D32DU);
-    // Tag count = 0
-    put_u32be(128 - 4, 0);
-    return icc;
+std::string xml_text(std::string_view value) {
+    std::string out;
+    for (char c : value) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else out += c;
+    }
+    return out;
+}
+
+// Layers above the last composite-dependent operation stay editable vector paths.
+bool needs_composite(const doc::Layer& layer, bool x1a) {
+    using Kind = doc::LayerKind;
+    const auto& c = layer.common;
+    if (!c.visible || c.opacity <= 0) return false;
+    if (c.opacity < 1 || c.blend_mode != doc::BlendMode::Normal || c.clipping_base_id ||
+        layer.raster_mask || layer.vector_mask || c.kind == Kind::Adjustment ||
+        c.kind == Kind::SmartObject) return true;
+    if (c.kind == Kind::Raster) return x1a || c.transform.b != 0 || c.transform.c != 0 ||
+                                        c.transform.a < 0 || c.transform.d < 0;
+    if (c.kind == Kind::Text) return layer.text.fill_color.a < 1;
+    if (c.kind == Kind::Fill) return layer.fill.solid_color.a < 1;
+    for (const auto& path : layer.vector.paths) {
+        if ((path.fill && path.fill->color.a < 1) || (path.stroke && path.stroke->color.a < 1))
+            return true;
+    }
+    return false;
 }
 
 std::string build_xmp_metadata(const std::string& title, PdfStandard std_kind) {
@@ -134,7 +104,7 @@ std::string build_xmp_metadata(const std::string& title, PdfStandard std_kind) {
       << "   xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n"
       << "   xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n"
       << "   xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\">\n"
-      << "   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" << title
+      << "   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" << xml_text(title)
       << "</rdf:li></rdf:Alt></dc:title>\n"
       << "   <xmp:CreatorTool>Omega Graphics Studio</xmp:CreatorTool>\n";
     if (std_kind == PdfStandard::PdfX4) {
@@ -201,8 +171,10 @@ struct PdfObjBuilder {
             std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offsets[i]);
             xr << line;
         }
+        auto id = uuid_to_string(generate_uuid_v4());
+        std::erase(id, '-');
         xr << "trailer\n<< /Size " << offsets.size() << " /Root " << catalog_id << " 0 R /Info "
-           << info_id << " 0 R >>\nstartxref\n"
+           << info_id << " 0 R /ID [<" << id << "><" << id << ">] >>\nstartxref\n"
            << xref_offset << "\n%%EOF\n";
         const std::string xs = xr.str();
         buf.insert(buf.end(), xs.begin(), xs.end());
@@ -212,8 +184,8 @@ struct PdfObjBuilder {
 
 void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
                       const Transform2d& world_xform, const PageBoxesPt& boxes,
-                      double dpi_x, double dpi_y, bool raw_pdf_coords = false,
-                      bool cmyk_mode = false) {
+                      double dpi_x, double dpi_y, bool raw_pdf_coords,
+                      const detail::PressProfile* press) {
     if (vp.segments.empty()) return;
 
     auto to_pdf = [&](double x, double y) -> std::pair<double, double> {
@@ -225,8 +197,8 @@ void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
 
     cs << "q\n";
     if (vp.fill) {
-        if (cmyk_mode) {
-            const auto ck = color::ColorManager::rgb_to_cmyk(vp.fill->color);
+        if (press) {
+            const auto ck = press->convert(vp.fill->color);
             cs << fmt_num(ck.c) << " " << fmt_num(ck.m) << " " << fmt_num(ck.y) << " "
                << fmt_num(ck.k) << " k\n";
         } else {
@@ -235,8 +207,8 @@ void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
         }
     }
     if (vp.stroke) {
-        if (cmyk_mode) {
-            const auto ck = color::ColorManager::rgb_to_cmyk(vp.stroke->color);
+        if (press) {
+            const auto ck = press->convert(vp.stroke->color);
             cs << fmt_num(ck.c) << " " << fmt_num(ck.m) << " " << fmt_num(ck.y) << " "
                << fmt_num(ck.k) << " K\n";
         } else {
@@ -305,16 +277,6 @@ void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
     cs << "Q\n";
 }
 
-bool contains_bytes(std::string_view hay, std::string_view needle) noexcept {
-    return hay.find(needle) != std::string_view::npos;
-}
-
-bool has_vector_ops(std::string_view stream) noexcept {
-    return (contains_bytes(stream, " m\n") &&
-            (contains_bytes(stream, " l\n") || contains_bytes(stream, " c\n"))) ||
-           contains_bytes(stream, " re f\n");
-}
-
 } // namespace
 
 Result<std::pair<std::vector<uint8_t>, PdfExportSummary>>
@@ -323,12 +285,30 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         return Error{ErrorCode::InvalidArgument, "Document pixel dimensions must be positive"};
     }
 
+    if (auto valid = doc.validate_invariants(); !valid) return valid.error();
     const double dpi_x = doc.dpi_x > 0.0 ? doc.dpi_x : 72.0;
     const double dpi_y = doc.dpi_y > 0.0 ? doc.dpi_y : 72.0;
     const PageBoxesPt boxes = compute_page_boxes_pt(doc, options.bleed, options.safe, options.marks);
 
     const bool is_pdfx1a = (options.standard == PdfStandard::PdfX1a);
     const bool is_pdfx4 = (options.standard == PdfStandard::PdfX4);
+
+    detail::PressProfile profile;
+    std::vector<uint8_t> icc;
+    const auto* press = (is_pdfx1a || is_pdfx4) ? &profile : nullptr;
+    if (press) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(options.output_profile, ec))
+            return Error{ErrorCode::InvalidArgument, "Select a CMYK printer ICC file"};
+        std::ifstream in(options.output_profile, std::ios::binary | std::ios::ate);
+        if (!in || in.tellg() < 132 || in.tellg() > static_cast<std::streamoff>(profile.max_size))
+            return Error{ErrorCode::InvalidArgument, "Select a CMYK printer ICC file (up to 32 MiB)"};
+        icc.resize(static_cast<size_t>(in.tellg()));
+        in.seekg(0);
+        if (!in.read(reinterpret_cast<char*>(icc.data()), static_cast<std::streamsize>(icc.size())) ||
+            !profile.open(icc))
+            return Error{ErrorCode::InvalidArgument, "Unusable CMYK output profile"};
+    }
 
     PdfObjBuilder pdf;
     const std::string header =
@@ -395,8 +375,8 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
 
         if (layer.common.kind == doc::LayerKind::Fill) {
             cs << "q\n";
-            if (is_pdfx1a) {
-                const auto ck = color::ColorManager::rgb_to_cmyk(layer.fill.solid_color);
+            if (press) {
+                const auto ck = press->convert(layer.fill.solid_color);
                 cs << fmt_num(ck.c) << " " << fmt_num(ck.m) << " " << fmt_num(ck.y) << " "
                    << fmt_num(ck.k) << " k\n";
             } else {
@@ -412,7 +392,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         if (layer.common.kind == doc::LayerKind::Vector ||
             layer.common.kind == doc::LayerKind::Shape) {
             for (const auto& vp : layer.vector.paths) {
-                emit_vector_path(cs, vp, world_xform, boxes, dpi_x, dpi_y, false, is_pdfx1a);
+                emit_vector_path(cs, vp, world_xform, boxes, dpi_x, dpi_y, false, press);
                 ++summary.vector_paths_emitted;
             }
             return;
@@ -458,7 +438,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                         gx = gx.compose(Transform2d::rotate(pg.rotation_rad));
                     }
                     gx = gx.compose(Transform2d::translate(pg.x, pg.y)).compose(text_base);
-                    emit_vector_path(cs, vp, gx, boxes, dpi_x, dpi_y, false, is_pdfx1a);
+                    emit_vector_path(cs, vp, gx, boxes, dpi_x, dpi_y, false, press);
                     ++summary.vector_paths_emitted;
                 }
             }
@@ -488,35 +468,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
             if (rw <= 0 || rh <= 0) return;
 
             int img_id = 0;
-            if (is_pdfx1a) {
-                // PDF/X-1a requires flattened DeviceCMYK images with zero live transparency (/SMask).
-                std::vector<uint8_t> cmyk(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh) * 4U, 0);
-                for (int32_t y = 0; y < rh; ++y) {
-                    for (int32_t x = 0; x < rw; ++x) {
-                        const doc::Rgba8 p = layer.raster.tiles.get_pixel(min_x + x, min_y + y);
-                        const std::size_t pi =
-                            static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) +
-                            static_cast<std::size_t>(x);
-                        // Flatten premultiplied pixel over opaque white
-                        const float a = static_cast<float>(p.a) / 255.0f;
-                        const doc::ColorRgba flat{
-                            static_cast<float>(p.r) / 255.0f + (1.0f - a),
-                            static_cast<float>(p.g) / 255.0f + (1.0f - a),
-                            static_cast<float>(p.b) / 255.0f + (1.0f - a),
-                            1.0f,
-                        };
-                        const auto ck = color::ColorManager::rgb_to_cmyk(flat);
-                        cmyk[pi * 4U + 0] = static_cast<uint8_t>(std::clamp(std::lround(ck.c * 255.0), 0L, 255L));
-                        cmyk[pi * 4U + 1] = static_cast<uint8_t>(std::clamp(std::lround(ck.m * 255.0), 0L, 255L));
-                        cmyk[pi * 4U + 2] = static_cast<uint8_t>(std::clamp(std::lround(ck.y * 255.0), 0L, 255L));
-                        cmyk[pi * 4U + 3] = static_cast<uint8_t>(std::clamp(std::lround(ck.k * 255.0), 0L, 255L));
-                    }
-                }
-                img_id = pdf.add_stream_object(
-                    "/Type /XObject /Subtype /Image /Width " + std::to_string(rw) + " /Height " +
-                        std::to_string(rh) + " /ColorSpace /DeviceCMYK /BitsPerComponent 8",
-                    cmyk, options.compress_streams);
-            } else {
+            {
                 std::vector<uint8_t> rgb(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh) * 3U, 0);
                 std::vector<uint8_t> alpha(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh), 255);
                 bool has_alpha = false;
@@ -556,9 +508,17 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                         alpha, options.compress_streams);
                     smask_ref = " /SMask " + std::to_string(smask_id) + " 0 R";
                 }
+                if (press) {
+                    std::vector<uint8_t> cmyk(alpha.size() * 4U);
+                    for (size_t offset = 0; offset < alpha.size(); offset += static_cast<size_t>(rw)) {
+                        press->convert(rgb.data() + offset * 3, cmyk.data() + offset * 4, static_cast<uint32_t>(rw));
+                    }
+                    rgb = std::move(cmyk);
+                }
                 img_id = pdf.add_stream_object(
                     "/Type /XObject /Subtype /Image /Width " + std::to_string(rw) + " /Height " +
-                        std::to_string(rh) + " /ColorSpace /DeviceRGB /BitsPerComponent 8" + smask_ref,
+                        std::to_string(rh) + " /ColorSpace " + (press ? "/DeviceCMYK" : "/DeviceRGB") +
+                        " /BitsPerComponent 8" + smask_ref,
                     rgb, options.compress_streams);
             }
             const std::string rname = "Im" + std::to_string(xobj_refs.size() + 1);
@@ -576,8 +536,58 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         }
     };
 
-    for (const Uuid& rid : doc.root_layer_ids) {
-        if (const auto* layer = doc.find_layer(rid)) {
+    // PDF/X-1a must flatten transparency against the actual artwork below it.
+    // The same compositing pass preserves masks and translucent vector paint in proofs.
+    if (press) {
+        auto flatten = [&](auto& self, const doc::Layer& layer) -> bool {
+            if (needs_composite(layer, is_pdfx1a)) return true;
+            if (layer.common.kind == doc::LayerKind::Group && layer.common.visible) {
+                for (const auto& id : layer.group.child_ids) {
+                    const auto* child = doc.find_layer(id);
+                    if (child && self(self, *child)) return true;
+                }
+            }
+            return false;
+        };
+        for (size_t i = 0; i < doc.root_layer_ids.size(); ++i) {
+            const auto* layer = doc.find_layer(doc.root_layer_ids[i]);
+            if (layer && flatten(flatten, *layer)) summary.flattened_root_layers = i + 1;
+        }
+    }
+    if (summary.flattened_root_layers) {
+        const auto dims = doc.pixel_dimensions;
+        if (dims.width > 100000000 / dims.height)
+            return Error{ErrorCode::ResourceLimit, "Flattened proof exceeds 100 megapixels"};
+        auto base = doc.snapshot();
+        base.root_layer_ids.resize(summary.flattened_root_layers);
+        const auto width = static_cast<int32_t>(dims.width);
+        const auto height = static_cast<int32_t>(dims.height);
+        render::RenderSurface surface(width, height);
+        render::SoftwareRenderBackend backend;
+        render::ViewportRenderRequest request;
+        request.intent = render::RenderIntent::HighQualityExport;
+        compositor::TiledCompositor comp;
+        if (auto result = comp.render(base, request, backend, surface, shaper); !result)
+            return result.error();
+        std::vector<uint8_t> row(static_cast<size_t>(width) * 3U);
+        for (int32_t y = 0; y < height; ++y) {
+            auto* pixels = surface.rgba8.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4;
+            for (size_t x = 0; x < static_cast<size_t>(width); ++x)
+                std::copy_n(pixels + 4 * x, 3, row.data() + 3 * x);
+            press->convert(row.data(), pixels, static_cast<uint32_t>(width));
+        }
+        const int image = pdf.add_stream_object(
+            "/Type /XObject /Subtype /Image /Width " + std::to_string(width) + " /Height " +
+            std::to_string(height) + " /ColorSpace /DeviceCMYK /BitsPerComponent 8",
+            surface.rgba8, options.compress_streams);
+        xobj_refs.emplace_back("Im1", image);
+        const auto& box = boxes.trim_box;
+        cs << "q " << fmt_num(box.w) << " 0 0 " << fmt_num(box.h) << " " << fmt_num(box.x)
+           << " " << fmt_num(box.y) << " cm /Im1 Do Q\n";
+        ++summary.raster_images_emitted;
+    }
+    for (size_t i = summary.flattened_root_layers; i < doc.root_layer_ids.size(); ++i) {
+        if (const auto* layer = doc.find_layer(doc.root_layer_ids[i])) {
             emit_layer(emit_layer, *layer, Transform2d::identity());
         }
     }
@@ -585,7 +595,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
     // Print marks in PDF point coordinates outside TrimBox
     const auto marks = generate_print_marks_paths(boxes, options.marks);
     for (const auto& mp : marks) {
-        emit_vector_path(cs, mp, Transform2d::identity(), boxes, dpi_x, dpi_y, true, is_pdfx1a);
+        emit_vector_path(cs, mp, Transform2d::identity(), boxes, dpi_x, dpi_y, true, press);
     }
 
     const std::string content_str = cs.str();
@@ -631,29 +641,19 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         "/Type /Metadata /Subtype /XML",
         std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(xmp.data()), xmp.size()), false);
 
-    // OutputIntent ICC profile
-    const bool is_cmyk_intent =
-        is_pdfx1a ||
-        options.output_intent_id.find("FOGRA") != std::string::npos ||
-        options.output_intent_id.find("SWOP") != std::string::npos ||
-        options.output_intent_id.find("CMYK") != std::string::npos;
-    const auto icc = build_minimal_icc_profile(is_cmyk_intent);
-    const int icc_id = pdf.add_stream_object(
-        "/N " + std::string(is_cmyk_intent ? "4" : "3"), icc, options.compress_streams);
-
-    std::ostringstream oi;
-    oi << "<< /Type /OutputIntent /S /GTS_PDFX"
-       << " /OutputConditionIdentifier (" << pdf_escape_string(options.output_intent_id) << ")"
-       << " /OutputCondition (" << pdf_escape_string(options.output_condition) << ")"
-       << " /RegistryName (http://www.color.org)"
-       << " /Info (" << pdf_escape_string(options.output_condition) << ")"
-       << " /DestOutputProfile " << icc_id << " 0 R >>";
-    const int oi_id = pdf.add_object(oi.str());
-
     std::ostringstream catalog;
     catalog << "<< /Type /Catalog /Pages " << actual_pages_id << " 0 R"
-            << " /Metadata " << meta_id << " 0 R"
-            << " /OutputIntents [" << oi_id << " 0 R] >>";
+            << " /Metadata " << meta_id << " 0 R";
+    if (press) {
+        const int icc_id = pdf.add_stream_object("/N 4", icc, options.compress_streams);
+        const auto name = pdf_escape_string(press->description());
+        std::ostringstream oi;
+        oi << "<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Custom)"
+           << " /OutputCondition (" << name << ") /Info (" << name << ")"
+           << " /DestOutputProfile " << icc_id << " 0 R >>";
+        catalog << " /OutputIntents [" << pdf.add_object(oi.str()) << " 0 R]";
+    }
+    catalog << " >>";
     const int catalog_id = pdf.add_object(catalog.str());
 
     std::ostringstream info;
@@ -664,12 +664,16 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
     if (is_pdfx4) {
         info << " /GTS_PDFXVersion (PDF/X-4)";
     } else if (is_pdfx1a) {
-        info << " /GTS_PDFXVersion (PDF/X-1a:2001) /GTS_PDFXConformance (PDF/X-1a:2001)";
+        info << " /GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-1a:2001)";
     }
     info << " >>";
     const int info_id = pdf.add_object(info.str());
 
     std::vector<uint8_t> bytes = pdf.finalize(catalog_id, info_id);
+    if (press) {
+        const auto check = validate_pdf_bytes(bytes);
+        if (!check.valid) return Error{ErrorCode::IntegrityError, check.errors.at(0)};
+    }
     summary.bytes_written = bytes.size();
     return std::make_pair(std::move(bytes), summary);
 }
@@ -685,7 +689,7 @@ Result<PdfExportSummary> PdfXWriter::export_pdf(const doc::Document& doc,
         std::filesystem::create_directories(path.parent_path(), ec);
     }
     std::filesystem::path tmp = path;
-    tmp += ".tmp";
+    tmp += ".tmp." + uuid_to_string(generate_uuid_v4());
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -693,127 +697,21 @@ Result<PdfExportSummary> PdfXWriter::export_pdf(const doc::Document& doc,
         }
         out.write(reinterpret_cast<const char*>(res.value().first.data()),
                   static_cast<std::streamsize>(res.value().first.size()));
-        out.flush();
+        out.close();
         if (!out) {
+            std::error_code ignore;
+            std::filesystem::remove(tmp, ignore);
             return Error{ErrorCode::IoError, "Failed to write PDF output bytes"};
         }
     }
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
     if (ec) {
+        std::error_code ignore;
+        std::filesystem::remove(tmp, ignore);
         return Error{ErrorCode::IoError, "Failed to rename temp PDF: " + ec.message()};
     }
     return res.value().second;
-}
-
-PdfValidationReport PdfXWriter::validate_pdf_bytes(std::span<const uint8_t> pdf_bytes) {
-    PdfValidationReport rep;
-    const std::string_view text(reinterpret_cast<const char*>(pdf_bytes.data()), pdf_bytes.size());
-
-    rep.has_pdf_header = text.starts_with("%PDF-1.");
-    if (!rep.has_pdf_header) rep.errors.push_back("Missing %PDF-1.x header.");
-
-    const std::size_t eof_pos = text.rfind("%%EOF");
-    const std::size_t startxref_pos = text.rfind("startxref");
-    rep.has_xref_and_eof = (eof_pos != std::string_view::npos && startxref_pos != std::string_view::npos &&
-                            startxref_pos < eof_pos);
-    if (!rep.has_xref_and_eof) rep.errors.push_back("Missing startxref or %%EOF.");
-
-    // Verify xref offsets match actual "<id> 0 obj" locations
-    if (rep.has_xref_and_eof) {
-        const std::size_t num_start = startxref_pos + 9;
-        const std::size_t xref_off =
-            static_cast<std::size_t>(std::strtoull(std::string(text.substr(num_start, 24)).c_str(), nullptr, 10));
-        if (xref_off < text.size() && text.substr(xref_off, 4) == "xref") {
-            std::istringstream xs(std::string(text.substr(xref_off)));
-            std::string kw;
-            int first_id = 0;
-            std::size_t count = 0;
-            xs >> kw >> first_id >> count;
-            bool all_ok = (count >= 2);
-            for (std::size_t i = 0; i < count; ++i) {
-                std::size_t off = 0;
-                int gen = 0;
-                std::string flag;
-                if (!(xs >> off >> gen >> flag)) {
-                    all_ok = false;
-                    break;
-                }
-                if (flag == "n") {
-                    ++rep.object_count;
-                    const std::string expect = std::to_string(first_id + static_cast<int>(i)) + " 0 obj";
-                    if (off + expect.size() > text.size() || text.substr(off, expect.size()) != expect) {
-                        all_ok = false;
-                        rep.errors.push_back("Bad xref offset for object " + expect);
-                    }
-                }
-            }
-            rep.xref_offsets_valid = all_ok;
-        } else {
-            rep.errors.push_back("startxref does not point to valid xref table.");
-        }
-    }
-
-    rep.has_media_box = contains_bytes(text, "/MediaBox [");
-    rep.has_bleed_box = contains_bytes(text, "/BleedBox [");
-    rep.has_trim_box = contains_bytes(text, "/TrimBox [");
-    if (!rep.has_media_box) rep.errors.push_back("Missing /MediaBox.");
-    if (!rep.has_bleed_box) rep.errors.push_back("Missing /BleedBox.");
-    if (!rep.has_trim_box) rep.errors.push_back("Missing /TrimBox.");
-
-    rep.has_output_intent =
-        contains_bytes(text, "/OutputIntents") && contains_bytes(text, "/GTS_PDFX");
-    if (!rep.has_output_intent) rep.errors.push_back("Missing PDF/X /OutputIntents.");
-
-    rep.has_xmp_pdfx4 = contains_bytes(text, "PDF/X-4");
-    rep.has_pdfx1a = contains_bytes(text, "PDF/X-1a:2001");
-    if (!rep.has_xmp_pdfx4 && !rep.has_pdfx1a) {
-        rep.errors.push_back("Missing XMP PDF/X-4 or PDF/X-1a:2001 identifier.");
-    }
-
-    rep.has_cmyk_only = !contains_bytes(text, "/DeviceRGB") && !contains_bytes(text, "/SMask");
-    if (rep.has_pdfx1a && !rep.has_cmyk_only) {
-        rep.errors.push_back("PDF/X-1a must not contain DeviceRGB images or /SMask transparency.");
-    }
-
-    rep.has_fonts_or_outlines = contains_bytes(text, "/FontFile2");
-
-    // Inspect raw & FlateDecode streams for vector path operators
-    rep.has_preserved_vectors = has_vector_ops(text);
-    if (!rep.has_preserved_vectors) {
-        std::size_t scan = 0;
-        while (scan < text.size()) {
-            const std::size_t s_pos = text.find("stream\n", scan);
-            if (s_pos == std::string_view::npos) break;
-            const std::size_t data_start = s_pos + 7;
-            const std::size_t e_pos = text.find("\nendstream", data_start);
-            if (e_pos == std::string_view::npos) break;
-            const std::string_view dict_window =
-                text.substr(s_pos > 160 ? s_pos - 160 : 0, std::min<std::size_t>(s_pos, 160));
-            if (contains_bytes(dict_window, "/FlateDecode") &&
-                !contains_bytes(dict_window, "/Subtype /Image") &&
-                !contains_bytes(dict_window, "/Length1")) {
-                const auto dec = zlib_decompress(pdf_bytes.subspan(data_start, e_pos - data_start));
-                const std::string_view dec_sv(reinterpret_cast<const char*>(dec.data()), dec.size());
-                if (has_vector_ops(dec_sv)) {
-                    rep.has_preserved_vectors = true;
-                    break;
-                }
-            }
-            scan = e_pos + 10;
-        }
-    }
-    if (!rep.has_preserved_vectors) rep.errors.push_back("No preserved vector operators found.");
-    if (!rep.has_fonts_or_outlines && rep.has_preserved_vectors) {
-        rep.has_fonts_or_outlines = true; // outlined vector glyphs present
-    }
-
-    rep.valid = rep.has_pdf_header && rep.has_xref_and_eof && rep.xref_offsets_valid &&
-                rep.has_media_box && rep.has_bleed_box && rep.has_trim_box &&
-                rep.has_output_intent && (rep.has_xmp_pdfx4 || rep.has_pdfx1a) &&
-                (!rep.has_pdfx1a || rep.has_cmyk_only) && rep.has_preserved_vectors &&
-                rep.errors.empty();
-    return rep;
 }
 
 } // namespace omega::prepress

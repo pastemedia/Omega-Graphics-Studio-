@@ -18,6 +18,8 @@
 | **HarfBuzz** | `MIT` | Linked library (`typography/`) | Compatible | Preserve MIT copyright notice |
 | **FreeType** | `FTL OR GPL-2.0-or-later` | Linked library (`typography/`) | Compatible | Preserve FreeType License notice / credit clause |
 | **ICU** | `Unicode-3.0` | Linked library (`typography/`) | Compatible | Preserve Unicode/ICU copyright & permission notice |
+| **QPDF** | `Apache-2.0` | PDF structure and content parsing | Compatible with GPLv3 | Include license and applicable notices |
+| **Expat** | `MIT` | XML metadata parsing | Compatible | Preserve copyright notice and license |
 | **LittleCMS 2** | `MIT` | Linked library (`color-management/`) | Compatible | Preserve MIT copyright notice |
 | **libzip** | `BSD-3-Clause` | Linked library (`formats/`) | Compatible | Preserve BSD-3-Clause notice |
 | **SQLite** | `blessing` (Public Domain) | Linked library (`apps/desktop/`) | Compatible | Acknowledge public-domain dedication |

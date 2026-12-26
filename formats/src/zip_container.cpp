@@ -347,8 +347,8 @@ Result<void> atomic_write_file(const std::filesystem::path& target,
         std::filesystem::create_directories(target.parent_path(), ec);
     }
     const std::string nonce = uuid_to_string(generate_uuid_v4()).substr(0, 8);
-    const std::filesystem::path tmp =
-        target.string() + ".tmp." + nonce;
+    auto tmp = target;
+    tmp += ".tmp." + nonce;
 
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -357,7 +357,7 @@ Result<void> atomic_write_file(const std::filesystem::path& target,
         }
         out.write(reinterpret_cast<const char*>(bytes.data()),
                   static_cast<std::streamsize>(bytes.size()));
-        out.flush();
+        out.close();
         if (!out) {
             std::error_code ec;
             std::filesystem::remove(tmp, ec);
@@ -394,8 +394,9 @@ Result<void> atomic_write_file(const std::filesystem::path& target,
     std::error_code ec;
     std::filesystem::rename(tmp, target, ec);
     if (ec) {
+        const auto reason = ec.message();
         std::filesystem::remove(tmp, ec);
-        return Error{ErrorCode::IoError, "Atomic rename failed: " + ec.message()};
+        return Error{ErrorCode::IoError, "Atomic rename failed: " + reason};
     }
 #endif
     return {};

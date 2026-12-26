@@ -143,3 +143,22 @@ target_include_directories(test_develop_pipeline PRIVATE "${CMAKE_CURRENT_SOURCE
 target_link_libraries(test_develop_pipeline PRIVATE omega_compositor omega_render_software omega_formats omega_history)
 omega_apply_warnings(test_develop_pipeline)
 add_test(NAME unit.develop_pipeline COMMAND test_develop_pipeline)
+
+if(TARGET omega-desktop)
+    add_test(NAME desktop.document_safety COMMAND omega-desktop --smoke-test)
+    set_tests_properties(desktop.document_safety PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+endif()
+
+# Generate an artificial printer profile only inside the test build directory.
+add_executable(make_test_profile make_test_profile.cpp)
+target_link_libraries(make_test_profile PRIVATE omega_color)
+set(test_profile "${CMAKE_CURRENT_BINARY_DIR}/test-only.icc")
+add_test(NAME fixture.press_profile COMMAND make_test_profile "${test_profile}")
+set_tests_properties(fixture.press_profile PROPERTIES FIXTURES_SETUP press_profile)
+set_tests_properties(integration.phase5_pdfx unit.phase6_cmyk_smart_retouch
+    integration.phase6_sdk_plugins_ai perf.phase6_stress_benchmarks
+    PROPERTIES FIXTURES_REQUIRED press_profile)
+foreach(target IN ITEMS test_phase5_pdfx test_phase6_cmyk_smart_retouch
+                        test_phase6_sdk_plugins_ai test_phase6_stress_benchmarks)
+    target_compile_definitions(${target} PRIVATE OMEGA_TEST_PROFILE="${test_profile}")
+endforeach()

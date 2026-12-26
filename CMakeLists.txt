@@ -23,6 +23,11 @@ option(OMEGA_BUILD_TESTS "Build Omega Graphics Studio unit, integration, and ben
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
 include(Dependencies)
+find_package(qpdf CONFIG REQUIRED)
+find_package(EXPAT REQUIRED)
+if(NOT OMEGA_HAS_LCMS2)
+    message(FATAL_ERROR "LittleCMS 2 is required for press profile validation and conversion")
+endif()
 include(RustBridge)
 
 # 1. Foundation (zero GUI dependencies)
@@ -57,13 +62,13 @@ target_link_libraries(omega_color PUBLIC omega_foundation omega_document)
 if(OMEGA_HAS_LCMS2)
     target_compile_definitions(omega_color PUBLIC OMEGA_HAS_LCMS2=1)
     if(TARGET PkgConfig::LCMS2)
-        target_link_libraries(omega_color PRIVATE PkgConfig::LCMS2)
+        target_link_libraries(omega_color PUBLIC PkgConfig::LCMS2)
     elseif(TARGET lcms2::lcms2)
-        target_link_libraries(omega_color PRIVATE lcms2::lcms2)
+        target_link_libraries(omega_color PUBLIC lcms2::lcms2)
     elseif(TARGET LCMS2::LCMS2)
-        target_link_libraries(omega_color PRIVATE LCMS2::LCMS2)
+        target_link_libraries(omega_color PUBLIC LCMS2::LCMS2)
     else()
-        target_link_libraries(omega_color PRIVATE lcms2)
+        target_link_libraries(omega_color PUBLIC lcms2)
     endif()
 endif()
 omega_apply_warnings(omega_color)
@@ -212,9 +217,11 @@ add_library(omega_prepress STATIC
     prepress/src/preflight.cpp
     prepress/src/cmyk_separations.cpp
     prepress/src/pdf_writer.cpp
+    prepress/src/pdf_validation.cpp
 )
 target_include_directories(omega_prepress PUBLIC prepress/include)
 target_link_libraries(omega_prepress PUBLIC omega_foundation omega_document omega_color omega_typography omega_compositor omega_render_software ZLIB::ZLIB)
+target_link_libraries(omega_prepress PRIVATE qpdf::libqpdf EXPAT::EXPAT)
 omega_apply_warnings(omega_prepress)
 
 # 8. Formats (.ogd ZIP container, PNG/BMP/TIFF codecs, SVG sanitizer, PSD/ORA interop, unified exporter)

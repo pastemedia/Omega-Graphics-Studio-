@@ -64,6 +64,8 @@ def _load_library(lib_path: str | None = None) -> ctypes.CDLL:
             lib.omega_doc_add_raster_rect.restype = ctypes.c_int
             lib.omega_doc_export.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
             lib.omega_doc_export.restype = ctypes.c_int
+            lib.omega_doc_export_profiled.argtypes = [*lib.omega_doc_export.argtypes, ctypes.c_char_p]
+            lib.omega_doc_export_profiled.restype = ctypes.c_int
             lib.omega_doc_preflight_json.argtypes = [
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)
             ]
@@ -122,8 +124,10 @@ class OmegaDocument:
         if self._lib.omega_doc_save_ogd(self._handle, path.encode("utf-8")) != 0:
             raise RuntimeError(self._lib.omega_c_last_error().decode("utf-8"))
 
-    def export(self, fmt: str, path: str) -> None:
-        if self._lib.omega_doc_export(self._handle, fmt.encode("utf-8"), path.encode("utf-8")) != 0:
+    def export(self, fmt: str, path: str, profile: str = "") -> None:
+        if self._lib.omega_doc_export_profiled(
+            self._handle, fmt.encode(), path.encode(), profile.encode()
+        ) != 0:
             raise RuntimeError(self._lib.omega_c_last_error().decode("utf-8"))
 
     def preflight(self) -> dict:
@@ -147,9 +151,18 @@ if __name__ == "__main__":
             ogd = os.path.join(td, "py_demo.ogd")
             pdf = os.path.join(td, "py_demo.pdf")
             doc.save_ogd(ogd)
-            doc.export("pdfx1a", pdf)
+            profile = os.environ.get("OMEGA_TEST_PROFILE")
+            if profile:
+                doc.export("pdfx1a", pdf, profile)
+                assert pathlib.Path(pdf).read_bytes().startswith(b"%PDF-1.3")
+            else:
+                try:
+                    doc.export("pdfx1a", pdf)
+                except RuntimeError as error:
+                    assert "CMYK" in str(error)
+                else:
+                    raise AssertionError("Missing profile was accepted")
             assert os.path.getsize(ogd) > 100
-            assert pathlib.Path(pdf).read_bytes().startswith(b"%PDF-1.3")
             pf = doc.preflight()
             assert "findings" in pf
-    print("Python SDK self-test OK (API v1, OGD + PDF/X-1a + preflight verified)")
+    print("Python SDK self-test OK (API v1, OGD + PDF profile handling + preflight verified)")

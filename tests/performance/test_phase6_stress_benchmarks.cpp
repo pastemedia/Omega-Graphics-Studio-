@@ -148,12 +148,14 @@ int main() {
         OMEGA_CHECK(loaded.ok() && loaded.value().root_layer_ids.size() == 100);
 
         prepress::PdfExportOptions pdf_opts;
+        pdf_opts.output_profile = OMEGA_TEST_PROFILE;
         pdf_opts.standard = prepress::PdfStandard::PdfX4;
         pdf_opts.compress_streams = true;
         const auto t_pdf = std::chrono::steady_clock::now();
         auto pdf_res = prepress::PdfXWriter::export_pdf_bytes(doc, pdf_opts);
         const double pdf_ms = ms_since(t_pdf);
         OMEGA_CHECK(pdf_res.ok());
+        if (!pdf_res) return omega_test::finish("perf.phase6_stress_benchmarks");
         OMEGA_CHECK(prepress::PdfXWriter::validate_pdf_bytes(pdf_res.value().first).valid);
 
         std::cout << "[BENCH-P6-100L] p50_ms=" << p50_ms

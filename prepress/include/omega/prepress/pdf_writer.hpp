@@ -25,13 +25,13 @@ struct PdfExportOptions {
     bool embed_fonts = true;
     bool outline_complex_text = true;
     bool compress_streams = true;
-    std::string output_intent_id = "FOGRA39";
-    std::string output_condition = "ISO Coated v2 (ECI)";
+    std::filesystem::path output_profile{}; // required CMYK printer ICC for PDF/X
     std::string title{};
 };
 
 struct PdfExportSummary {
     std::size_t bytes_written = 0;
+    std::size_t flattened_root_layers = 0;
     std::size_t vector_paths_emitted = 0;
     std::size_t raster_images_emitted = 0;
     std::size_t text_layers_emitted = 0;
@@ -40,6 +40,7 @@ struct PdfExportSummary {
 };
 
 struct PdfValidationReport {
+    // Structural checks for Omega output only. Does not certify ISO PDF/X compliance.
     bool valid = false;
     bool has_pdf_header = false;
     bool has_xref_and_eof = false;

@@ -142,6 +142,7 @@ int main() {
         doc.layers.emplace(vec.common.id, std::move(vec));
 
         prepress::PdfExportOptions opts;
+        opts.output_profile = OMEGA_TEST_PROFILE;
         opts.standard = prepress::PdfStandard::PdfX1a;
         opts.bleed = preset.bleed;
         opts.safe = preset.safe;
@@ -150,6 +151,9 @@ int main() {
 
         auto x1a = prepress::PdfXWriter::export_pdf_bytes(doc, opts);
         OMEGA_CHECK(x1a.ok());
+        if (!x1a) return omega_test::finish("unit.phase6_cmyk_smart_retouch");
+        OMEGA_CHECK(x1a.value().second.flattened_root_layers == 1);
+        OMEGA_CHECK(x1a.value().second.vector_paths_emitted > 0);
         const auto& bytes = x1a.value().first;
         const auto hdr_len = static_cast<std::ptrdiff_t>(std::min<std::size_t>(8, bytes.size()));
         const std::string header(bytes.begin(), bytes.begin() + hdr_len);
@@ -170,6 +174,7 @@ int main() {
         // Unified document exporter path
         const auto x1a_path = std::filesystem::temp_directory_path() / "omega_p6_export_x1a.pdf";
         formats::ExportOptions eopts;
+        eopts.output_profile = OMEGA_TEST_PROFILE;
         eopts.format = formats::ExportFormat::PdfX1a;
         OMEGA_CHECK(formats::export_document(doc, x1a_path, eopts).ok());
         std::vector<uint8_t> disk_bytes;
