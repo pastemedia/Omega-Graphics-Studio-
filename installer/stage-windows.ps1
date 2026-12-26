@@ -8,6 +8,10 @@ Copy-Item "$build\bin\*.dll","$build\bin\omega-desktop.exe","$build\bin\omega-cl
 $deploy = (Get-Command windeployqt.exe).Source
 & $deploy --release --no-translations --no-compiler-runtime "$stage\omega-desktop.exe"
 if ($LASTEXITCODE) { throw 'Qt deployment failed' }
+# windeployqt selects the native backend only. Stage the test backend
+# from the same Qt installation, avoiding any global plugin search path.
+$qt = Split-Path (Split-Path $deploy)
+Copy-Item "$qt\plugins\platforms\qoffscreen.dll" "$stage\platforms" -Force
 foreach ($plugin in 'qwindows','qoffscreen') {
     if (!(Test-Path "$stage\platforms\$plugin.dll")) { throw "Missing $plugin" }
 }
@@ -24,7 +28,7 @@ try {
     $env:QT_QPA_PLATFORM = 'offscreen'
     $env:TEMP = $env:TMP = $work.FullName
     foreach ($test in @(@('omega-cli','--self-test'),@('omega-desktop','--smoke-test'))) {
-        $p = Start-Process "$stage\$($test[0]).exe" -ArgumentList $test[1] -PassThru -Wait
+        $p = Start-Process "$stage\$($test[0]).exe" -ArgumentList $test[1] -NoNewWindow -PassThru -Wait
         if ($p.ExitCode -ne 0) { throw "$($test[0]) failed with $($p.ExitCode)" }
     }
 } finally {
