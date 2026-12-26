@@ -97,7 +97,7 @@ void MainWindow::show_catalogue(){
     auto* heading=new QLabel("Template gallery");
     heading->setStyleSheet("font-size:21px;font-weight:600");
     form.addRow(heading);
-    form.addRow(new QLabel("10 customisable formats and 14 ready-made designs. All layers are editable."));
+    form.addRow(new QLabel("10 customisable formats and 18 ready-made designs. All layers are editable."));
     form.addRow("Colourway",&mood);form.addRow("Artwork",&style);form.addRow(&search);
     QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
     list.setResizeMode(QListView::Adjust);list.setIconSize({158,156});list.setGridSize({181,198});
@@ -127,7 +127,9 @@ void MainWindow::show_catalogue(){
             if(tags.contains("Cafe"))tags+=" coffee restaurant lunch price list";
             if(tags.contains("Market"))tags+=" food produce farmers sale";
             if(tags.contains("Invitation"))tags+=" wedding";
-            if(tags.contains("Post",Qt::CaseInsensitive))tags+=" social instagram promotion";
+            if(i==1)tags+=" social instagram square post facebook 1080x1080";
+            if(tags.startsWith("Poster"))tags+=" promotion event";
+            if(tags.startsWith("Postcard"))tags+=" mail greeting";
             if(tags.contains("Label",Qt::CaseInsensitive))tags+=" packaging sticker";
             if(i==14)tags+=" বিয়ে বিয়ে নিমন্ত্রণ বিয়ের invitation marriage বাংলা";
             if(i==15)tags+=" हिन्दी हिंदी वार्षिक समारोह invitation";
@@ -139,6 +141,10 @@ void MainWindow::show_catalogue(){
             if(i==21)tags+=" regional mayek meitei manipuri ꯃꯌꯦꯛ workshop";
             if(i==22)tags+=" regional bengali নববর্ষ new year festival";
             if(i==23)tags+=" regional hindi संगीत संध्या concert music";
+            if(i==24)tags+=" workshop class clay craft artisan";
+            if(i==25)tags+=" school science stars astronomy";
+            if(i==26)tags+=" label packaging rice food";
+            if(i==27)tags+=" music record concert poster";
             bool match=true;
             for(auto word:search.text().simplified().split(' '))match&=tags.contains(word,Qt::CaseInsensitive);
             item->setHidden(!match);
@@ -150,10 +156,11 @@ void MainWindow::show_catalogue(){
     auto refresh=[&]{
         int current=list.currentRow();
         list.clear();
-        for(int i=0;i<24;++i){
+        for(int i=0;i<28;++i){
             auto art=design(i);
             auto title=i>=10?QString::fromStdString(art.title):QString::fromStdString(art.title+" · "+art.layers.at(art.root_layer_ids[4]).text.text_utf8);
-            list.addItem(new QListWidgetItem(artwork_preview(art,186),title));
+            auto* entry=new QListWidgetItem(artwork_preview(art,186),title,&list);
+            entry->setToolTip(QString("%1 × %2 px").arg(art.pixel_dimensions.width).arg(art.pixel_dimensions.height));
         }
         filter();
         if(current>=0&&!list.item(current)->isHidden())list.setCurrentRow(current);
@@ -549,7 +556,7 @@ bool MainWindow::pro_tests(){
     if(ean("400638133393")!="4006381333931"||bars("4006381333931").size()!=95)return false;
     QTemporaryDir tmp;
     if(!tmp.isValid())return false;
-    for(int i=0;i<24;++i){
+    for(int i=0;i<28;++i){
         auto art=catalogue_art(i,i%10,i%5);
         if(!art.validate_invariants()||artwork_preview(art,96).isNull())return false;
         auto dir=qEnvironmentVariable("OMEGA_EXAMPLE_DIR");
@@ -571,12 +578,14 @@ bool MainWindow::pro_tests(){
         auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
         if(!d)return;
         auto* list=d->findChild<QListWidget*>();
-        if(list&&list->count()==24){
+        if(list&&list->count()==28){
             gallery=true;
             auto out=qEnvironmentVariable("OMEGA_GALLERY_CAPTURE");
             if(!out.isEmpty()&&!QFileInfo::exists(out))gallery=d->grab().save(out);
             auto* search=d->findChild<QLineEdit*>();
             auto* use=d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+            search->setText("instagram");
+            gallery=gallery&&list->currentRow()==1&&list->item(0)->isHidden();
             search->setText("unmatched phrase");
             gallery=gallery&&list->currentRow()<0&&!use->isEnabled();
             search->setText("বিয়ে");

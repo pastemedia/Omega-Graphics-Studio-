@@ -455,7 +455,8 @@ hindustan हिन्दुस्तान
 namaste नमस्ते dosto
 namaskar नमस्कार
 dhanyavad,dhanyavaad,dhanyawad धन्यवाद
-bharat,bhaarat भारत mata
+bharat,bhaarat भारत mata mahan
+mahan,mahaan महान
 bharatiya,bhartiya भारतीय
 bhasha,bhasa भाषा
 aap आप kaise kaun

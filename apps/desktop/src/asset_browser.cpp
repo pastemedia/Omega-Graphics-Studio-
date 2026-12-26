@@ -33,14 +33,18 @@ const QStringList lineIcons={"Parcel","Delivery","Payment","Invoice","Cart","Bri
     "Loom","Drum","Trim","Registration","Process inks","Pen nib","Ruler","Photograph"};
 const QStringList scenes={"Loktak","Phanek","Ima market","Pung","Union","Festival light",
     "Storybook","Academy","Press","Shipping","Tea hills","Soundwave",
-    "Dawn","Base camp","Camera","Skyline","Arch","Thread","Postage","Prize","Garden","Kite"};
+    "Dawn","Base camp","Camera","Skyline","Arch","Thread","Postage","Prize","Garden","Kite",
+    "Rice harvest","Water lily","Hill railway","Pottery","Record player","Observatory"};
 const QStringList keywords={"manipur lake water landscape ꯂꯣꯛꯇꯥꯛ","manipur textile weave cloth ꯐꯅꯦꯛ",
     "manipur imphal shopping keithel shop ꯀꯩꯊꯦꯜ","manipur music drum ꯄꯨꯡ","rings wedding invitation বিয়ে शादी",
     "diya lamp दीपक প্রদীপ","book publishing education school বই पुस्तक ꯂꯥꯏꯔꯤꯛ","school education university বিদ্যালয় विद्यालय",
     "print publishing inks press","package box delivery shop","tea garden landscape nature","music concert audio",
     "sunrise समुद्र সূর্য sunshine","travel camping mountain पहाड़ পাহাড়","photo lens ছবি फोटो",
     "city building शहर শহর","window architecture","tailor sewing craft textile","stamp mail letter",
-    "award medal winner","plant flower pot ফুল फूल","festival पतंग ঘুড়ি"};
+    "award medal winner","plant flower pot ফুল फूल","festival पतंग ঘুড়ি",
+    "rice food grain crop harvest धान ধান","wetland lotus pond lake शापला শাপলা",
+    "train travel ticket rail यात्रा ট্রেন","clay handmade craft vase artisan মাটি",
+    "music vinyl turntable album audio गीत গান","space stars school science तारे তারা"};
 constexpr int sceneStart=legacyCount+32;
 int total(){return sceneStart+int(scenes.size())*10;}
 int collection(int i){
@@ -306,6 +310,50 @@ void illustration(int family,int v,Add add){
         poly({{50,68},{40,78},{60,88},{46,95}},0,2);
         for(int j=0;j<n;++j)ellipse(50,11+j*50/n,3,22/n,2);
         break;
+    case 22: // Rice sheaf
+        for(double k:{-1.,0.,1.}){
+            double x=50+22*k;
+            poly({{50,91},{x,40},{x,14}},0,2);
+            for(int i=0;i<5;++i){
+                double y=17+8*i+std::abs(k)*5;
+                ellipse(x+(i%2?5:-5),y,9,12,i%2+1);
+            }
+        }
+        for(int i=0;i<n;++i)rect(41,70+i*15/n,18,10/n,i%2);
+        break;
+    case 23: // Water lily
+        ellipse(50,72,89,23,1);
+        for(int i=0;i<5;++i){
+            QPainterPath petal;petal.moveTo(50,70);
+            petal.cubicTo(35,56,41,29,50,20-v);petal.cubicTo(59,29,65,56,50,70);
+            QTransform t;t.translate(50,70);t.rotate((i-2)*(28+v*.8));t.translate(-50,-70);
+            add(t.map(petal),i%2?2:0);
+        }
+        ellipse(50,65,18,11,2);break;
+    case 24: // Hill railway
+        ellipse(68-v*3,18,19,19,2);
+        poly({{5,51},{32,15},{54,41},{71,27},{95,51}},1);
+        rect(9,55,82,16,0);rect(9,42,23,16,0);rect(14,46,13,10,2);
+        for(int i=0;i<n;++i)rect(36+i*54/n,58,37/n,7,2);
+        for(double x:{20.,38.,62.,80.})ellipse(x,73,11,11,1);
+        rect(5,80,90,3,0);break;
+    case 25: // Thrown vase
+        rect(35,9,30,9,0);
+        poly({{37,18},{63,18},{64,34},{86,55},{73,90},{27,90},{14,55},{36,34}},0);
+        rect(33,38,34,5,2);rect(26,74,48,4,1);
+        for(int i=0;i<n;++i)ellipse(24+(i+.5)*52/n,59,40/n,16,i%2+1);
+        break;
+    case 26: // Vinyl
+        rect(6,14,88,72,1);ellipse(41,50,62,62,0);
+        for(int i=0;i<n;++i)ellipse(41,50,24+34*i/n,24+34*i/n,1,.7);
+        ellipse(41,50,19,19,2);ellipse(41,50,4,4,0);
+        ellipse(81,27,12,12,0);poly({{81,27},{81,55},{65,70}},2,3);
+        rect(77,75,10,5,0);break;
+    case 27: // Observatory
+        ellipse(50,54,70,70,0);rect(15,54,70,34,1);
+        poly({{49,49},{79,13}},2,10);poly({{72,10},{84,20}},0,4);
+        for(int i=0;i<n;++i)rect(19+i*62/n,62,37/n,17,i%2?0:2);
+        rect(9,87,82,4,0);break;
     }
 }
 QPainterPath pictogram(int i){
@@ -437,7 +485,7 @@ void MainWindow::asset_browser(){
     layout.addWidget(heading);
     QColor colour=ink_;
     auto* bar=new QHBoxLayout;layout.addLayout(bar);
-    QLineEdit search;search.setPlaceholderText("Search 5,720 vectors · Try Manipur, शादी or print");
+    QLineEdit search;search.setPlaceholderText("Search 5,780 vectors · Try Manipur, शादी or print");
     QComboBox filter;filter.addItems({"All collections","Favourites","Icons"});filter.addItems(series);filter.addItems(editions);filter.addItems(scenes);
     const int recentIndex=filter.count();
     filter.addItem("Recently inserted");
@@ -470,6 +518,7 @@ void MainWindow::asset_browser(){
         std::vector<int> matches;
         const auto query=search.text().simplified().toLower().normalized(QString::NormalizationForm_C).split(' ',Qt::SkipEmptyParts);
         QSet<int> seen;
+        int entries=0;
         grouped.setEnabled(filter.currentIndex()==0);
         // Interleave the collections so the first row shows the range of styles.
         for(int position=0;position<total();++position){
@@ -493,7 +542,7 @@ void MainWindow::asset_browser(){
             }else if((category==1&&!stars.contains(title(i)))||(category==2&&collection(i)!=-1)||
                (category>=3&&collection(i)!=category-3))continue;
             const int family=collection(i);
-            if(family>=0&&category==0&&grouped.isChecked()&&seen.contains(family))continue;
+
             if(!query.isEmpty()){
                 auto& tags=searchTerms[i];
                 if(tags.isNull()){
@@ -511,6 +560,8 @@ void MainWindow::asset_browser(){
                 }
                 if(!std::all_of(query.begin(),query.end(),[&](auto& term){return tags.contains(term);}))continue;
             }
+            ++entries;
+            if(family>=0&&category==0&&grouped.isChecked()&&seen.contains(family))continue;
             seen.insert(family);
             matches.push_back(i);
         }
@@ -544,7 +595,9 @@ void MainWindow::asset_browser(){
             if(selected==i)list.setCurrentItem(item);
         }
         if(list.count()&&!list.currentItem())list.setCurrentRow(0);
-        count.setText(QString("%1 results    ·    Page %2 of %3").arg(matches.size()).arg(page+1).arg(pages));
+        count.setText(entries>int(matches.size())?
+            QString("%1 groups · %2 entries · %3/%4").arg(matches.size()).arg(entries).arg(page+1).arg(pages):
+            QString("%1 entries · Page %2 of %3").arg(matches.size()).arg(page+1).arg(pages));
         insert.setEnabled(list.count()>0);fav.setEnabled(list.count()>0);
     };
     connect(&list,&QListWidget::currentRowChanged,&d,[&]{fav.setText(current()>=0&&stars.contains(title(current()))?"★  Saved":"☆  Favourite");});
@@ -583,6 +636,7 @@ void MainWindow::asset_browser(){
 }
 
 bool library_test(const QString& dir){
+    if(scenes.size()!=keywords.size())return false;
     for(int i=0;i<total();++i){
         auto layer=library_art(i,QColor("#38309f"),false);
         if(layer.vector.paths.empty())return false;

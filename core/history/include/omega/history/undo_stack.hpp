@@ -17,6 +17,11 @@ public:
 
     std::function<void(const doc::Document&)> on_commit;
     void reset(const Uuid& document_id);
+    void mark_saved(const Uuid& id) {
+        if(document_id_!=id)reset(id);
+        saved_position_=undo_stack_.size();
+    }
+    [[nodiscard]] bool at_saved_position() const {return saved_position_==undo_stack_.size();}
     void push_executed(const Uuid& document_id, std::unique_ptr<cmd::ICommand> command, bool allow_coalesce);
     Result<void> undo(doc::Document& doc);
     Result<void> redo(doc::Document& doc);
@@ -34,6 +39,7 @@ public:
 
 private:
     std::optional<Uuid> document_id_;
+    std::optional<std::size_t> saved_position_;
     std::size_t max_entries_;
     std::vector<std::unique_ptr<cmd::ICommand>> undo_stack_;
     std::vector<std::unique_ptr<cmd::ICommand>> redo_stack_;

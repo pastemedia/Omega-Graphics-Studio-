@@ -22,7 +22,7 @@ struct PdfExportOptions {
     BleedMargins bleed = BleedMargins::uniform(3.0);
     SafeMargins safe = SafeMargins::uniform(5.0);
     PrintMarksConfig marks{};
-    bool embed_fonts = false; // Reserved for live text. Outlined text never embeds font files.
+    bool embed_fonts = true; // PDF 1.6 only. Embed shaped Type 3 subsets with Unicode maps.
     bool outline_complex_text = true;
     bool compress_streams = true;
     std::filesystem::path output_profile{}; // required CMYK printer ICC for PDF/X
@@ -35,6 +35,7 @@ struct PdfExportSummary {
     std::size_t vector_paths_emitted = 0;
     std::size_t raster_images_emitted = 0;
     std::size_t text_layers_emitted = 0;
+    std::size_t searchable_layers = 0;
     std::size_t embedded_fonts = 0;
     PageBoxesPt boxes{};
 };

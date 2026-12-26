@@ -492,7 +492,7 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
     form.addRow("Font",&families);form.addRow(&font);
     form.addRow("Requested size",&size); form.addRow("Letter spacing (em)",&spacing);
     QComboBox fit;
-    fit.addItems({"Fit text to page","Wrap in a frame","Keep size and position"});
+    fit.addItems({"Fit text to page","Wrap in a frame","Keep size and position","Fit to print safe area"});
     if(text.layout_mode!=doc::TextLayoutMode::Point)fit.setCurrentIndex(2);
     if(layout>=0&&text.layout_mode!=doc::TextLayoutMode::OnPath)fit.setCurrentIndex(layout);
     if(text.layout_mode==doc::TextLayoutMode::OnPath)fit.setEnabled(false);
@@ -534,12 +534,17 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
             return report;
         };
         auto report=inspect();
-        if(fit.currentIndex()==0&&(report.has_code("TEXT_TRIM")||report.has_code("TEXT_OVERFLOW"))){
+        const bool safe=fit.currentIndex()==3;
+        auto exceeds=[&](const auto& findings){
+            return findings.has_code("TEXT_TRIM")||findings.has_code("TEXT_OVERFLOW")||
+                   (safe&&findings.has_code("TEXT_SAFE"));
+        };
+        if((safe||fit.currentIndex()==0)&&exceeds(report)){
             double lo=1,hi=size.value();
             for(int step=0;step<12&&hi-lo>.05;++step){
                 candidate.font_size_px=(lo+hi)/2;
                 auto test=inspect();
-                if(test.has_code("TEXT_TRIM")||test.has_code("TEXT_OVERFLOW"))hi=candidate.font_size_px;
+                if(exceeds(test))hi=candidate.font_size_px;
                 else lo=candidate.font_size_px;
             }
             const double fitted=std::max(1.,std::floor(lo*.98));
@@ -549,12 +554,16 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
                 report=inspect();
                 if(!report.has_code("TEXT_SAFE"))break;
             }
-            if(report.has_code("TEXT_SAFE")){
+            if(safe&&exceeds(report)){
+                candidate.font_size_px=size.value();
+                report=inspect();
+            }else if(report.has_code("TEXT_SAFE")){
                 candidate.font_size_px=fitted;
                 report=inspect();
             }
         }
-        feedback.setText(QString("Applied size %1 px · ").arg(candidate.font_size_px)+
+        if(safe&&exceeds(report))feedback.setText("Move the text anchor inward to fit the safe area.");
+        else feedback.setText(QString("Applied size %1 px · ").arg(candidate.font_size_px)+
             (report.findings.empty()?"Within page edges":QString::fromStdString(report.findings.front().message)));
         auto draft=doc_.snapshot();
         auto id=existing.value_or(generate_uuid_v4());
@@ -892,7 +901,7 @@ void MainWindow::build_library() {
     shortcut(1,0,"Bézier","Select a vector to adjust its control points",&MainWindow::bezier_lab);
     shortcut(1,1,"Image lab","Select a raster to refine its mask or colour",&MainWindow::image_lab);
     heading("ELEMENTS");
-    auto* browse=new QPushButton("Browse 5,720 vectors…");
+    auto* browse=new QPushButton("Browse vector families…");
     connect(browse,&QPushButton::clicked,this,&MainWindow::asset_browser);
     layout->addWidget(browse);
     auto* elements=new QHBoxLayout;

@@ -173,12 +173,56 @@ doc::Document catalogue_art(int index,int palette,int variant){
             index==10?"Birthday party":index==11?"Cafe menu":index==12?"Workshop certificate":index==13?"Market day":
             index==14?"Bengali wedding":index==15?"Hindi annual programme":index==16?"Mayek book cover":index==17?"Loktak journal":
             index==18?"Handloom market":index==19?"Tea label":index==20?"Bilingual book fair":
-            index==21?"Mayek workshop":index==22?"Bengali New Year":"Hindi music evening",
+            index==21?"Mayek workshop":index==22?"Bengali New Year":index==23?"Hindi music evening":
+            index==24?"Pottery class":index==25?"Night sky":index==26?"Harvest rice":"Vinyl session",
             index==12?PhysicalSize{1800,1240,PhysicalUnit::Pixels}:PhysicalSize{1240,1754,PhysicalUnit::Pixels},300,300)};
         constexpr unsigned navy=0x172643,coral=0xf76647,gold=0xffc740,cream=0xfff4de,green=0x135748;
         a.layer("Paper");
         a.box(0,0,index==12?1800:1240,index==12?1240:1754,index==10?navy:cream);
-        if(index==21){
+        if(index==24){
+            a.type("STUDIO   /   06",96,153,54,navy);
+            a.type("Clay class",80,407,205,navy);
+            a.layer("Thrown vessel");
+            a.oval(620,967,816,827,0xb74327);
+            a.box(479,492,282,196,0xb74327);
+            a.box(443,474,354,56,navy);
+            for(int j=0;j<6;++j)a.box(239,843+44*j,762,14,cream);
+            a.type("Saturday   10 am – 1 pm",88,1510,75,navy);
+            a.type("Hand building for beginners",92,1628,53,navy);
+        }else if(index==25){
+            a.layer("Dusk");a.box(0,0,1240,1754,0x171839);
+            a.type("SCIENCE CLUB     /     FIELD NOTES",92,165,48,cream);
+            a.layer("Moon");a.oval(622,704,884,884,gold);a.oval(786,586,764,764,0x171839);
+            for(int i=0;i<28;++i){
+                double x=504+(i*173)%605,y=333+(i*211)%491;
+                if(std::hypot(x-786,y-586)<355)a.oval(x,y,i%3?9:21,i%3?9:21,cream);
+            }
+            a.type("Night sky",79,1401,212,cream);
+            a.type("Bring binoculars     /     7 pm",94,1610,65,gold);
+        }else if(index==26){
+            a.layer("Rice field");a.box(72,72,1096,1610,green);
+            a.type("SMALL BATCH     /     01",153,234,55,cream);
+            a.type("Harvest",144,493,198,cream);
+            a.layer("Grain");
+            for(int j=0;j<5;++j){
+                double x=260+180*j;
+                a.box(x-5,708,10,550,gold);
+                for(int k=0;k<7;++k)a.oval(x+(k%2?38:-38),653+71*k,71,109,k%2?gold:cream);
+            }
+            a.type("Whole grain rice",150,1434,100,cream);
+            a.type("NET WEIGHT   1 kg",157,1576,53,gold);
+        }else if(index==27){
+            a.layer("Sleeve");a.box(0,0,1240,1754,coral);
+            a.type("Listening",91,259,190,navy);
+            a.type("room",91,438,190,navy);
+            a.layer("Record");a.oval(620,987,977,977,navy);
+            for(int j=0;j<10;++j){
+                double r=907-59*j;
+                a.oval(620,987,r,r,cream);a.oval(620,987,r-4,r-4,navy);
+            }
+            a.oval(620,987,295,295,gold);a.oval(620,987,43,43,navy);
+            a.type("VINYL SESSION    /    FRIDAY 8 PM",96,1639,56,navy);
+        }else if(index==21){
             a.layer("Indigo");a.box(0,0,1240,1754,navy);
             a.type("SCRIPT   /   01",88,148,48,gold);
             a.type("ꯃꯩꯇꯩ ꯃꯌꯦꯛ",84,383,159,cream);

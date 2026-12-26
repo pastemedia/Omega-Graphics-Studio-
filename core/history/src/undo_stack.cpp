@@ -7,12 +7,15 @@ void UndoStack::reset(const Uuid& document_id) {
     undo_stack_.clear();
     redo_stack_.clear();
     document_id_ = document_id;
+    saved_position_.reset();
 }
 
 void UndoStack::push_executed(const Uuid& document_id, std::unique_ptr<cmd::ICommand> command, bool allow_coalesce) {
     if (document_id_ != document_id) reset(document_id);
     redo_stack_.clear();
-    if (allow_coalesce && !undo_stack_.empty() &&
+    // A new branch discards any save point that lived in the redo list.
+    if(saved_position_ && *saved_position_>undo_stack_.size())saved_position_.reset();
+    if (allow_coalesce && !at_saved_position() && !undo_stack_.empty() &&
         command->can_coalesce_with(*undo_stack_.back())) {
         undo_stack_.back()->coalesce_from(*command);
         return;
@@ -20,6 +23,8 @@ void UndoStack::push_executed(const Uuid& document_id, std::unique_ptr<cmd::ICom
     undo_stack_.push_back(std::move(command));
     if (undo_stack_.size() > max_entries_) {
         undo_stack_.erase(undo_stack_.begin());
+        if(saved_position_==0)saved_position_.reset();
+        else if(saved_position_)--*saved_position_;
     }
 }
 

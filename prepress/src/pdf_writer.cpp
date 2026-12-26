@@ -23,6 +23,7 @@
 #include <limits>
 #include <sstream>
 #include <ctime>
+#include <map>
 
 namespace omega::prepress {
 
@@ -284,6 +285,111 @@ void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
     cs << "Q\n";
 }
 
+// A character is a shaped cluster. Its embedded program paints the existing
+// outlines once, and its ToUnicode entry restores the logical source string.
+class SharingFonts {
+    struct Character { std::string unicode, width; int stream; };
+    std::vector<Character> chars;
+    std::map<std::pair<std::string,std::string>,size_t> codes;
+    std::vector<int> refs;
+    PdfObjBuilder& pdf;
+    bool compress;
+    int stream(const std::string& s) {
+        return pdf.add_stream_object("",{reinterpret_cast<const uint8_t*>(s.data()),s.size()},compress);
+    }
+    static std::string hex(unsigned value, int digits) {
+        std::ostringstream out;
+        out << std::hex << std::setw(digits) << std::setfill('0') << value;
+        return out.str();
+    }
+    static std::string unicode_hex(std::string_view text) {
+        std::string out;
+        for(auto cp:typo::decode_utf8(text)){
+            auto u=cp.codepoint;
+            if(u<=0xffff)out+=hex(u,4);
+            else {u-=0x10000;out+=hex(0xd800+(u>>10),4)+hex(0xdc00+(u&1023),4);}
+        }
+        return out;
+    }
+    void flush() {
+        if(chars.empty())return;
+        std::ostringstream map, widths, names, procs;
+        map<<"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+            "/CMapName /OmegaUnicode def\n/CMapType 2 def\n1 begincodespacerange\n"
+            "<00> <ff>\nendcodespacerange\n"<<chars.size()<<" beginbfchar\n";
+        unsigned code=0;
+        for(auto& ch:chars){
+            ++code;
+            map<<"<"<<hex(code,2)<<"> <"<<ch.unicode<<">\n";
+            widths<<ch.width<<" ";
+            names<<"/g"<<code<<" ";
+            procs<<"/g"<<code<<" "<<ch.stream<<" 0 R ";
+        }
+        map<<"endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+        std::ostringstream font;
+        font<<"<< /Type /Font /Subtype /Type3 /FontBBox [-3000 -3000 6000 4000] "
+              "/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 1 /LastChar "<<code
+            <<" /Widths ["<<widths.str()<<"] /Encoding << /Type /Encoding /Differences [1 "
+            <<names.str()<<"] >> /CharProcs << "<<procs.str()<<">> /Resources << >> /ToUnicode "
+            <<stream(map.str())<<" 0 R >>";
+        refs.push_back(pdf.add_object(font.str()));
+        chars.clear();
+        codes.clear();
+    }
+public:
+    SharingFonts(PdfObjBuilder& p,bool c):pdf(p),compress(c){}
+    size_t resources(std::ostringstream& out) {
+        flush();
+        if(!refs.empty()){
+            out<<"/Font << ";
+            for(size_t i=0;i<refs.size();++i)out<<"/OS"<<i<<" "<<refs[i]<<" 0 R ";
+            out<<">> ";
+        }
+        return refs.size();
+    }
+    void emit_text(std::ostringstream& cs,const doc::Layer& layer,
+                   const std::vector<typo::PositionedGlyph>& glyphs,Transform2d base,
+                   const PageBoxesPt& boxes,double dx,double dy) {
+        const auto& text=layer.text.text_utf8;
+        const double em=layer.text.font_size_px;
+        const double scale=1000.0/em;
+        const double sx=72.0/dx,sy=72.0/dy;
+        for(size_t i=0,j=0;i<glyphs.size();i=j){
+            const auto& first=glyphs[i];
+            double advance=0;
+            for(j=i;j<glyphs.size()&&glyphs[j].byte_offset==first.byte_offset;++j)
+                advance+=glyphs[j].glyph.x_advance;
+            auto end=j<glyphs.size()?glyphs[j].byte_offset:text.size();
+            auto source=std::string_view(text).substr(first.byte_offset,end-first.byte_offset);
+            source=source.substr(0,source.find_first_of("\r\n"));
+            auto unicode=unicode_hex(source);
+            auto width=fmt_num(advance*scale);
+            std::ostringstream program;
+            program<<width<<" 0 d0\n";
+            for(size_t k=i;k<j;++k){
+                auto& g=glyphs[k];
+                if(g.glyph.outline.segments.empty())continue;
+                auto path=g.glyph.outline;
+                path.fill=doc::FillStyle{layer.text.ink_at(g.byte_offset),doc::FillRule::NonZero};
+                auto local=Transform2d::translate(g.x-first.x+g.glyph.x_offset,g.y-first.y-g.glyph.y_offset)
+                               .compose(Transform2d::scale(scale,scale));
+                emit_vector_path(program,path,local,PageBoxesPt{},72,72,false,nullptr);
+            }
+            auto key=std::make_pair(unicode,program.str());
+            auto [it,fresh]=codes.emplace(key,chars.size()+1);
+            if(fresh)chars.push_back({unicode,width,stream(key.second)});
+            auto pos=base.map_point(first.x,first.y);
+            cs<<"BT /OS"<<refs.size()<<" "<<fmt_num(em)<<" Tf "
+              <<fmt_num(base.a*sx)<<" "<<fmt_num(-base.b*sy)<<" "
+              <<fmt_num(-base.c*sx)<<" "<<fmt_num(base.d*sy)<<" "
+              <<fmt_num(boxes.trim_box.x+sx*pos.x)<<" "<<fmt_num(boxes.trim_box.bottom()-sy*pos.y)
+              <<" Tm <"<<hex(static_cast<unsigned>(it->second),2)<<"> Tj ET\n";
+            if(chars.size()==100)flush();
+        }
+    }
+};
+
 } // namespace
 
 Result<std::pair<std::vector<uint8_t>, PdfExportSummary>>
@@ -326,6 +432,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
     }
 
     PdfObjBuilder pdf;
+    SharingFonts sharing(pdf,options.compress_streams);
     const std::string header =
         is_pdfx1a ? "%PDF-1.3\n%\xE2\xE3\xCF\xD3\n" : "%PDF-1.6\n%\xE2\xE3\xCF\xD3\n";
     pdf.buf.insert(pdf.buf.end(), header.begin(), header.end());
@@ -409,7 +516,18 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                 const Transform2d text_base =
                     Transform2d::translate(layer.text.origin_x, layer.text.origin_y)
                         .compose(world_xform);
-                for (const auto& pg : laid.value().glyphs) {
+                const auto& glyphs=laid.value().glyphs;
+                const bool searchable=!press && options.embed_fonts && !laid.value().has_overflow &&
+                    layer.text.font_size_px>0 && !glyphs.empty() &&
+                    std::is_sorted(glyphs.begin(),glyphs.end(),[](auto& a,auto& b){return a.byte_offset<b.byte_offset;}) &&
+                    std::all_of(glyphs.begin(),glyphs.end(),[&](const auto& g){
+                        return g.glyph.glyph_id && g.byte_offset<layer.text.text_utf8.size() &&
+                               std::abs(g.rotation_rad)<1e-6;
+                    });
+                if(searchable){
+                    sharing.emit_text(cs,layer,glyphs,text_base,boxes,dpi_x,dpi_y);
+                    ++summary.searchable_layers;
+                } else for (const auto& pg : glyphs) {
                     if (pg.glyph.glyph_id==0) incomplete_text=true;
                     if (pg.glyph.outline.segments.empty()) continue;
                     doc::VectorPath vp = pg.glyph.outline;
@@ -593,6 +711,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
 
     std::ostringstream resources;
     resources << "<< ";
+    summary.embedded_fonts=sharing.resources(resources);
     if (!xobj_refs.empty()) {
         resources << "/XObject << ";
         for (const auto& [name, id] : xobj_refs) {

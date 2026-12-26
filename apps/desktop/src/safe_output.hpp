@@ -98,12 +98,14 @@ inline bool confirm_text(QWidget* parent,const QStringList& problems,std::functi
     prompt.setDetailedText(problems.join("\n"));
     auto* edit=prompt.addButton("Return to edit",QMessageBox::RejectRole);
     auto* fit=repair?prompt.addButton("Fit…",QMessageBox::ActionRole):nullptr;
+    auto* safe=repair?prompt.addButton("Fit safe…",QMessageBox::ActionRole):nullptr;
     auto* wrap=repair?prompt.addButton("Wrap…",QMessageBox::ActionRole):nullptr;
     auto* select=repair?prompt.addButton("Select text",QMessageBox::ActionRole):nullptr;
     auto* proceed=prompt.addButton("Export anyway",QMessageBox::AcceptRole);
     prompt.setDefaultButton(edit);
     prompt.exec();
     if(repair&&prompt.clickedButton()){
+        if(prompt.clickedButton()==safe)repair(3);
         if(prompt.clickedButton()==fit)repair(0);
         if(prompt.clickedButton()==wrap)repair(1);
         if(prompt.clickedButton()==select)repair(2);

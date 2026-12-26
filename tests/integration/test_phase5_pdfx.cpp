@@ -55,6 +55,22 @@ int main() {
     doc.root_layer_ids.push_back(tid);
     doc.layers.emplace(tid, std::move(text));
 
+    {
+        PdfExportOptions sharing;
+        sharing.standard=PdfStandard::Pdf16;
+        sharing.compress_streams=false;
+        auto shared=PdfXWriter::export_pdf_bytes(doc,sharing);
+        OMEGA_CHECK(shared && shared.value().second.searchable_layers==1);
+        if(shared){
+            auto& data=shared.value().first;
+            std::string stream(data.begin(),data.end());
+            OMEGA_CHECK(stream.find("/ToUnicode")!=std::string::npos);
+            OMEGA_CHECK(stream.find("<03a9>")!=std::string::npos);
+        }
+        sharing.embed_fonts=false;
+        auto outlined=PdfXWriter::export_pdf_bytes(doc,sharing);
+        OMEGA_CHECK(outlined && outlined.value().second.embedded_fonts==0);
+    }
     // 1. Compressed PDF/X-4 bytes & structural validation
     PdfExportOptions opts;
     OMEGA_CHECK(!PdfXWriter::export_pdf_bytes(doc, opts));
