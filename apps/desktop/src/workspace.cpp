@@ -266,7 +266,10 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     w->refresh_panels();
     update();
     QTimer::singleShot(0,w,[w]{
-        if(w->width()<1050)w->library_->hide();
+        if(w->width()<1050&&!w->library_->isHidden()){
+            w->library_->setProperty("collapsedForWidth",true);
+            w->library_->hide();
+        }
         w->resizeDocks({w->library_,w->layers_dock_},{235,300},Qt::Horizontal);
         w->resizeDocks({w->histogram_dock_,w->layers_dock_,w->props_dock_},{180,430,165},Qt::Vertical);
         w->canvas_->fit_page();
@@ -281,6 +284,10 @@ void Workspace::resizeEvent(QResizeEvent* event){
 void Workspace::adapt_panels(){
     if(currentIndex()<0)return;
     auto* w=page(currentIndex());
+    if(width()>=1050&&w->library_->property("collapsedForWidth").toBool()){
+        w->library_->setProperty("collapsedForWidth",false);
+        w->library_->show();
+    }
     for(auto key:{"railBrand","railTitle","railSearch"})
         if(auto* action=w->findChild<QAction*>(key))action->setVisible(width()>=1160);
     const bool compact=height()<820;

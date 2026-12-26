@@ -277,6 +277,10 @@ void MainWindow::build_menus_and_bars() {
     file_menu->addAction("&New Document...", this, &MainWindow::new_project_dialog, QKeySequence::New);
     file_menu->addAction("&Open project or book…", this, &MainWindow::on_open_ogd, QKeySequence::Open);
     file_menu->addAction("&Save .ogd...", this, &MainWindow::on_save_ogd, QKeySequence::Save);
+    auto* placeAction=file_menu->addAction("Place image…",this,[this]{
+        place_image(QFileDialog::getOpenFileName(this,"Place image",{},"Images (*.jpg *.jpeg *.png *.bmp *.webp)"));
+    },QKeySequence("Ctrl+Shift+I"));
+    placeAction->setObjectName("placeImage");
     file_menu->addAction("Version history…",this,&MainWindow::versions);
     commands_.push_back({"Version history","File",[this]{versions();}});
     file_menu->addAction("Save &As...", [this] {
@@ -1150,7 +1154,8 @@ void MainWindow::build_command_palette() {
     commands_.push_back({"Switch to Vector", "Persona", [this] { switch_persona(StudioPersona::Vector); }});
     commands_.push_back({"Switch to Prepress Persona", "Persona", [this] { switch_persona(StudioPersona::Prepress); }});
     commands_.push_back({"New blank document", "File", [this]{new_project_dialog();}});
-    commands_.push_back({"Open project", "File", [this]{on_open_ogd();}});
+    commands_.push_back({"Place image","File",[this]{findChild<QAction*>("placeImage")->trigger();}});
+    commands_.push_back({"Open project or book", "File", [this]{on_open_ogd();}});
     commands_.push_back({"Save project", "File", [this]{on_save_ogd();}});
     commands_.push_back({"Fit page", "View", [this]{canvas_->fit_page();}});
     commands_.push_back({"Loktak", "Starter", [this]{start_art(0);}});
@@ -1533,14 +1538,30 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
        output_name("poster.PNG","png")!="poster.PNG"||!output_name("book.OGBOOK","pdf").isEmpty()||
        !output_name("design.ogd","png").isEmpty()||!output_name("photo.jpg","png").isEmpty())return false;
     auto image_path=sandbox / "placed.png";
+    auto* place=findChild<QAction*>("placeImage");
+    if(!place||place->shortcut()!=QKeySequence("Ctrl+Shift+I"))return false;
+    edit_layer(type_id,[](auto& layer){layer.text.text_utf8="Recovery proof";},"Check recovery");
     for(QSize dims:{QSize(380,295),QSize(295,380)}){
         QImage image(dims,QImage::Format_RGB32);
         image.fill(Qt::red);
         if(!image.save(QString::fromStdU16String(image_path.u16string())))return false;
         place_image(QString::fromStdU16String(image_path.u16string()));
         auto box=canvas_->bounds();
+        bool restored=false;
+        for(const auto& session:recovery_.scan_incomplete_sessions()){
+            if(session.document_id!=doc_.id)continue;
+            auto result=recovery_.recover_session(session);
+            if(!result||!canvas_->selected_layer())return false;
+            const auto& copy=result.value();
+            const auto* imageLayer=copy.find_layer(*canvas_->selected_layer());
+            const auto* heading=copy.find_layer(type_id);
+            restored=copy.revision==doc_.revision&&heading&&heading->text.text_utf8=="Recovery proof"&&
+                imageLayer&&imageLayer->raster.tiles.get_pixel(dims.width()-1,dims.height()-1).r==255;
+        }
+        if(!restored)return false;
         if(std::abs(box.w-dims.width())>.01||std::abs(box.h-dims.height())>.01||!undo_.undo(doc_))return false;
     }
+    if(!undo_.undo(doc_))return false;
     if(!artwork_preview(studio_art(1),160).save(QString::fromStdU16String(image_path.u16string()))) return false;
     place_image(QString::fromStdU16String(image_path.u16string()));
     if(!canvas_->selected_layer() || doc_.find_layer(*canvas_->selected_layer())->common.kind!=doc::LayerKind::Raster) return false;

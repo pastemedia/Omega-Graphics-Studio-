@@ -618,11 +618,8 @@ void MainWindow::build_library() {
         });
     }
     auto* place=new QPushButton("+   Place image");
-    place->setShortcut(QKeySequence("Ctrl+Shift+I"));
     place->setToolTip("Drop an image here or browse files  ·  Ctrl+Shift+I");
-    connect(place,&QPushButton::clicked,this,[this]{
-        place_image(QFileDialog::getOpenFileName(this,"Place image",{},"Images (*.jpg *.jpeg *.png *.bmp *.webp)"));
-    });
+    connect(place,&QPushButton::clicked,this,[this]{findChild<QAction*>("placeImage")->trigger();});
     layout->addWidget(place);
     heading("COLOUR PALETTES");
     auto* palettes=new QComboBox;
