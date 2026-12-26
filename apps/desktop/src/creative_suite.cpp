@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QComboBox>
+#include <QStandardItemModel>
 #include <QInputDialog>
 #include "studio_widgets.hpp"
 #include <QSpinBox>
@@ -175,6 +177,16 @@ void MainWindow::vector_lab(){
     for(const auto& p:src->vector.paths)segments+=p.segments.size();
     if(segments>5000){statusBar()->showMessage("Select artwork with at most 5,000 segments",5000);return;}
     Workshop d(this,"Path workshop",{"Expand fill","Inset fill","Outline to filled path","Simplify paths","Round stroke","Arch warp","Wave warp","Perspective taper"});
+    const bool filled=std::all_of(src->vector.paths.begin(),src->vector.paths.end(),
+        [](const auto& path){return bool(path.fill);});
+    if(!filled){
+        auto* model=static_cast<QStandardItemModel*>(d.mode.model());
+        for(int i:{0,1}){
+            model->item(i)->setEnabled(false);
+            model->item(i)->setToolTip("Requires a filled path");
+        }
+        d.mode.setCurrentIndex(2);
+    }
     d.value.setRange(.1,1000);d.value.setValue(5);d.value.setSuffix(" px");d.form.addRow("Amount",&d.value);
     auto draft=doc_.snapshot();
     auto& layer=draft.layers.at(*id);

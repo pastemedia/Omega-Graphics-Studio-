@@ -61,6 +61,7 @@ int main() {
     OMEGA_CHECK(!stale_res.ok());
     OMEGA_CHECK(stale_res.error().code == ErrorCode::StaleRevision);
 
+    undo.mark_saved(doc.id);
     // Transform coalescing
     const std::size_t before_coalesce = undo.undo_count();
     OMEGA_CHECK(dispatcher
@@ -73,9 +74,20 @@ int main() {
                     .ok());
     OMEGA_CHECK(undo.undo_count() == before_coalesce + 1);
     OMEGA_CHECK(undo.undo(doc).ok());
+    OMEGA_CHECK(undo.at_saved_position());
     OMEGA_CHECK_NEAR(doc.find_layer(g1_id)->common.transform.tx, 0.0, 1e-9);
     OMEGA_CHECK(undo.redo(doc).ok());
     OMEGA_CHECK_NEAR(doc.find_layer(g1_id)->common.transform.tx, 20.0, 1e-9);
+
+    OMEGA_CHECK(!undo.at_saved_position());
+    undo.mark_saved(doc.id);
+    OMEGA_CHECK(dispatcher.dispatch(doc,std::make_unique<cmd::SetLayerTransformCommand>(
+        g1_id,Transform2d::translate(30,10))).ok());
+    OMEGA_CHECK(undo.undo(doc).ok() && undo.at_saved_position());
+    OMEGA_CHECK(undo.undo(doc).ok() && !undo.at_saved_position());
+    OMEGA_CHECK(dispatcher.dispatch(doc,std::make_unique<cmd::SetLayerTransformCommand>(
+        g1_id,Transform2d::translate(20,10))).ok());
+    OMEGA_CHECK(!undo.at_saved_position() && !undo.can_redo());
 
     // Composite transaction + tile-delta undo
     doc::Layer rlayer;

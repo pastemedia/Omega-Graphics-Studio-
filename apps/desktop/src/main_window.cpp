@@ -131,7 +131,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
 
     setDockNestingEnabled(true);
 
-    if (!recovered) saved_revision_ = doc_.revision;
+    if (!recovered) {saved_revision_ = doc_.revision;undo_.mark_saved(doc_.id);}
     recovery_status_=new QLabel;
     recovery_status_->setTextFormat(Qt::PlainText);
     recovery_status_->setAccessibleName("Recovery status");
@@ -139,7 +139,11 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     if(!update_recovery(true))QMessageBox::warning(this,"Recovery","Could not start crash recovery. Save frequently.");
     else if(recovered)recovery_status_->setText("Recovered · Save a copy");
     undo_.on_commit=[this](const doc::Document& changed){
-        if(&changed==&doc_){if(invalidate_preflight_)invalidate_preflight_();update_recovery(false);}
+        if(&changed==&doc_){
+            if(undo_.at_saved_position())saved_revision_=changed.revision;
+            if(invalidate_preflight_)invalidate_preflight_();
+            update_recovery(false);
+        }
     };
     auto* checkpoint = new QTimer(this);
     connect(checkpoint, &QTimer::timeout, this, [this] {
@@ -349,6 +353,7 @@ void MainWindow::build_menus_and_bars() {
     }, QKeySequence::SaveAs);
     file_menu->addSeparator();
     file_menu->addAction("Export PDF for sharing…",[this]{on_export("share");});
+    file_menu->addAction("Export outlined PDF…",[this]{on_export("outlined");});
     file_menu->addAction("Export &PNG...", [this] { on_export("png"); });
     file_menu->addAction("Export transparent PNG…",this,[this]{on_export("alpha");});
     file_menu->addAction("Export &JPEG...", [this] { on_export("jpg"); });
@@ -490,6 +495,11 @@ void MainWindow::build_menus_and_bars() {
     panel("Paragraph layout",[this]{para_dock_->show();para_dock_->raise();refresh_type_();});
     panel("Preflight review",[this,reveal]{
         reveal(preflight_dock_);
+        if(height()<850 && !preflight_dock_->isFloating()){
+            preflight_dock_->setFloating(true);
+            preflight_dock_->resize(375,430);
+            preflight_dock_->move(mapToGlobal(QPoint(std::max(0,width()-398),92)));
+        }
         preflight_dock_->findChild<QPushButton*>("runChecks")->click();
     });
     panel("Create recovery checkpoint",[this]{
@@ -540,7 +550,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC2\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC3\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1545,6 +1555,7 @@ void MainWindow::replace_document(doc::Document next, std::filesystem::path path
     saved_revision_ = doc_.revision;
     checkpoint_revision_ = doc_.revision;
     undo_.reset(doc_.id);
+    undo_.mark_saved(doc_.id);
 
     if (!update_recovery(true)) {
         QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
@@ -1612,6 +1623,7 @@ bool MainWindow::save_project(bool asCopy) {
     }
     if (!save_protected(path))return false;
     saved_revision_ = doc_.revision;
+    undo_.mark_saved(doc_.id);
     refresh_panels();
     statusBar()->showMessage("Project saved",3000);
     if (!update_recovery(true)) {
@@ -1642,7 +1654,8 @@ bool MainWindow::check_output_text(bool print){
 }
 
 void MainWindow::on_export(const std::string& ext) {
-    if(!check_output_text(ext=="share"||ext.starts_with("pdf")))return;
+    const bool sharing=ext=="share"||ext=="outlined";
+    if(!check_output_text(sharing||ext.starts_with("pdf")))return;
     const bool pdf = ext == "pdf" || ext == "pdfx1a";
     formats::ExportOptions opts;
     opts.outline_text_in_svg=true;
@@ -1666,23 +1679,30 @@ void MainWindow::on_export(const std::string& ext) {
         if(review.clickedButton()!=proceed)return;
     }
     opts.transparent_png=ext=="alpha";
-    const auto extension=opts.transparent_png?"png":(pdf||ext=="share"?"pdf":ext);
+    const auto extension=opts.transparent_png?"png":(pdf||sharing?"pdf":ext);
     const QString file=choose_output(this,opts.transparent_png?"Export transparent PNG":"Export a copy",{},QString::fromStdString(extension));
     if (file.isEmpty()) return;
-    if(ext=="share"){
+    if(sharing){
         prepress::PdfExportOptions options;
         options.standard=prepress::PdfStandard::Pdf16;
+        options.embed_fonts=ext=="share";
         options.bleed=prepress::BleedMargins::uniform(0);
         options.marks.crop_marks=options.marks.registration_marks=options.marks.page_info=false;
-        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options](const auto& stage)->Result<void>{
+        auto limited=std::make_shared<bool>(false);
+        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options,limited](const auto& stage)->Result<void>{
             auto pdf=prepress::PdfXWriter::export_pdf_bytes(snapshot,options);
             if(!pdf)return pdf.error();
+            auto& summary=pdf.value().second;
+            *limited=options.embed_fonts&&(summary.searchable_layers<summary.text_layers_emitted||
+                                         summary.flattened_root_layers>0);
             return formats::atomic_write_file(stage,pdf.value().first);
         },[]{return true;});
         if(!result){
             if(result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
             else QMessageBox::warning(this,"PDF",QString::fromStdString(result.error().message));
-        }else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
+        }else if(*limited)QMessageBox::information(this,"Check PDF text",
+            "Saved with outlined text or flattened artwork. Some words may not be searchable. Check the PDF before sharing.");
+        else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
         return;
     }
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
@@ -1892,6 +1912,12 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if(inlineText->toPlainText()!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ")return false;
     key(Qt::Key_Space," ");
     key(Qt::Key_F6);
+    typeWord("bhalobashi");
+    key(Qt::Key_Tab);
+    if(!inlineText->toPlainText().endsWith("ভালোবাসি"))return false;
+    auto cursor=inlineText->textCursor();
+    cursor.setPosition(cursor.position()-QStringLiteral("ভালোবাসি").size(),QTextCursor::KeepAnchor);
+    inlineText->setTextCursor(cursor);
     typeWord("banlga");
     auto* first=canvas_->findChild<QPushButton*>("candidate0");
     if(!first||first->isHidden())return false;
@@ -2136,6 +2162,12 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if (!saved || saved.value().id != original) return false;
     if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(doc::Layer{}))) return false;
     if (!undo_.undo(doc_)) return false;
+    // Undo to a clean document must not prompt. Leave one genuine change
+    // plus a redo entry for the cancelled-open and failed-open checks below.
+    if(saved_revision_!=doc_.revision || !undo_.can_redo())return false;
+    if(!undo_.redo(doc_) || saved_revision_==doc_.revision)return false;
+    if(!dispatcher_.dispatch(doc_,std::make_unique<cmd::AddLayerCommand>(doc::Layer{})))return false;
+    if(!undo_.undo(doc_) || saved_revision_==doc_.revision)return false;
     const auto second = doc_.id;
     replies.append(QMessageBox::Cancel);
     open_project(sandbox / "saved.ogd");

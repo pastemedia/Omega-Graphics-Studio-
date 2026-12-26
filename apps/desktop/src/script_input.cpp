@@ -569,9 +569,13 @@ private:
     }
 
     bool event(QEvent* event) override {
-        if(event->type()==QEvent::KeyPress && !choices_.isEmpty()){
+        if(event->type()==QEvent::KeyPress && (!choices_.isEmpty()||!roman_.isEmpty())){
             auto* key=static_cast<QKeyEvent*>(event);
-            if(key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier){choose(0);return true;}
+            if(key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier){
+                if(choices_.isEmpty())resetComposition();
+                else choose(0);
+                return true;
+            }
         }
         if(event->type()==QEvent::ShortcutOverride){
             auto* key=static_cast<QKeyEvent*>(event);

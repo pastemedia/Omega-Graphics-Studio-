@@ -399,7 +399,7 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
         {"ꯁꯨꯃꯥꯡ","ꯂꯤꯂꯥ"},{"ꯂꯥꯏꯔꯤꯛ","ꯑꯃ"},{"ꯈꯨꯃꯟ","ꯂꯝꯄꯥꯛ"},
         {"শুভ","নববর্ষ"},{"বাংলা ভাষা","ও সাহিত্য"},{"সকলকে","স্বাগতম"},{"বইমেলা","উপলক্ষে"},
         {"संगीत","संध्या"},{"नव वर्ष","की शुभकामनाएँ"},{"प्रवेश","निःशुल्क"},{"हार्दिक","स्वागत"},
-        {"आपका स्वागत","है"},{"वार्षिक समारोह","में"},{"शुभ विवाह","के अवसर पर"}
+        {"मेरा भारत","महान"},{"आपका स्वागत","है"},{"वार्षिक समारोह","में"},{"शुभ विवाह","के अवसर पर"}
     };
     for(auto& pair:phrases)if(detectScript(pair.first)==id&&(previous==pair.first||previous.endsWith(" "+pair.first)))
         context.prepend(pair.second);
@@ -464,9 +464,10 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
         if(output.size()==2)add(reading,"Mayek AI");
         add(match.text,match.reason);
     }
+    // Never let a generated approximation displace a dictionary spelling on Tab.
+    if(known || (!native && !derivedWord(d,roman,id).isEmpty()))return output;
     add(reading,"Mayek AI");
     if(id==0&&!native)add(phonetic(roman,id),"Literal");
-    if(!native&&(known||!derivedWord(d,roman,id).isEmpty()))add(phonetic(roman,id),"Literal");
     if(!native&&!known&&roman.size()>=3&&id==0){
         if(roman.contains("ao"))
             add(phonetic(QString(roman).replace("ao","aau"),id),"Vowel pair");
@@ -515,6 +516,9 @@ bool checkEngine(){
         }
     }
     if(convert(u"bishnupur",0)!="ꯕꯤꯁ꯭ꯅꯨꯄꯨꯔ"||convert(u"upohar",1)!="উপহার"||convert(u"sabhi",2)!="सभी")return false;
+    if(convert(u"mahan",2)!="महान" || convert(u"mahaan",2)!="महान" ||
+       convert(u"bhalobashi",1)!="ভালোবাসি" ||
+       !suggest(1,"bhalobashi","ভালোবাসি","আমি বাংলা").isEmpty())return false;
     auto first=[](int id,QString key,QString expected,QString previous={}){
         auto choices=suggest(id,key,convert(key,id),previous);
         return !choices.isEmpty()&&choices.front().word==expected;

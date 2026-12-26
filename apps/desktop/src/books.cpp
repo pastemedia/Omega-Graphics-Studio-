@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "project_home.hpp"
 #include <QTimer>
+#include <QApplication>
 #include "omega/color/color_manager.hpp"
 #include "safe_output.hpp"
 #include "output_guard.hpp"
@@ -17,6 +18,8 @@
 #include <QLockFile>
 #include <QCryptographicHash>
 #include <QComboBox>
+#include <QInputDialog>
+#include <QStandardItemModel>
 #include <QSignalBlocker>
 #include <QFileDialog>
 #include <QJsonDocument>
@@ -308,13 +311,15 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
 }
 
 void Workspace::pages_dialog(){
+    auto* owner=page(currentIndex());
+    const auto group=owner->property("bookGroup").toString();
+    auto belongs=[&](int i){return page(i)->property("bookGroup").toString()==group;};
     for(int i=0;i<count();++i){
+        if(!belongs(i))continue;
         auto* p=page(i);
         if(!p->resolve_develop())return;
         p->finish_typing();
     }
-    auto* owner=page(currentIndex());
-    auto group=owner->property("bookGroup").toString();
     QDialog d(owner);d.setWindowTitle("Pages and publishing");
     d.setProperty("editingBook",group);
     auto* layout=new QVBoxLayout(&d);
@@ -344,10 +349,15 @@ void Workspace::pages_dialog(){
     list->setDragDropMode(QAbstractItemView::InternalMove);
     list->setDefaultDropAction(Qt::MoveAction);
     list->setIconSize({108,84});list->setMinimumSize(590,280);
+    QSet<int> added;
     for(int i=0;i<count();++i){
         auto* w=page(i);
         master->addItem(QString("%1   %2").arg(i+1).arg(tabText(i)),i);
         alternate->addItem(master->itemText(i+1),i);
+        if(!belongs(i)){
+            for(auto* combo:{master,alternate})
+                static_cast<QStandardItemModel*>(combo->model())->item(i+1)->setEnabled(false);
+        }
         if(w->property("bookGroup").toString()==group && w->property("masterScope").isValid()){
             if(w->property("masterScope").toInt()<0)alternate->setCurrentIndex(i+1);
             else{
@@ -374,15 +384,47 @@ void Workspace::pages_dialog(){
     };
     for(int step:{-1,1})button(step<0?"Move up":"Move down",[list,step]{
         int i=list->currentRow();
-        if(i<0||i+step<0||i+step>=list->count())return;
-        auto* item=list->takeItem(i);list->insertItem(i+step,item);list->setCurrentItem(item);
+        if(i<0||list->item(i)->isHidden())return;
+        int to=i+step;
+        while(to>=0&&to<list->count()&&list->item(to)->isHidden())to+=step;
+        if(to<0||to>=list->count())return;
+        auto* item=list->takeItem(i);list->insertItem(to,item);list->setCurrentItem(item);
     });
     button("Duplicate",[list]{
         auto* item=list->currentItem();
-        if(item&&list->count()<max_pages)list->insertItem(list->currentRow()+1,item->clone());
+        if(item&&!item->isHidden()&&list->count()<max_pages)list->insertItem(list->currentRow()+1,item->clone());
     });
-    for(bool all:{true,false})button(all?"All":"None",[list,all]{
-        for(int i=0;i<list->count();++i)list->item(i)->setCheckState(all?Qt::Checked:Qt::Unchecked);
+    for(bool all:{true,false})button(all?(group.isEmpty()?"All loose tabs":"All book pages"):"None",[&,all]{
+        for(int i=0;i<list->count();++i){
+            auto* row=list->item(i);
+            row->setCheckState(all && belongs(row->data(Qt::UserRole).toInt())?Qt::Checked:Qt::Unchecked);
+        }
+    });
+    if(!group.isEmpty())button("Add from tabs…",[&]{
+        QStringList names;
+        QList<int> tabs;
+        for(int i=0;i<count();++i){
+            if(!page(i)->property("bookGroup").toString().isEmpty()||added.contains(i))continue;
+            names<<QString("%1 · %2").arg(i+1).arg(tabText(i));
+            tabs<<i;
+        }
+        if(names.isEmpty()){QMessageBox::information(&d,"Add a page","Open a standalone project first.");return;}
+        auto name=QInputDialog::getItem(&d,"Add from tabs","Choose a standalone project",names,0,false);
+        if(name.isEmpty())return;
+        int tab=tabs.at(names.indexOf(name));
+        if(!page(tab)->resolve_develop())return;
+        page(tab)->finish_typing();
+        added.insert(tab);
+        for(auto* combo:{master,alternate})
+            static_cast<QStandardItemModel*>(combo->model())->item(tab+1)->setEnabled(true);
+        for(int row=0;row<list->count();++row){
+            auto* item=list->item(row);
+            if(item->data(Qt::UserRole).toInt()!=tab)continue;
+            item->setCheckState(Qt::Checked);
+            list->setCurrentItem(item);
+            list->scrollToItem(item);
+            break;
+        }
     });
     layout->addLayout(tools);
     auto* footer=new QLineEdit(owner->property("bookFooter").toString());
@@ -406,13 +448,17 @@ void Workspace::pages_dialog(){
             list->addItem(item);
         }
         qDeleteAll(items);
-        master->setCurrentIndex(plan.value("master").toInt());
+        auto restoreMaster=[&](QComboBox* combo,int idx){
+            combo->setCurrentIndex(idx>0 && idx<=count() && belongs(idx-1)?idx:0);
+        };
+        restoreMaster(master,plan.value("master").toInt());
         scope->setCurrentIndex(plan.value("scope").toInt());
-        alternate->setCurrentIndex(plan.value("alternate").toInt());
+        restoreMaster(alternate,plan.value("alternate").toInt());
         footer->setText(plan.value("footer").toString());
         start->setValue(plan.value("start").toInt());
         for(int row=0;row<list->count();++row){
             auto* item=list->item(row);
+            if(!belongs(item->data(Qt::UserRole).toInt()))item->setCheckState(Qt::Unchecked);
             if(item->checkState()==Qt::Checked&&item->data(Qt::UserRole)!=master->currentData()&&item->data(Qt::UserRole)!=alternate->currentData()){
                 list->setCurrentRow(row);
                 break;
@@ -448,10 +494,47 @@ void Workspace::pages_dialog(){
     };
     auto order=[&]{
         std::vector<int> ids;
-        for(int i=0;i<list->count();++i)if(list->item(i)->checkState()==Qt::Checked && list->item(i)->data(Qt::UserRole)!=master->currentData() && list->item(i)->data(Qt::UserRole).toInt()!=other())
-            ids.push_back(list->item(i)->data(Qt::UserRole).toInt());
+        for(int row=0;row<list->count();++row){
+            auto* item=list->item(row);
+            int tab=item->data(Qt::UserRole).toInt();
+            if(!belongs(tab)&&!added.contains(tab))continue;
+            if(item->checkState()==Qt::Checked&&tab!=master->currentData().toInt()&&tab!=other())
+                ids.push_back(tab);
+        }
         return ids;
     };
+    button("Preview…",[&]{
+        const auto ids=order();
+        if(ids.empty()){QMessageBox::information(&d,"Preview","Select pages first.");return;}
+        QDialog preview(&d);
+        preview.setWindowTitle("Page order and masters");
+        QVBoxLayout panel(&preview);
+        QLabel title,art;
+        title.setTextFormat(Qt::PlainText);
+        art.setAlignment(Qt::AlignCenter);
+        art.setFixedSize(480,384);
+        panel.addWidget(&title);
+        panel.addWidget(&art);
+        panel.addWidget(new QLabel("Generated footers and print marks appear in the PDF."));
+        QHBoxLayout controls;
+        QPushButton back("Previous"),next("Next"),close("Done");
+        controls.addWidget(&back);controls.addWidget(&next);controls.addWidget(&close);
+        panel.addLayout(&controls);
+        int pos=0;
+        auto show=[&]{
+            int tab=ids.at(size_t(pos));
+            title.setText(QString("%1 / %2    %3%4").arg(pos+1).arg(ids.size())
+                .arg(tabText(tab),belongs(tab)?QString{}:QString("   ·   Added from tabs")));
+            art.setPixmap(artwork_preview(compose_page(tab,master->currentData().toInt(),
+                scope->currentIndex(),pos+1,int(ids.size()),start->value(),other()),600)
+                .scaled(art.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+            back.setEnabled(pos>0);next.setEnabled(pos+1<int(ids.size()));
+        };
+        connect(&back,&QPushButton::clicked,&preview,[&]{--pos;show();});
+        connect(&next,&QPushButton::clicked,&preview,[&]{++pos;show();});
+        connect(&close,&QPushButton::clicked,&preview,&QDialog::accept);
+        show();preview.exec();
+    });
     auto* publishButton=new QPushButton;
     auto update=[&]{
         QSignalBlocker guard(list);
@@ -475,7 +558,7 @@ void Workspace::pages_dialog(){
             auto* item=list->item(row);
             const int i=item->data(Qt::UserRole).toInt();
             if(i==source||i==other())item->setCheckState(Qt::Unchecked);
-            item->setHidden(i==source||i==other());
+            item->setHidden(i==source||i==other()||(!belongs(i)&&!added.contains(i)));
             if(item->isHidden())continue;
             auto label=item->text().section("     ",1);
             item->setText(QString("%1     %2").arg(++visible,2,10,QChar('0')).arg(label));
@@ -507,7 +590,20 @@ void Workspace::pages_dialog(){
     update();
     tools=new QHBoxLayout;tools->addWidget(summary,1);layout->addLayout(tools);
     button("Close",[&]{d.reject();});
+    auto confirmAdded=[&](const std::vector<int>& ids){
+        QStringList names;
+        for(int id:ids)if(!belongs(id))names<<tabText(id);
+        for(int id:{master->currentData().toInt(),other()})
+            if(id>=0&&!belongs(id))names<<("Master · "+tabText(id));
+        if(names.isEmpty())return true;
+        QMessageBox confirm(QMessageBox::Question,"Include standalone projects?",
+            "Additional artwork in this output:\n"+names.join("\n"),QMessageBox::Yes|QMessageBox::Cancel,&d);
+        confirm.setTextFormat(Qt::PlainText);
+        confirm.setDefaultButton(QMessageBox::Cancel);
+        return confirm.exec()==QMessageBox::Yes;
+    };
     auto checkPages=[&](const std::vector<int>& ids){
+        if(!confirmAdded(ids))return false;
         QStringList problems;
         int number=0;
         for(int i:ids){
@@ -589,7 +685,7 @@ void Workspace::pages_dialog(){
         if(ids.empty()||(!pdf&&ids.size()>max_pages)){
             QMessageBox::information(&d,"Pages","Choose at least one page. Editable books support up to 50 pages.");return;
         }
-        if(pdf&&!checkPages(ids))return;
+        if(!(pdf ? checkPages(ids) : confirmAdded(ids)))return;
         const QString original=owner->property("bookFile").toString();
         auto path=choose_output(&d,QString("%1 · %2 %3 · First page %4").arg(pdf?"Publish proof":"Save book")
             .arg(ids.size()).arg(ids.size()==1?"page":"pages").arg(tabText(ids.front())),
@@ -649,6 +745,7 @@ void Workspace::pages_dialog(){
                 w->setProperty("bookStart",start->value());
                 if(w->current_path_.empty()){
                     w->saved_revision_=w->doc_.revision;
+                    w->undo_.mark_saved(w->doc_.id);
                     w->refresh_panels();
                 }
             }
@@ -690,6 +787,25 @@ bool Workspace::book_test(const QString& file){
     // Exercise the same dispatch used by Explorer and prove the restored link is live.
     const int previous=count();
     if(!open_file(file)||count()!=previous+3||page(previous+2)->property("masterScope").toInt()!=2)return false;
+    bool isolated=false;
+    QTimer::singleShot(0,this,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!dialog)return;
+        for(auto* b:dialog->findChildren<QPushButton*>())if(b->text()=="All book pages"){
+            b->click();
+            auto* list=dialog->findChild<QListWidget*>();
+            int selected=0;
+            for(int row=0;row<list->count();++row){
+                auto* item=list->item(row);
+                if(item->checkState()==Qt::Checked)++selected;
+                if(item->data(Qt::UserRole).toInt()<previous && !item->isHidden())selected+=100;
+            }
+            isolated=selected==2;
+        }
+        dialog->reject();
+    });
+    pages_dialog();
+    if(!isolated)return false;
     auto& reopened=page(previous+2)->doc_;
     reopened.layers.at(reopened.root_layer_ids.back()).text.text_utf8="Issue {page}";
     auto first=compose_page(previous,previous+2,2,1,2,0);

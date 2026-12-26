@@ -2,6 +2,28 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 3
+
+### Publish one book at a time
+
+Open a book and choose **Pages → All book pages**. Other projects stay out of the page list. Choose **Add from tabs** to bring in a standalone project as a page or master. Confirm the additional artwork by name before saving or exporting. Selecting all book pages again deselects added pages. From a standalone project, **All loose tabs** selects standalone documents, including any blank tabs. Use **Preview** to step through the selected pages with their masters. Check generated footers and print marks in the exported proof.
+
+### Share searchable artwork
+
+**Export PDF for sharing** embeds the shaped outlines of eligible text clusters in Type 3 fonts with Unicode maps. Try searching and copying the original text in a PDF reader. This preserves the visual design without distributing the complete source fonts. Use fonts licensed for embedding. **Export outlined PDF** produces artwork without selectable text. PDF/X continues to use the existing press path.
+
+Rotated path lettering, incomplete layouts, nonmonotonic glyph runs and flattened effects may lose text search. Check every proof in its intended reader. A PDF can contain selectable text under another object. Remove confidential content from the document before sharing. Reading order and PDF/UA accessibility have not been certified.
+
+### Type, correct and revise
+
+In Bengali mode, try **ami bangla bhalobashi**. Tab keeps the completed **আমি বাংলা ভালোবাসি** when there is no candidate. Known spellings no longer offer an automatic literal approximation. Hindi accepts both **mahan** and **mahaan** for **महान**. Use My spellings for personal readings. Use **Fit safe** in an export warning to try fitting text inside the default print safety margin. Move the text anchor inward if the warning remains. Confirm the result against your actual press preset.
+
+Undo to the last saved history position clears the modified indicator. Redo or editing onto a new branch restores it when appropriate. Recovery revision numbers continue to advance. On compact workspaces **Preflight review** opens in a larger floating panel. Drag it back to dock it.
+
+### Design library
+
+The gallery has 28 starting designs, including Pottery class, Harvest rice, Night sky and Vinyl session. Search **Instagram** for the square Social format. Hover over a tile to check pixel dimensions. The vector browser distinguishes grouped results from individual entries. Rice harvest, Water lily, Hill railway, Pottery, Record player and Observatory each have ten editable variations. On unfilled paths, Path workshop opens on a stroke operation.
+
 ## 1.0.0 release candidate 2
 
 ### Recover interrupted work
@@ -165,7 +187,7 @@ Conversion is rule-based. Type lowercase words. In Bengali and Hindi use `aa`, `
 
 ## Creative suite
 
-**Studio → Vector library** (Ctrl+Alt+L) has 5,720 editable entries. The 56 pictograms and 144 original geometric variations are joined by 4,800 parametric designs, 500 Garland and Brocade frame variations and 220 variations across 22 illustrated families. Search for Manipur, wedding, शादी or বই. Clear Group variants to see all matches. These are generated families of artwork. Search the catalog, browse 48 previews at a time, choose ink, save favourites and double-click to insert. Frames fit the page. Other elements start centered on the canvas.
+**Studio → Vector library** (Ctrl+Alt+L) has 5,780 editable entries. The 56 pictograms and 144 original geometric variations are joined by 4,800 parametric designs, 500 Garland and Brocade frame variations and 280 variations across 28 illustrated families. Search for Manipur, wedding, शादी or বই. Clear Group variants to see all matches. These are generated families of artwork. Search the catalog, browse 48 previews at a time, choose ink, save favourites and double-click to insert. Frames fit the page. Other elements start centered on the canvas.
 
 **Studio → Bézier inspector** (Ctrl+Alt+J) edits path segments in local pixel coordinates. Select a segment, adjust endpoints and cubic controls, split at the midpoint, or convert between a straight line and a cubic. The isolated preview shows one path at a time. Apply records the layer edit in one undo step.
 
@@ -181,7 +203,7 @@ Conversion is rule-based. Type lowercase words. In Bengali and Hindi use `aa`, `
 
 **Studio → Brand kits** (Ctrl+Alt+B) stores named sets on this computer. Choose from 300 new six-colour palettes or 100 starter combinations of type sizes, colour and a generated symbol. The starter symbol remains available after saving a personal kit. A logo from My assets takes precedence. To customize a kit, click any of the six swatches to edit it and choose local font files, sizes and ink positions for Heading and Body. Save a logo layer under My assets to make it available in the logo menu. Save kit stores the colours and links to the local fonts and logo. Choose Use palette, Insert logo or apply a role to a selected text layer. Changing a kit does not restyle earlier artwork automatically.
 
-**Pages** opens the thumbnail organizer. Each row identifies an open tab. Tick pages, drag rows to reorder or duplicate a row for the output. Set an optional footer and a starting page number. Zero disables numbering. Publish PDF writes a multipage proof. Save book writes independent OGD snapshots in an .ogbook archive, preserving page order and footer settings. Books support up to 50 pages and 256 MiB of combined page files and archive size. File → Open editable book restores the pages as separate editable copies and selects that book’s pages by default in the organizer. Use Pages → Save book again to capture edits. Saving a book leaves individual OGD files untouched. Pages without separate project paths are marked saved. Fonts and local brand kits are not bundled. Proof footers overlay the bottom of the artwork. Leave clearance for them.
+**Pages** opens the thumbnail organizer. Each row identifies a tab available to the current book or standalone workspace. Tick pages, drag rows to reorder or duplicate a row for the output. Set an optional footer and a starting page number. Zero disables numbering. Publish PDF writes a multipage proof. Save book writes independent OGD snapshots in an .ogbook archive, preserving page order and footer settings. Books support up to 50 pages and 256 MiB of combined page files and archive size. File → Open editable book restores the pages as separate editable copies and selects that book’s pages by default in the organizer. Use Pages → Save book again to capture edits. Saving a book leaves individual OGD files untouched. Pages without separate project paths are marked saved. Fonts and local brand kits are not bundled. Proof footers overlay the bottom of the artwork. Leave clearance for them.
 
 **Linked masters** — Use File → New transparent master and add a logo, rule or text. Open Pages and pick that tab under Linked master. Apply it to all pages, skip the cover or select odd or even output positions. The master fits centrally at a uniform scale above the artwork. Text tokens `{page}` and `{pages}` follow the selected output order. With footer numbering off, the first token starts at 1. The master itself is excluded. Check the composite thumbnails in Pages. Individual canvas tabs show the editable originals.
 

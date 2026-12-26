@@ -1,0 +1,10 @@
+# RC3 acceptance exercises
+
+Use disposable copies and a fresh profile. Do not use client material. Run the release test suite before distribution. Record application commit, OS, display scale, keyboard, fonts, PDF reader, task time and any help required.
+
+1. Leave an empty project and a social post open, then open a four-page book with two masters. Choose None, All book pages, Preview and Preflight. Require exactly four pages and the expected masters. Add the post explicitly, reject confirmation and check that no file changed. Add a standalone master, confirm its name and inspect its fields. Open another book alongside the first and check isolation in both directions.
+2. Enter **mei** and Tab in Meitei Mayek. Switch to Bengali and enter **ami bangla bhalobashi** and Tab, then try **mera bharat mahan** in Hindi. Compare with **ꯃꯩꯇꯩ**, **আমি বাংলা ভালোবাসি** and **मेरा भारत महान**. Verify correction, undo and paste with native input methods.
+3. Use English and all three scripts in one document. Reopen the project. Export sharing and outlined copies. Search, copy and visually compare each page. With Poppler, run `pdftotext file.pdf -` and `pdffonts file.pdf`. Check a flattened layer and text on a path separately. Inspect the PDF/X proof independently.
+4. Apply and undo a mask, then close. Repeat with a vector warp. Verify there is no save prompt at the saved position. Check redo, branching and failed saves. Interrupt a disposable unsaved typing session and verify recovery separately.
+5. At 1366 × 768 and Windows scaling of 125% and 150%, search Instagram, review print findings, fit Hindi text at an edge and preview the book. Check controls with keyboard navigation and a screen reader.
+6. Before broad deployment run moderated trials with four newcomers, two fluent writers per script and two prepress operators. Aim for zero unnoticed substitutions, no unrelated pages, and at least 10 of 12 completing save and export unassisted. Record misses separately. Obtain physical output proofs and external PDF/X validation for production use.
