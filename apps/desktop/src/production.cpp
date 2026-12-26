@@ -92,7 +92,7 @@ void MainWindow::show_catalogue(){
     auto* heading=new QLabel("Template gallery");
     heading->setStyleSheet("font-size:21px;font-weight:600");
     form.addRow(heading);
-    form.addRow(new QLabel("10 customisable formats and 4 original layouts with fixed colours. All layers are editable."));
+    form.addRow(new QLabel("10 customisable formats and 7 ready-made designs. All layers are editable."));
     form.addRow("Colourway",&mood);form.addRow("Artwork",&style);form.addRow(&search);
     QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
     list.setResizeMode(QListView::Adjust);list.setIconSize({158,156});list.setGridSize({181,198});

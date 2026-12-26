@@ -134,6 +134,17 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing,int
     preview.setAccessibleName("Live page preview");
     textLayout.addWidget(&preview);
     QPlainTextEdit content; load_ink(content,text);
+    // The page preview carries the artwork colours. Keep the editing surface
+    // readable in either theme without modifying the stored character runs.
+    auto readable=[&content]{
+        QTextEdit::ExtraSelection overlay;
+        overlay.cursor=QTextCursor(content.document());
+        overlay.cursor.select(QTextCursor::Document);
+        overlay.format.setForeground(content.palette().color(QPalette::Text));
+        content.setExtraSelections({overlay});
+    };
+    connect(&content,&QPlainTextEdit::textChanged,&content,readable);
+    readable();
     content.setPlaceholderText("Type your message");
     content.setMinimumSize(365,120);
     QDoubleSpinBox size, spacing;

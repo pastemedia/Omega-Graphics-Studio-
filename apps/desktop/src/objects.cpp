@@ -326,7 +326,7 @@ void MainWindow::build_context(){
     typing_language_->addItems({"System keyboard","Meitei Mayek","Bengali","Hindi"});
     typing_language_->setToolTip("Choose a typing language, then click the page. F6 cycles languages while typing.");
     context_->addWidget(typing_language_);
-    context_->addAction("Done",this,&MainWindow::finish_typing);
+    context_->addAction("Done",this,&MainWindow::finish_typing)->setObjectName("finishTyping");
     auto* writing=new QPushButton("Writing…");
     writing->setToolTip("Ctrl+E · Colour, fit, convert selection and spelling");
     writing->setFocusPolicy(Qt::NoFocus);
@@ -424,7 +424,11 @@ void MainWindow::update_context(){
             if(!enabled&&i==0)field->setValue(new_type_size_);
             if(enabled)field->setValue(i==0?l->text.font_size_px:i==1?l->text.tracking_em:l->text.leading_multiplier);
         }
-        if(enabled)hint.clear();
+        bool editing=canvas_->findChild<QWidget*>("canvasText")!=nullptr;
+        if(auto* done=context_->findChild<QAction*>("finishTyping"))done->setEnabled(editing);
+        if(auto* writing=context_->findChild<QPushButton*>("writingTools"))writing->setEnabled(editing);
+        if(editing)hint="Editing  ·  F6 language  ·  Esc cancel";
+        else if(enabled)hint="Selected  ·  Click text to type";
     }
     for(auto* action:context_->actions()){
         auto tag=action->property("section");

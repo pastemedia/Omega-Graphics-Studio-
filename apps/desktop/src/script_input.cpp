@@ -760,6 +760,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     update_context();
     canvas_->editing_text=hit;
     auto* field=new CanvasText(canvas_,typing_language_);
+    update_context();
     field->style=text;
     load_ink(*field,text);
     auto place=[this,field,point,factor=scale/canvas_->zoom()]{
@@ -803,7 +804,6 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     connect(field,&QPlainTextEdit::textChanged,field,[field,place]{
         QTimer::singleShot(0,field,place);
     });
-    field->place=place;
     auto* watch=new QTimer(field);
     connect(watch,&QTimer::timeout,field,[this,field,point,place,last=canvas_->canvas_position(point),
             zoom=canvas_->zoom(),size=canvas_->size()]()mutable{
@@ -812,7 +812,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     });
     watch->start(35);
     if(hit)field->openLayout=[this,hit]{if(doc_.find_layer(*hit))edit_type({},hit);};
-    field->fitText=[this,field,place,hit]{
+    field->fitText=[this,field,hit]{
         auto candidate=field->style;
         store_ink(*field,candidate);
         auto world=hit?doc_.layers.at(*hit).common.transform:Transform2d{};
@@ -830,7 +830,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
             if(fits(mid))lo=mid;else hi=mid;
         }
         field->style.font_size_px=std::max(1.,std::floor(lo));
-        field->dirty=true;place();
+        field->dirty=true;field->place();
     };
     auto apply=[field](doc::Layer& target){
         target.common.kind=doc::LayerKind::Text;
@@ -841,7 +841,12 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     auto draftPath=recovery_.root_dir()/uuid_to_string(doc_.id)/"typing.ogd";
     auto* draft=new QTimer(field);
     draft->setSingleShot(true);
-    connect(field,&QPlainTextEdit::textChanged,field,[field,draft]{field->dirty=true;if(!draft->isActive())draft->start(500);});
+    auto changed=[field,draft]{
+        field->dirty=true;
+        if(!draft->isActive())draft->start(500);
+    };
+    connect(field,&QPlainTextEdit::textChanged,field,changed);
+    field->place=[place,changed]{place();changed();};
     connect(draft,&QTimer::timeout,field,[this,field,hit,apply,draftPath,id=doc_.id]{
         if(doc_.id!=id||field->isHidden())return;
         if(field->toPlainText().trimmed().isEmpty()){
