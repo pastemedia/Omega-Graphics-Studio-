@@ -9,6 +9,8 @@
 #include "src/workspace.hpp"
 
 #include <QApplication>
+#include <QDialogButtonBox>
+#include <QDialog>
 #include <QLockFile>
 #include <QUuid>
 #include <QDir>
@@ -77,17 +79,18 @@ int main(int argc, char** argv) {
             if(!claim.tryLock())continue;
             omega::recovery::SessionRecoveryManager previous(profile.filePath(name).toStdU16String());
             for(const auto& session:previous.scan_incomplete_sessions()){
-                auto stamp=QFileInfo(QString::fromStdU16String(session.checkpoint_path.u16string())).lastModified();
                 auto legacy=QFileInfo(QString::fromStdU16String(session.wal_path.u16string())).size()>0;
-                auto recovered=previous.recover_session(session);
+                bool fallback=false;
+                auto recovered=previous.recover_session(session,&fallback);
                 std::error_code ec;
                 auto path=session.session_dir/"typing.ogd";
                 std::optional<omega::doc::Document> draft;
                 QString preview;
-                if(std::filesystem::exists(path,ec)){
+                if(std::filesystem::is_regular_file(std::filesystem::symlink_status(path,ec))){
                     auto candidate=omega::formats::load_ogd(path);
                     if(candidate&&candidate.value().id==session.document_id&&
-                       (!recovered||candidate.value().revision==recovered.value().revision)){
+                       candidate.value().validate_invariants()&&(!recovered||candidate.value().revision==recovered.value().revision||
+                        (fallback&&candidate.value().revision==session.checkpoint_revision))){
                         draft=std::move(candidate.value());
                         for(auto& [id,layer]:draft->layers){
                             if(layer.common.kind!=omega::doc::LayerKind::Text)continue;
@@ -100,27 +103,77 @@ int main(int argc, char** argv) {
                         if(preview.isEmpty())preview="Text formatting changes";
                     }
                 }
-                if(!draft&&recovered&&!legacy&&session.title=="Untitled"&&session.original_ogd_path.empty()&&recovered.value().layers.empty()&&recovered.value().revision==session.checkpoint_revision){
+                if(!draft&&recovered&&!fallback&&!legacy&&session.previous_path.empty()&&
+                   session.title=="Untitled"&&session.original_ogd_path.empty()&&
+                   recovered.value().layers.empty()&&recovered.value().revision==0&&
+                   recovered.value().guides.empty()&&recovered.value().artboards.size()<=1){
                     (void)previous.end_session_clean(session.document_id);continue;
                 }
-                QString question=QString("Recover “%1” in a new tab?\nLast checkpoint %2\nUndo history starts fresh.")
-                    .arg(session.original_ogd_path.empty()?QString::fromStdString(session.title):QString::fromStdU16String(session.original_ogd_path.filename().u16string()),stamp.toString(Qt::ISODate));
-                if(legacy)question+="\nOlder recovery logs may omit recent edits or images. Check all layers.";
-                if(draft){
-                    QMessageBox box(QMessageBox::Question,"Recover Session",question+"\nUnfinished text · "+preview,QMessageBox::Cancel);
-                    box.setTextFormat(Qt::PlainText);
-                    auto* use=box.addButton("Include draft",QMessageBox::AcceptRole);
-                    auto* base=box.addButton("Last committed",QMessageBox::ActionRole);
-                    base->setEnabled(bool(recovered));
-                    box.setDefaultButton(use);
-                    box.exec();
-                    if(box.clickedButton()==use)recovered=std::move(*draft);
-                    else if(box.clickedButton()!=base)continue;
-                }else if(QMessageBox::question(nullptr,"Recover Session",question)!=QMessageBox::Yes)continue;
-                if(!recovered){QMessageBox::warning(nullptr,"Recovery","Cannot read the checkpoint. The original was kept.");continue;}
-                auto next=std::move(recovered.value());
+                if(!draft&&!recovered){
+                    QMessageBox::warning(nullptr,"Recovery","No readable checkpoint was found. The recovery folder was kept.\n"+
+                        QString::fromStdU16String(session.session_dir.u16string()));
+                    continue;
+                }
+                QDialog dialog;
+                dialog.setWindowTitle("Recover artwork");
+                QVBoxLayout body(&dialog);
+                body.setContentsMargins(22,18,22,18);body.setSpacing(12);
+                auto addText=[&](QString text){
+                    auto* label=new QLabel(text);
+                    label->setTextFormat(Qt::PlainText);label->setWordWrap(true);
+                    label->setFixedWidth(420);body.addWidget(label);return label;
+                };
+                const auto& initial=draft?*draft:recovered.value();
+                auto* nameLabel=addText(session.original_ogd_path.empty()?QString::fromStdString(initial.title):
+                    QString::fromStdU16String(session.original_ogd_path.filename().u16string()));
+                auto font=nameLabel->font();font.setBold(true);font.setPointSize(14);nameLabel->setFont(font);
+                if(fallback)addText("The newest checkpoint is unreadable. An earlier copy is available. Recent edits may be missing.");
+                if(legacy)addText("Older recovery logs can omit edits or images. Check all layers.");
+                QComboBox versions;
+                versions.setAccessibleName("Recovery version");
+                if(draft)versions.addItem("Unfinished typing",0);
+                if(recovered)versions.addItem(fallback?"Earlier checkpoint":"Last committed edit",1);
+                if(!fallback&&recovered&&!session.previous_path.empty())versions.addItem("Previous checkpoint",2);
+                body.addWidget(&versions);
+                QLabel artwork;artwork.setAlignment(Qt::AlignCenter);artwork.setFixedSize(420,206);
+                artwork.setStyleSheet("background:#20252e;border-radius:6px");body.addWidget(&artwork);
+                auto* details=addText({});
+                addText("Opens an unsaved copy with fresh undo history. Save it under a new name. Later keeps this recovery for next time.");
+                QDialogButtonBox buttons;
+                auto* restore=buttons.addButton("Recover copy",QDialogButtonBox::AcceptRole);
+                buttons.addButton("Later",QDialogButtonBox::RejectRole);body.addWidget(&buttons);
+                restore->setDefault(true);
+                QObject::connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+                QObject::connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+                std::optional<omega::doc::Document> older;
+                omega::doc::Document* selected=nullptr;
+                auto select=[&]{
+                    const int index=versions.currentData().toInt();
+                    if(index==2&&!older){
+                        auto copy=omega::formats::load_ogd(session.previous_path);
+                        if(copy&&copy.value().id==session.document_id&&copy.value().validate_invariants())
+                            older=std::move(copy.value());
+                    }
+                    selected=index==0?&*draft:index==1?&recovered.value():older?&*older:nullptr;
+                    restore->setEnabled(selected!=nullptr);
+                    artwork.clear();
+                    if(!selected){details->setText("This copy is unreadable. Choose another version.");return;}
+                    restore->setText(index==2||(draft&&index!=0)?"Recover and keep newer":"Recover copy");
+                    auto file=index==0?path:(fallback||index==2)?session.previous_path:session.checkpoint_path;
+                    auto time=QFileInfo(QString::fromStdU16String(file.u16string())).lastModified();
+                    auto image=omega::ui::artwork_preview(*selected,410);
+                    artwork.setPixmap(image.scaled(400,194,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+                    details->setText(QString("%1   ·   Revision %2   ·   Layers %3").arg(time.toString("dd MMM yyyy  HH:mm:ss"))
+                        .arg(selected->revision).arg(selected->layers.size())+(index==0?"\n"+preview:QString()));
+                };
+                QObject::connect(&versions,&QComboBox::currentIndexChanged,&dialog,select);
+                select();
+                if(dialog.exec()!=QDialog::Accepted||!selected)continue;
+                auto next=std::move(*selected);
                 next.id=omega::generate_uuid_v4();
-                if(recovery.begin_session(next))(void)previous.end_session_clean(session.document_id);
+                // Opening an older state must never discard a newer edit or typing draft.
+                const bool keepNewer=versions.currentData().toInt()==2||(draft&&versions.currentData().toInt()!=0);
+                if(recovery.begin_session(next)&&!keepNewer)(void)previous.end_session_clean(session.document_id);
                 if(recovered_session)additional.push_back(std::move(next));
                 else doc=std::move(next);
                 recovered_session=true;

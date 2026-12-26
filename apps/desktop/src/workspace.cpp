@@ -24,6 +24,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QSaveFile>
+#include "output_guard.hpp"
 #include <QScreen>
 #include <QResizeEvent>
 #include <QShortcut>
@@ -61,7 +62,7 @@ void Workspace::welcome(){
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC1");
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC2");
     brand->setObjectName("eyebrow");
     layout->addWidget(brand);
     int action=0;
@@ -676,6 +677,8 @@ static void extend_background(doc::Document& d,const prepress::BleedMargins& ble
 bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled,int alternate) {
     if(cancelled)*cancelled=false;
     try {
+        OutputGuard target(file);
+        if(!target.valid()||order.empty())return false;
         QPDF book;
         book.emptyPDF();
         std::map<std::string,std::vector<uint8_t>> press;
@@ -760,16 +763,14 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
                 if(review.clickedButton()!=proceed){if(cancelled)*cancelled=true;return false;}
             }
             auto zip=formats::build_zip_bytes(press);
-            return zip&&formats::atomic_write_file(file.toStdU16String(),zip.value()).ok();
+            return zip&&target.write(zip.value());
         }
         QPDFWriter writer(book);
         writer.setMinimumPDFVersion("1.6");
         writer.setOutputMemory();
         writer.write();
         auto bytes=writer.getBufferSharedPointer();
-        QSaveFile out(file);
-        const auto n=qint64(bytes->getSize());
-        return out.open(QIODevice::WriteOnly) && out.write(reinterpret_cast<const char*>(bytes->getBuffer()),n)==n && out.commit();
+        return target.write({bytes->getBuffer(),bytes->getSize()});
     }catch(const std::exception&){return false;}
 }
 

@@ -540,7 +540,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC1\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC2\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1736,6 +1736,18 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     },[]{return true;});
     QFile originalFile(guardFile);
     if(failed||!originalFile.open(QIODevice::ReadOnly)||originalFile.readAll()!="original")return false;
+    originalFile.close();
+    const auto originalTime=QFileInfo(guardFile).lastModified();
+    auto replaced=staged_output(this,guardFile,[&](const auto& stage)->Result<void>{
+        if(!write(guardPath,"external"))return Error{ErrorCode::IoError,"Fixture failed"};
+        QFile outside(guardFile);
+        if(!outside.open(QIODevice::ReadWrite))return Error{ErrorCode::IoError,"Fixture unavailable"};
+        outside.setFileTime(originalTime,QFileDevice::FileModificationTime);
+        outside.close();
+        return write(stage,"exported");
+    },[]{return true;});
+    if(replaced||replaced.error().code!=ErrorCode::StaleRevision||
+       !originalFile.open(QIODevice::ReadOnly)||originalFile.readAll()!="external")return false;
     originalFile.close();
     start_art(0);
     {

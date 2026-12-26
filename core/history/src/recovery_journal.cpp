@@ -113,9 +113,8 @@ Result<std::vector<WalRecord>> RecoveryJournal::read_valid_records() const {
 
 Result<void> RecoveryJournal::checkpoint_and_truncate() {
     std::error_code ec;
-    if (std::filesystem::exists(path_, ec)) {
-        std::filesystem::remove(path_, ec);
-    }
+    std::filesystem::remove(path_, ec);
+    if(ec)return Error{ErrorCode::IoError,"Could not clear the recovery journal"};
     return {};
 }
 
