@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/foundation/hash.hpp"
 #include <zlib.h>
+#include <limits>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -138,7 +139,7 @@ std::array<uint8_t, 32> sha256_bytes(std::span<const uint8_t> data) {
     // Keep the portable implementation for small inputs and unavailable providers.
     if (data.size() >= 4096) {
 #if defined(_WIN32)
-        if (data.size() <= MAXULONG) {
+        if (data.size() <= (std::numeric_limits<ULONG>::max)()) {
             BCRYPT_ALG_HANDLE algorithm = nullptr;
             if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
                 std::array<uint8_t, 32> digest{};

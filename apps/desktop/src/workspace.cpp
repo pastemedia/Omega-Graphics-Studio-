@@ -83,9 +83,12 @@ void Workspace::welcome(){
     auto* choices=new QHBoxLayout;
     choices->setSpacing(12);
     layout->addLayout(choices);
-    auto card=[&](QString label,int id,const doc::Document& doc,QColor bg){
+    const bool narrow=d.width()<690;
+    auto card=[&](QString label,QString shortLabel,int id,const doc::Document& doc,QColor bg){
         auto* b=new QToolButton;
-        b->setText(label);
+        b->setText(narrow?shortLabel:label);
+        b->setAccessibleName(label);
+        b->setToolTip(label);
         b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
         QPixmap art(204,92);
         art.fill(bg);
@@ -98,10 +101,10 @@ void Workspace::welcome(){
         connect(b,&QToolButton::clicked,&d,[&,id]{action=id;d.accept();});
         choices->addWidget(b,1);
     };
-    card("Template gallery",2,catalogue_art(7,7,2),QColor("#e5ddfe"));
-    card("Edit a landscape",3,studio_art(0),QColor("#ffedc9"));
-    card("Bilingual poster",7,catalogue_art(20,0,0),QColor("#c9d6ff"));
-    card("Handloom market",8,catalogue_art(18,0,0),QColor("#f4c6b4"));
+    card("Template gallery","Templates",2,catalogue_art(7,7,2),QColor("#e5ddfe"));
+    card("Edit a landscape","Landscape",3,studio_art(0),QColor("#ffedc9"));
+    card("Bilingual poster","Book fair",7,catalogue_art(20,0,0),QColor("#c9d6ff"));
+    card("Handloom market","Market",8,catalogue_art(18,0,0),QColor("#f4c6b4"));
     auto* bar=new QHBoxLayout;
     layout->addLayout(bar);
     QComboBox group;
@@ -110,6 +113,7 @@ void Workspace::welcome(){
     bar->addWidget(&group);
     QLineEdit search;
     search.setAccessibleName("Search projects");
+    search.setMinimumWidth(50);
     search.setPlaceholderText("Search files and folders");
     search.setClearButtonEnabled(true);
     bar->addWidget(&search,1);
@@ -138,6 +142,7 @@ void Workspace::welcome(){
     button(bottom,"Learn   F1",6);
     button(bottom,"Workspace",0);
     QPushButton resume("Open selected");
+    if(narrow)resume.setText("Open");
     resume.setObjectName("primary");
     resume.setAutoDefault(false);
     bottom->addWidget(&resume);
@@ -186,7 +191,7 @@ void Workspace::welcome(){
         resume.setVisible(populated);
         status();
         if(!populated){
-            info.setText("Open an OGD project or an OGBOOK publication. Recent files will appear here.");
+            info.setText(narrow?"Open a project or book to start your recent list.":"Open an OGD project or an OGBOOK publication. Recent files will appear here.");
             d.resize(d.width(),328);
         }
     };
