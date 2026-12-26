@@ -4,7 +4,7 @@
 ; Zero network dependency; Ghostscript (AGPL-3.0-or-later) is NOT bundled (see ADR-001).
 
 #define AppName "Omega Graphics Studio"
-#define AppVersion "1.0.0-rc.5"
+#define AppVersion "1.0.0-rc.6"
 #define AppPublisher "Omega Graphics Studio Contributors"
 #define AppURL "https://github.com/pastemedia/Omega-Graphics-Studio-"
 #define AppExeName "omega-desktop.exe"
@@ -34,8 +34,8 @@ Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppExeName}
-#ifdef SignToolCmd
-SignTool=omega_sign {#SignToolCmd}
+#ifdef OmegaSignedBuild
+SignTool=omega_sign
 SignedUninstaller=yes
 #endif
 

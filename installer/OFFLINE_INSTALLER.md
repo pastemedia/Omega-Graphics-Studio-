@@ -22,16 +22,20 @@ pwsh -File installer\stage-windows.ps1
 iscc installer\omega_graphics_studio.iss
 ```
 
-To enable Authenticode signing in release CI:
+## Signed build and scaling rehearsal
+
+After staging, use a dedicated trusted Windows build agent and a fresh user profile with an authorised code-signing certificate in CurrentUser/My. Keep SignTool from the Windows SDK on PATH. The following invocation signs the staged CLI and editor, compiles and verifies the installer and uninstaller, and exercises the installed application at three Qt scale factors. Timestamping needs network access during signing. Do not expose signing keys to untrusted pull requests.
 
 ```powershell
-iscc /DSignToolCmd="/fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f cert.pfx $f" installer\omega_graphics_studio.iss
+pwsh -File installer\test-install.ps1 -SigningThumbprint $env:OMEGA_SIGNING_THUMBPRINT -TestDisplayScales
 ```
+
+Omit the thumbprint option for unsigned QA. An offscreen scale test cannot verify monitor switching, screen readers, keyboard navigation or the physical size of controls. Test those on Windows separately.
 
 ## Offline VM Acceptance Checklist
 
 1. Disconnect network adapter in a clean Windows 10/11 x64 VM.
-2. Run `OmegaGraphicsStudio-1.0.0-rc.5-win-x64-offline.exe`.
+2. Run `OmegaGraphicsStudio-1.0.0-rc.6-win-x64-offline.exe`.
 3. Launch from Start Menu, create a document from a print preset (e.g., `Offset A4 Flyer`), run **Preflight**, and export `.ogd`, `.png`, `.ora`, and PDF/X-4.
 4. Verify Open With opens .ogd and .ogbook files and preserves existing defaults.
 5. Uninstall via Windows Settings and confirm registry entries and application binaries are cleanly removed.

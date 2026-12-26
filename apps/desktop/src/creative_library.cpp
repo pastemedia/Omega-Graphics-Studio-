@@ -6,6 +6,9 @@
 #include "editions.hpp"
 #include "safe_output.hpp"
 #include "main_window.hpp"
+#include "workspace.hpp"
+#include <QCheckBox>
+#include <QGridLayout>
 #include "studio_art.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include "omega/typography/text_layout.hpp"
@@ -74,6 +77,179 @@ public:
 bool supported(const QString& file) {
     return QStringList{"png","jpg","jpeg","bmp","webp"}.contains(QFileInfo(file).suffix().toLower());
 }
+}
+
+void Workspace::sync_campaign(){
+    auto* source=page(currentIndex());
+    auto group=[](const auto& d){
+        auto* id=d.extra_metadata.find("campaignGroup");
+        return id&&id->is_string()?id->as_string():std::string{};
+    };
+    const auto key=group(source->doc_);
+    if(key.empty()){
+        QMessageBox::information(this,"Sync campaign","Choose Campaign sets in the template gallery, then Open linked set. Open saved layouts together to resume syncing.");
+        return;
+    }
+    const auto book=source->property("bookGroup");
+    std::vector<MainWindow*> targets;
+    for(int i=0;i<count();++i){
+        auto* w=page(i);
+        if(group(w->doc_)!=key||w->property("bookGroup")!=book)continue;
+        if(!w->resolve_develop())return;
+        w->finish_typing();
+        targets.push_back(w);
+    }
+    if(targets.size()>12){
+        QMessageBox::information(this,"Sync campaign","Keep up to 12 linked layouts open for preview.");return;
+    }
+    QDialog dialog(source);
+    dialog.setWindowTitle("Sync campaign");
+    QVBoxLayout body(&dialog);
+    auto* title=new QLabel("Linked layouts");
+    title->setStyleSheet("font-size:20px;font-weight:600");
+    body.addWidget(title);
+    body.addWidget(new QLabel("Copy from "+tabText(currentIndex())+" to checked layouts. Uncheck fields to keep local edits."));
+    QFormLayout form;
+    const char* fields[]={"headline","category","details"};
+    const char* labels[]={"Headline","Category","Details"};
+    auto field=[&](const doc::Layer& l){
+        auto* v=l.common.extra_metadata.find("campaignField");
+        if(v&&v->is_string()&&l.common.kind==doc::LayerKind::Text)
+            for(int j=0;j<3;++j)if(v->as_string()==fields[j])return j;
+        return -1;
+    };
+    QLineEdit values[3];
+    QCheckBox copy[3];
+    for(int j=0;j<3;++j){
+        copy[j].setText(labels[j]);values[j].setAccessibleName(labels[j]);
+        values[j].setObjectName(fields[j]);
+        for(auto id:source->doc_.root_layer_ids){
+            const auto& l=source->doc_.layers.at(id);
+            if(field(l)==j)values[j].setText(QString::fromStdString(l.text.text_utf8));
+        }
+        copy[j].setChecked(!values[j].text().isEmpty());
+        form.addRow(&copy[j],&values[j]);
+    }
+    QComboBox brand;
+    auto kits=QJsonDocument::fromJson(QByteArray::fromStdString(settings_.get_preference("studio.brandkits"))).object();
+    brand.addItem("Keep layout colours");
+    brand.setToolTip("Uses kit swatches 1 for text, 2 and 3 for accents, and 6 for paper.");
+    for(auto name:kits.keys()){
+        auto colors=kits[name].toObject()["colors"].toArray();
+        if(colors.size()==6&&std::all_of(colors.begin(),colors.end(),[](auto v){return QColor(v.toString()).isValid();}))
+            brand.addItem(name,colors);
+    }
+    form.addRow("Brand palette",&brand);
+    QCheckBox fit("Fit changed text to the page width");
+    fit.setChecked(true);form.addRow(&fit);
+    body.addLayout(&form);
+    QScrollArea scroll;
+    scroll.setWidgetResizable(true);scroll.setMinimumSize(600,240);
+    auto* panel=new QWidget;
+    auto* grid=new QGridLayout(panel);
+    scroll.setWidget(panel);body.addWidget(&scroll);
+    std::vector<QCheckBox*> enabled;
+    std::vector<QLabel*> pictures;
+    for(auto* w:targets){
+        int n=int(enabled.size());
+        auto* check=new QCheckBox(tabText(indexOf(w)));
+        check->setChecked(true);
+        auto* preview=new QLabel;
+        preview->setAlignment(Qt::AlignCenter);preview->setFixedSize(176,170);
+        grid->addWidget(preview,2*(n/3),n%3,Qt::AlignCenter);
+        grid->addWidget(check,2*(n/3)+1,n%3);
+        enabled.push_back(check);pictures.push_back(preview);
+    }
+    QLabel status;
+    status.setWordWrap(true);status.setTextFormat(Qt::PlainText);
+    body.addWidget(&status);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    auto* apply=buttons.button(QDialogButtonBox::Ok);
+    body.addWidget(&buttons);
+    std::vector<std::vector<doc::Layer>> changes(targets.size());
+    auto refresh=[&]{
+        int affected=0,skipped=0,fitted=0;
+        bool invalid=false;
+        const auto palette=brand.currentData().toJsonArray();
+        for(size_t i=0;i<targets.size();++i){
+            auto draft=targets[i]->doc_.snapshot();
+            changes[i].clear();
+            if(enabled[i]->isChecked())for(auto id:draft.root_layer_ids){
+                auto& l=draft.layers.at(id);
+                if(l.common.lock_flags!=doc::LockNone||!l.common.visible){++skipped;continue;}
+                int j=field(l);
+                bool changed=false;
+                if(j>=0){
+                    auto& text=l.text;
+                    if(copy[j].isChecked()&&text.text_utf8!=values[j].text().toStdString()){
+                        if(values[j].text().trimmed().isEmpty()){invalid=true;continue;}
+                        text.text_utf8=values[j].text().toStdString();
+                        text.inks.clear();changed=true;
+                        auto b=object_box(draft,l);
+                        const double width=double(draft.pixel_dimensions.width);
+                        const double available=width*.94-b.x;
+                        if(fit.isChecked()&&b.w>available&&available>0){
+                            text.font_size_px=std::max(std::min(text.font_size_px,24.),
+                                text.font_size_px*available*.98/b.w);
+                            b=object_box(draft,l);++fitted;
+                        }
+                        if(b.w<=0||b.x<0||b.y<0||b.x+b.w>width||
+                           b.y+b.h>double(draft.pixel_dimensions.height))invalid=true;
+                    }
+                    if(!palette.isEmpty()){
+                        text.fill_color=colour(QColor(palette[0].toString()));
+                        text.inks.clear();changed=true;
+                    }
+                }else if(!palette.isEmpty()&&l.common.kind==doc::LayerKind::Vector){
+                    auto* roles=l.common.extra_metadata.find("campaignPaint");
+                    if(!roles||!roles->is_string())continue;
+                    const auto& map=roles->as_string();
+                    if(map.size()!=l.vector.paths.size()){++skipped;continue;}
+                    for(size_t k=0;k<map.size();++k){
+                        auto& fill=l.vector.paths[k].fill;
+                        if(!fill||map[k]<'0'||map[k]>'5')continue;
+                        fill->color=colour(QColor(palette[map[k]-'0'].toString()));changed=true;
+                    }
+                    if(changed)l.vector.raw_svg.clear();
+                }
+                if(changed)changes[i].push_back(l.snapshot());
+            }
+            if(!changes[i].empty())++affected;
+            pictures[i]->setPixmap(artwork_preview(draft,200).scaled(176,170,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        }
+        apply->setEnabled(!invalid&&affected>0);
+        apply->setText(QString("Update %1 layouts").arg(affected));
+        status.setText(invalid?"Text is empty or outside a page. Shorten it, enable fitting or uncheck the affected layout.":
+            QString("%1 resized · %2 skipped · Replaced text uses a single ink. Check contrast. Undo once per layout.").arg(fitted).arg(skipped));
+    };
+    QTimer debounce;
+    debounce.setSingleShot(true);
+    auto schedule=[&]{apply->setEnabled(false);debounce.start(120);};
+    connect(&debounce,&QTimer::timeout,&dialog,refresh);
+    for(int j=0;j<3;++j){
+        connect(&values[j],&QLineEdit::textChanged,&dialog,schedule);
+        connect(&copy[j],&QCheckBox::toggled,&dialog,schedule);
+    }
+    for(auto* c:enabled)connect(c,&QCheckBox::toggled,&dialog,schedule);
+    connect(&fit,&QCheckBox::toggled,&dialog,schedule);
+    connect(&brand,&QComboBox::currentIndexChanged,&dialog,schedule);
+    connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    connect(&buttons,&QDialogButtonBox::accepted,&dialog,[&]{
+        for(size_t i=0;i<targets.size();++i){
+            if(changes[i].empty())continue;
+            auto* w=targets[i];
+            std::vector<std::unique_ptr<cmd::ICommand>> steps;
+            for(auto& l:changes[i])steps.push_back(std::make_unique<LayerEdit>(std::move(l),"Sync campaign"));
+            auto r=w->dispatcher_.dispatch(w->doc_,std::make_unique<cmd::TransactionCommand>("Sync campaign",std::move(steps)),false);
+            if(!r){
+                QMessageBox::warning(&dialog,"Sync stopped","Could not update "+tabText(indexOf(w))+". Check earlier tabs and undo separately if needed.");
+                dialog.reject();return;
+            }
+            w->refresh_panels();w->canvas_->update();
+        }
+        dialog.accept();
+    });
+    refresh();dialog.exec();
 }
 
 void MainWindow::build_type_panels(){

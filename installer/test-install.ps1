@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Run only on a disposable Windows build agent with a fresh user profile.
+param(
+    [ValidatePattern('^[A-Fa-f0-9]{40}$')][string]$SigningThumbprint,
+    [switch]$TestDisplayScales
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $output = "$root\build\installer"
@@ -10,9 +14,32 @@ if ((Test-Path $appId) -or (Test-Path "$key.Document") -or (Test-Path "$key.Book
     throw 'Refusing to modify an existing installation'
 }
 $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-& $compiler /Qp "$PSScriptRoot\omega_graphics_studio.iss"
+function Assert-OmegaSignature([string]$Path) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint -or
+        !$signature.TimeStamperCertificate) { throw "Invalid, unexpected or untimestamped signature on $Path" }
+}
+$options = @('/Qp')
+if ($PSBoundParameters.ContainsKey('SigningThumbprint')) {
+    if (!$SigningThumbprint) { throw 'A signing thumbprint is required' }
+    $certificate = Get-Item "Cert:\CurrentUser\My\$SigningThumbprint"
+    if (!$certificate.HasPrivateKey) { throw 'Signing key unavailable' }
+    $tool = (Get-Command signtool.exe -CommandType Application -ErrorAction Stop).Source
+    $sign = @('sign','/sha1',$SigningThumbprint,'/fd','SHA256','/tr','http://timestamp.digicert.com','/td','SHA256')
+    foreach ($binary in 'omega-cli.exe','omega-desktop.exe') {
+        $file = Join-Path "$root\build\win-msvc-x64\portable" $binary
+        & $tool @sign $file
+        if ($LASTEXITCODE) { throw "Signing failed for $binary" }
+        Assert-OmegaSignature $file
+    }
+    # Inno expands $q to a double quote and $f to the quoted output path.
+    $options += '/DOmegaSignedBuild=1'
+    $options += ('/Somega_sign=$q' + $tool + '$q ' + ($sign -join ' ') + ' $f')
+}
+& $compiler @options "$PSScriptRoot\omega_graphics_studio.iss"
 if ($LASTEXITCODE) { throw 'Inno Setup compilation failed' }
-$setup = Get-Item "$output\OmegaGraphicsStudio-1.0.0-rc.5-win-x64-offline.exe"
+$setup = Get-Item "$output\OmegaGraphicsStudio-1.0.0-rc.6-win-x64-offline.exe"
+if ($SigningThumbprint) { Assert-OmegaSignature $setup.FullName }
 function Invoke-CheckedProgram([string]$file, [string]$arguments) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -NoNewWindow -Wait
     if ($process.ExitCode -ne 0) { throw "$file returned $($process.ExitCode)" }
@@ -24,6 +51,11 @@ try {
     foreach ($item in 'licenses\LICENSE','licenses\NOTICE.md','licenses\sbom.cdx.json','platforms\qwindows.dll','vcruntime140.dll') {
         if (!(Test-Path "$target\$item")) { throw "Missing $item" }
     }
+    if ($SigningThumbprint) {
+        foreach ($signed in 'omega-cli.exe','omega-desktop.exe','unins000.exe') {
+            Assert-OmegaSignature (Join-Path $target $signed)
+        }
+    }
     foreach ($type in 'Document','Book') {
         $cmd = (Get-Item "$key.$type\shell\open\command").GetValue('')
         if ($cmd -ne "`"$target\omega-desktop.exe`" `"%1`"") { throw "Wrong Open With command for $type" }
@@ -33,7 +65,12 @@ try {
     $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
     $env:QT_QPA_PLATFORM = 'offscreen'
     Invoke-CheckedProgram "$target\omega-cli.exe" '--self-test'
-    Invoke-CheckedProgram "$target\omega-desktop.exe" '--smoke-test'
+    $scales = if ($TestDisplayScales) { '1','1.25','1.5' } else { '1' }
+    foreach ($scale in $scales) {
+        $env:QT_SCALE_FACTOR = $scale
+        Invoke-CheckedProgram "$target\omega-desktop.exe" '--smoke-test'
+        Write-Host "Installed application smoke test passed at Qt scale $scale"
+    }
 } finally {
     Invoke-CheckedProgram $uninstall $quiet
 }

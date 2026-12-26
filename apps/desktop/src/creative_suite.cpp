@@ -122,6 +122,16 @@ doc::VectorPath warp(const doc::VectorPath& src,QRectF box,int op,double amount)
         double v=(p.y()-box.top())/box.height();
         if(op==5)p.ry()-=amount*4*u*(1-u);
         if(op==6)p.ry()+=amount*std::sin(2*std::numbers::pi*u);
+        if(op==8||op==9){
+            auto offset=p-box.center();
+            const double r=std::hypot(2*u-1,2*v-1);
+            const double falloff=std::pow(std::max(0.,1-.5*r*r),2);
+            if(op==8){
+                double angle=amount*falloff*std::numbers::pi/180;
+                double c=std::cos(angle),s=std::sin(angle);
+                p=box.center()+QPointF(c*offset.x()-s*offset.y(),s*offset.x()+c*offset.y());
+            }else p+=offset*(amount*.01*falloff);
+        }
         if(op==7)p.rx()+=amount*(2*u-1)*(2*v-1);
         return p;
     };
@@ -140,6 +150,13 @@ doc::VectorPath warp(const doc::VectorPath& src,QRectF box,int op,double amount)
         };
         if(cubic||cursor!=end){
             int n=op==6?8:3;
+            if(op>=8){
+                auto length=[&](QPointF v){return std::hypot(v.x()/box.width(),v.y()/box.height());};
+                const QPointF a(s.x1,s.y1),b(s.x2,s.y2);
+                const double span=cubic?length(a-cursor)+length(b-a)+length(end-b):length(end-cursor);
+                const double density=op==8?6+std::abs(amount)/10:9;
+                n=int(std::ceil(std::clamp(span*density,1.,32.)));
+            }
             double step=1./n;
             auto tangent=[&](double t){return (eval(t+.0001)-eval(t-.0001))*(step/.0006);};
             for(int i=0;i<n;++i){
@@ -201,7 +218,7 @@ void MainWindow::vector_lab(){
     size_t segments=0;
     for(const auto& p:src->vector.paths)segments+=p.segments.size();
     if(segments>5000){statusBar()->showMessage("Select artwork with at most 5,000 segments",5000);return;}
-    Workshop d(this,"Path workshop",{"Expand fill","Inset fill","Outline to filled path","Simplify paths","Round stroke","Arch warp","Wave warp","Perspective taper"});
+    Workshop d(this,"Path workshop",{"Expand fill","Inset fill","Outline to filled path","Simplify paths","Round stroke","Arch warp","Wave warp","Perspective taper","Twist around centre","Bulge / pinch"});
     const bool filled=std::all_of(src->vector.paths.begin(),src->vector.paths.end(),
         [](const auto& path){return bool(path.fill);});
     if(!filled){
@@ -218,17 +235,19 @@ void MainWindow::vector_lab(){
     auto refresh=[&]{
         layer=src->snapshot();
         bool ok=modify_paths(layer,d.mode.currentIndex(),d.value.value(),ink_);
-        d.buttons.button(QDialogButtonBox::Ok)->setEnabled(ok);
         size_t count=0;
         for(const auto& p:layer.vector.paths)count+=p.segments.size();
-        d.note.setText(ok?QString("%1 → %2 segments    ·    All paths on this layer will change.").arg(segments).arg(count):
+        d.buttons.button(QDialogButtonBox::Ok)->setEnabled(ok&&count<=5000);
+        d.note.setText(count>5000?"This result exceeds 5,000 segments. Reduce the warp or simplify the paths first.":
+            ok?QString("%1 → %2 segments    ·    All paths on this layer will change.").arg(segments).arg(count):
             "A filled shape is required for offsets. Try a smaller amount or a stroke operation.");
         d.preview.setPixmap(artwork_preview(draft,500).scaled(d.preview.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
     };
     connect(&d.mode,&QComboBox::currentIndexChanged,&d,[&](int op){
         QSignalBlocker block(&d.value);
-        d.value.setRange(op>=5?-1000.:.1,1000.);
-        d.value.setValue(op>=5?15.:op==3?1.:5.);
+        d.value.setSuffix(op==8?"°":op==9?"%":" px");
+        d.value.setRange(op==8?-180.:op==9?-90.:op>=5?-1000.:.1,op==8?180.:op==9?90.:1000.);
+        d.value.setValue(op>=8?45.:op>=5?15.:op==3?1.:5.);
         refresh();
     });
     connect(&d.value,&QDoubleSpinBox::valueChanged,&d,refresh);
@@ -261,6 +280,57 @@ QImage source_pixels(const doc::Layer& layer,QPoint& origin){
     if(right<left)return {};
     origin={int(bounds.x)+left,int(bounds.y)+top};
     return image.copy(left,top,right-left+1,bottom-top+1).convertToFormat(QImage::Format_RGBA8888);
+}
+
+// Sliding alpha-weighted luminance window. Work per pixel is independent of
+// radius. Transparent colour must never tint a neighbouring visible pixel.
+QImage local_tone(const QImage& src,int mode,double strength,int radius){
+    if(src.isNull()||strength<=0)return src;
+    auto dst=src.copy();
+    if(dst.isNull())return {};
+    struct Sum {
+        int64_t light=0,squared=0,weight=0;
+        void add(const Sum& s,int sign){light+=s.light*sign;squared+=s.squared*sign;weight+=s.weight*sign;}
+    };
+    const int width=src.width(),height=src.height();
+    radius=std::clamp(radius,1,256);
+    std::vector<Sum> columns(static_cast<size_t>(width));
+    auto lum=[](const uchar* p){return (54*p[0]+183*p[1]+19*p[2]+128)>>8;};
+    auto addRow=[&](int y,int sign){
+        auto* p=src.constScanLine(y);
+        for(auto& col:columns){
+            int weight=p[3]*sign;
+            const auto value=lum(p);
+            col.light+=value*weight;col.squared+=value*value*weight;
+            col.weight+=weight;p+=4;
+        }
+    };
+    for(int y=0;y<std::min(radius,height);++y)addRow(y,1);
+    for(int y=0;y<height;++y){
+        if(y>radius)addRow(y-radius-1,-1);
+        if(y+radius<height)addRow(y+radius,1);
+        Sum sum;
+        for(int x=0;x<std::min(width,radius);++x)sum.add(columns[size_t(x)],1);
+        auto* p=dst.scanLine(y);
+        for(int x=0;x<width;++x,p+=4){
+            if(x>radius)sum.add(columns[size_t(x-radius-1)],-1);
+            if(x+radius<width)sum.add(columns[size_t(x+radius)],1);
+            if(!p[3]||!sum.weight)continue;
+            const double mean=double(sum.light)/double(sum.weight);
+            const double light=lum(p),delta=light-mean;
+            // Suppress halos across high-contrast edges. For shadows lift
+            // dark neighbourhoods while anchoring true black and highlights.
+            const double variance=std::max(0.,double(sum.squared)/double(sum.weight)-mean*mean);
+            // Suppress the whole transition zone around a hard boundary.
+            const double edge=1+variance/400.;
+            double change=mode==6?delta/(edge*edge*(1+delta*delta/900.)):
+                68*std::pow(1-mean/255,2)*std::min(light/35.,1.)*std::pow(1-light/255,2);
+            double gain=strength*change;
+            gain=std::clamp(gain,-double(std::min({p[0],p[1],p[2]})),255.-std::max({p[0],p[1],p[2]}));
+            for(int c=0;c<3;++c)p[c]=uchar(p[c]+std::lround(gain));
+        }
+    }
+    return dst;
 }
 
 // Estimate channel limits from opaque pixels, ignoring the extreme one percent.
@@ -460,7 +530,7 @@ void MainWindow::image_lab(){
     auto img=source_pixels(*src,origin);
     if(img.isNull()){statusBar()->showMessage("Choose painted pixels within a 32 megapixel tile area",5000);return;}
     auto sample=img.scaled(500,306,Qt::KeepAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
-    Workshop d(this,"Image assistant",{"Auto contrast","Auto colour balance","Remove border background","Edge-aware denoise","Detail sharpening","Gradient map"});
+    Workshop d(this,"Image assistant",{"Auto contrast","Auto colour balance","Remove border background","Edge-aware denoise","Detail sharpening","Gradient map","Local clarity","Shadow recovery"});
     d.value.setRange(0,100);d.value.setDecimals(0);d.value.setValue(85);d.value.setSuffix("%");
     d.form.addRow("Strength",&d.value);
     QSpinBox feather;feather.setRange(0,64);feather.setSuffix(" px");
@@ -470,8 +540,13 @@ void MainWindow::image_lab(){
     for(int i=0;i<150;++i)look.addItem(editionName(i*2));
     look.setMaxVisibleItems(12);
     d.form.addRow("Colour grade",&look);
+    QSpinBox radius;
+    radius.setRange(1,256);radius.setValue(32);radius.setSuffix(" px");
+    d.form.addRow("Local radius",&radius);
     auto filter=[&](const QImage& source){
         double strength=d.value.value()/100;
+        if(d.mode.currentIndex()>=6)return local_tone(source,d.mode.currentIndex(),strength,
+            int(std::lround(radius.value()*double(source.width())/img.width())));
         return d.mode.currentIndex()==5?grade(source,look.currentIndex(),strength):enhance(source,d.mode.currentIndex(),strength);
     };
     QCheckBox isolate("Isolate largest connected subject"),backup("Keep original pixels in a hidden layer");
@@ -491,6 +566,7 @@ void MainWindow::image_lab(){
         d.form.setRowVisible(&backup,!cut);d.form.setRowVisible(&isolate,cut);
         d.form.setRowVisible(&feather,cut);d.form.setRowVisible(&invert,cut);
         d.form.setRowVisible(&look,d.mode.currentIndex()==5);
+        d.form.setRowVisible(&radius,d.mode.currentIndex()>=6);
         auto view=sample;
         if(!before.isChecked()){
             if(cut){
@@ -506,6 +582,8 @@ void MainWindow::image_lab(){
             painter.fillRect(x,y,12,12,(x/12+y/12)%2?QColor("#393d4c"):QColor("#242634"));
         painter.drawImage(0,0,view);painter.end();d.preview.setPixmap(preview);
         d.note.setText(cut?"Best for a flat background. Connected border colours become transparent through a layer mask. Preview is approximate.":
+            d.mode.currentIndex()==6?"Enhance fine contrast while limiting halos near strong edges. Radius is in source pixels.":
+            d.mode.currentIndex()==7?"Lift shadow detail using the surrounding brightness. Black and white stay anchored.":
             d.mode.currentIndex()==5?"Map shadows, midtones and highlights to a three-colour gradient. Strength blends the source back in.":
             d.mode.currentIndex()>=3?"Local filter on source pixels. Check the result at 100% zoom. Undo restores the original.":
             "Uses the layer histogram. Apply changes the selected raster pixels in one undo step.");
@@ -514,6 +592,7 @@ void MainWindow::image_lab(){
         static_cast<QLabel*>(d.form.labelForField(&d.value))->setText(i==2?"Tolerance":"Strength");
         d.value.setSuffix(i==2?"":"%");d.value.setMinimum(i==2?8:0);d.value.setValue(i==2?24:85);refresh();
     });
+    connect(&radius,&QSpinBox::valueChanged,&d,refresh);
     connect(&isolate,&QCheckBox::toggled,&d,refresh);
     connect(&feather,&QSpinBox::valueChanged,&d,refresh);
     connect(&invert,&QCheckBox::toggled,&d,refresh);
@@ -836,7 +915,7 @@ bool MainWindow::suite_tests(){
     bezier_lab();
     if(doc_.layers.at(camera).vector.paths.front().segments.size()!=oldCount+1||!undo_.undo(doc_))return false;
     canvas_->set_selected_layer(camera);
-    for(int op=0;op<8;++op){
+    for(int op=0;op<10;++op){
         auto l=library_art(0,Qt::red,false);
         if(!modify_paths(l,op,1,Qt::blue)||l.vector.paths.empty())return false;
     }
@@ -1004,8 +1083,18 @@ bool MainWindow::suite_tests(){
     if(refine(edge,1,false).constScanLine(1)[2]!=85||refine(edge,1,true).constScanLine(1)[2]!=170)return false;
     QImage partial(2,1,QImage::Format_RGBA8888);partial.fill(QColor(104,118,211,96));
     if(grade(partial,149,1).pixelColor(0,0).alpha()!=96||grade(partial,0,0)!=partial)return false;
+    if(local_tone(partial,7,1,256).pixelColor(1,0).alpha()!=96||local_tone(partial,6,0,1)!=partial)return false;
+    QImage shadow(4,1,QImage::Format_RGBA8888);shadow.fill(QColor(48,48,48));
+    shadow.setPixelColor(0,0,Qt::black);shadow.setPixelColor(3,0,Qt::white);
+    auto lifted=local_tone(shadow,7,1,1);
+    if(lifted.pixelColor(0,0)!=Qt::black||lifted.pixelColor(3,0)!=Qt::white||lifted.pixelColor(1,0).red()<=48)return false;
+    QImage hard(128,1,QImage::Format_RGBA8888);
+    for(int x=0;x<128;++x)hard.setPixelColor(x,0,x<64?QColor(40,40,40):QColor(220,220,220));
+    auto safe=local_tone(hard,6,1,18);
+    for(int x=0;x<128;++x)if(std::abs(safe.pixelColor(x,0).red()-hard.pixelColor(x,0).red())>1)return false;
     QImage noisy(9,9,QImage::Format_RGBA8888);
     noisy.fill(QColor(120,120,120));noisy.setPixelColor(4,4,QColor(140,140,140));
+    if(local_tone(noisy,6,1,3).pixelColor(4,4).red()<=140)return false;
     if(enhance(noisy,3,1).pixelColor(4,4).red()>=140||enhance(noisy,4,1).pixelColor(4,4).red()<=140)return false;
     QImage image(100,1,QImage::Format_RGBA8888);
     for(int i=0;i<100;++i)image.setPixelColor(i,0,QColor(70+i,80+i,90+i));

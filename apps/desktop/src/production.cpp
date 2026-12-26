@@ -102,7 +102,7 @@ void MainWindow::show_catalogue(){
     auto* heading=new QLabel("Template gallery");
     heading->setStyleSheet("font-size:21px;font-weight:600");
     form.addRow(heading);
-    form.addRow(new QLabel("38 editable layouts · Choose a campaign to open all three formats."));
+    form.addRow(new QLabel("38 editable layouts · Open a set, then use Studio → Sync campaign."));
     QComboBox format;
     format.addItems({"All layouts","Campaign sets","Square","Vertical","Horizontal","Stories 9:16","Customisable"});
     format.setAccessibleName("Filter layouts");
@@ -125,7 +125,7 @@ void MainWindow::show_catalogue(){
     auto* create=buttons.button(QDialogButtonBox::Ok);
     create->setText("Use template");
     bool setRequested=false;
-    auto* campaign=buttons.addButton("Open set · 3 tabs",QDialogButtonBox::ActionRole);
+    auto* campaign=buttons.addButton("Open linked set · 3 tabs",QDialogButtonBox::ActionRole);
     campaign->setVisible(false);
     connect(campaign,&QPushButton::clicked,&d,[&]{setRequested=true;d.accept();});
     connect(&list,&QListWidget::currentRowChanged,&d,[&](int row){
@@ -214,7 +214,12 @@ void MainWindow::show_catalogue(){
     const int row=list.currentRow();
     if(setRequested&&row>=29&&launch_){
         int first=29+3*((row-29)/3);
-        for(int i=first;i<first+3;++i)open_design(design(i));
+        const auto group=uuid_to_string(generate_uuid_v4());
+        for(int i=first;i<first+3;++i){
+            auto draft=design(i);
+            draft.extra_metadata["campaignGroup"]=group;
+            open_design(std::move(draft));
+        }
     }else open_design(design(row));
 }
 static doc::ColorRgba rgb(QColor c){return {c.redF(),c.greenF(),c.blueF(),1};}

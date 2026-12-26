@@ -423,7 +423,16 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
 void Workspace::pages_dialog(){
     auto* owner=page(currentIndex());
     const auto group=owner->property("bookGroup").toString();
-    auto belongs=[&](int i){return page(i)->property("bookGroup").toString()==group;};
+    auto campaign=[](const auto& doc){
+        auto* id=doc.extra_metadata.find("campaignGroup");
+        return id&&id->is_string()?id->as_string():std::string{};
+    };
+    const auto set=campaign(owner->doc_);
+    const bool linkedSet=group.isEmpty()&&!set.empty();
+    auto belongs=[&](int i){
+        return page(i)->property("bookGroup").toString()==group&&
+            (!linkedSet||campaign(page(i)->doc_)==set);
+    };
     for(int i=0;i<count();++i){
         if(!belongs(i))continue;
         auto* p=page(i);
@@ -482,7 +491,7 @@ void Workspace::pages_dialog(){
                 .arg(doc.pixel_dimensions.height).arg(doc.root_layer_ids.size()),list);
         item->setFlags(item->flags()&~Qt::ItemIsDropEnabled);
         item->setData(Qt::UserRole,i);
-        const bool selected=group.isEmpty()?i==currentIndex():w->property("bookGroup").toString()==group;
+        const bool selected=(group.isEmpty()&&!linkedSet)?i==currentIndex():belongs(i);
         item->setCheckState(selected&&!w->property("masterScope").isValid()?Qt::Checked:Qt::Unchecked);
     }
     list->setCurrentRow(currentIndex());
@@ -504,7 +513,7 @@ void Workspace::pages_dialog(){
         auto* item=list->currentItem();
         if(item&&!item->isHidden()&&list->count()<max_pages)list->insertItem(list->currentRow()+1,item->clone());
     });
-    for(bool all:{true,false})button(all?(group.isEmpty()?"All loose tabs":"All book pages"):"None",[&,all]{
+    for(bool all:{true,false})button(all?(linkedSet?"All linked layouts":group.isEmpty()?"All loose tabs":"All book pages"):"None",[&,all]{
         for(int i=0;i<list->count();++i){
             auto* row=list->item(i);
             row->setCheckState(all && belongs(row->data(Qt::UserRole).toInt())?Qt::Checked:Qt::Unchecked);

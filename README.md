@@ -2,6 +2,14 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 6
+
+**Linked campaigns** — Press Ctrl+Shift+N, choose Campaign sets and open a linked set. Use Studio → Sync campaign to preview shared copy, fit long headlines and apply a saved kit's palette. Select the fields and layouts to update. Changes take one undo per affected tab. Save the set with Pages → Save book. Previously independent RC5 layouts remain independent.
+
+**Creative tools** — In Path workshop try Twist around centre or Bulge / pinch on an unlocked vector. Image assistant adds Local clarity and Shadow recovery with a source-pixel radius and optional original backup.
+
+**Validation** — See [RC6 testing and scoring](docs/RC6-acceptance.md) for reproducible checks and the field study. Windows signing is opt-in on a trusted agent with an authorised certificate.
+
 ## 1.0.0 release candidate 5
 
 - **Campaigns** — Press Ctrl+Shift+N and filter Campaign sets. Echo Field, Seed Swap and Moonrise each include three editable layouts. Open set creates three independent tabs. Pick one layout to use it alone. The gallery now contains 38 designs and filters for square, vertical, horizontal and Story sizes.

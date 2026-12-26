@@ -17,6 +17,7 @@ class Workspace final : public QTabWidget {
     void dropEvent(QDropEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void replace_text();
+    void sync_campaign();
     void guide_first_design();
     void pages_dialog();
     void publication_dialog();

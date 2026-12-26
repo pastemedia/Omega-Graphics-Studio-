@@ -229,9 +229,25 @@ doc::Document catalogue_art(int index,int palette,int variant){
                 a.box(172+j*139%340,top,325-j*17,5*scale,ink);
             }
         }
+        // Record palette roles separately from their current colour values.
+        for(auto& [id,layer]:a.page.layers){
+            std::string roles;
+            for(const auto& path:layer.vector.paths){
+                auto same=[&](unsigned rgb){
+                    auto c=path.fill->color;
+                    return unsigned(std::lround(c.r*255))*65536+unsigned(std::lround(c.g*255))*256+
+                        unsigned(std::lround(c.b*255))==rgb;
+                };
+                roles+=same(ink)?'0':same(accent)?'1':same(paper)?'5':'2';
+            }
+            layer.common.extra_metadata["campaignPaint"]=roles;
+        }
         a.type(event[set],76,inset,39,ink);
+        a.page.layers.at(a.page.root_layer_ids.back()).common.extra_metadata["campaignField"]="category";
         a.type(names[set],67,inset+(compact?196:240),compact?154:166,ink);
+        a.page.layers.at(a.page.root_layer_ids.back()).common.extra_metadata["campaignField"]="headline";
         a.type(info[set],77,h-inset,44,ink);
+        a.page.layers.at(a.page.root_layer_ids.back()).common.extra_metadata["campaignField"]="details";
         return std::move(a.page);
     }
     if(index==28){
