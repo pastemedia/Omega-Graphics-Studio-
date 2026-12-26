@@ -2,6 +2,14 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Studio Home and project protection in 0.2.0
+
+- Click **Home** or press **Ctrl+Alt+Home** for editable starters, recent files and pinned projects. Search by name or folder. Preview images and paths are stored locally. Remove clears an entry from Home without deleting the project. Drag local .ogd or .ogbook files onto the workspace to open them.
+- Choose **Essentials** for a shorter tool rail. Use **Window → Tool rail** on narrow displays. **Ctrl+K** searches multiple words in any order. **View** controls dark, light and high contrast across open tabs.
+- Single-project saves reopen and verify a staged copy before replacing the destination. Single-page exports also stage their output. A slow operation displays a modal progress dialog. Cancel discards its result after the active writer finishes. These jobs need space for temporary files and backups.
+- Every committed edit still writes a recovery snapshot. Recovery skips the project thumbnail and retries after failures. A recovery copy is local to this machine. Keep independent backups.
+- Use Windows CNG or optional OpenSSL Crypto on Unix for larger SHA-256 checksums. Portable fallback remains available. ZIP checksums use zlib.
+
 ## Editing and publishing in 0.1.9
 
 - Select one visible, unlocked, canvas-aligned raster before using Eraser, Clone, Heal or Magic Wand. The tool strip shows the target. Duplicate a raster or add a mask to protect the original.

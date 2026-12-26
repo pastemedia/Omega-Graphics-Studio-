@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <string>
 
 namespace omega::color {
@@ -497,6 +498,7 @@ Result<void> ColorManager::convert_profile(doc::Document& doc, ColorProfileId ta
 #ifdef OMEGA_HAS_LCMS2
     auto transform=rgb_transform(src,target_profile,intent);
     std::vector<float> batch;
+    std::vector<std::size_t> starts;
 #endif
     auto convert_style_color = [&](doc::ColorRgba& c) {
         c = transform_color(c, src, target_profile, intent);
@@ -513,11 +515,40 @@ Result<void> ColorManager::convert_profile(doc::Document& doc, ColorProfileId ta
                 // Pack only visible samples, preserving premultiplied alpha and
                 // the same 8-bit rounding used by the scalar conversion.
                 if(transform){
+                    // Dense photographic tiles need no run index. Keep the
+                    // same RGB float transform and channel rounding as below.
+                    const auto* rgba=copy.pixels.data();
+                    const auto n=copy.pixels.size()/4;
+                    std::size_t opaque=0,changes=0;
+                    for(;opaque<n&&rgba[opaque*4+3]==255;++opaque)
+                        if(opaque&&std::memcmp(rgba+opaque*4,rgba+opaque*4-4,4)!=0)++changes;
+                    if(opaque==n&&changes>n/2){
+                        batch.resize(n*3);
+                        auto* samples=batch.data();
+                        for(std::size_t i=0;i<n;++i){
+                            samples[3*i]=rgba[4*i]/255.f;
+                            samples[3*i+1]=rgba[4*i+1]/255.f;
+                            samples[3*i+2]=rgba[4*i+2]/255.f;
+                        }
+                        cmsDoTransform(transform,samples,samples,static_cast<cmsUInt32Number>(n));
+                        auto* out=copy.pixels.data();
+                        for(std::size_t i=0;i<n;++i)
+                            for(std::size_t j=0;j<3;++j)
+                                out[4*i+j]=static_cast<uint8_t>(std::clamp(std::lround(samples[3*i+j]*255.f),0L,255L));
+                        layer.raster.tiles.set_tile(key,std::make_shared<doc::TileData>(std::move(copy)));
+                        continue;
+                    }
                     batch.clear();
+                    starts.clear();
+                    // Flat areas are common in masks, graphics and page backgrounds.
+                    // Transform each distinct run once, including alpha in the key.
+                    starts.reserve(copy.pixels.size()/4);
                     batch.reserve(copy.pixels.size()/4*3);
                     for(std::size_t i=0;i<copy.pixels.size();i+=4){
                         const auto a=copy.pixels[i+3];
                         if(!a)continue;
+                        if(i && std::memcmp(copy.pixels.data()+i,copy.pixels.data()+i-4,4)==0)continue;
+                        starts.push_back(i);
                         for(std::size_t j=i;j<i+3;++j){
                             auto value=std::min(255L,std::lround(copy.pixels[j]*(255.f/a)));
                             batch.push_back(static_cast<float>(value)/255.f);
@@ -525,10 +556,15 @@ Result<void> ColorManager::convert_profile(doc::Document& doc, ColorProfileId ta
                     }
                     if(batch.empty())continue;
                     cmsDoTransform(transform,batch.data(),batch.data(),static_cast<cmsUInt32Number>(batch.size()/3));
-                    std::size_t k=0;
+                    std::size_t k=0, run=0;
                     for(std::size_t i=0;i<copy.pixels.size();i+=4){
                         const auto a=copy.pixels[i+3];
                         if(!a)continue;
+                        if(run==starts.size()||i!=starts[run]){
+                            std::memcpy(copy.pixels.data()+i,copy.pixels.data()+i-4,4);
+                            continue;
+                        }
+                        ++run;
                         for(std::size_t j=i;j<i+3;++j){
                             auto value=std::clamp(std::lround(batch[k++]*255.f),0L,255L);
                             copy.pixels[j]=static_cast<uint8_t>((value*a+127)/255);

@@ -150,6 +150,10 @@ Result<std::vector<uint8_t>> build_zip_bytes(
     };
 
     std::vector<uint8_t> archive;
+    // This writer emits classic ZIP records. Refuse values that require
+    // ZIP64 instead of truncating a length, offset or file count.
+    if(entries.size()>65535)return Error{ErrorCode::ResourceLimit,"Too many files for ZIP"};
+    uint64_t directory_size=22;
     std::vector<CdRecord> cd;
     cd.reserve(entries.size());
 
@@ -157,6 +161,8 @@ Result<std::vector<uint8_t>> build_zip_bytes(
         if (!is_safe_archive_path(name)) {
             return Error{ErrorCode::SecurityViolation, "Unsafe archive entry path: " + name};
         }
+        if(name.size()>65535||data.size()>UINT32_MAX)
+            return Error{ErrorCode::ResourceLimit,"ZIP member exceeds format limits"};
         const uint32_t crc = crc32(data);
         auto compressed = deflate_raw(data);
         if (!compressed) {
@@ -167,6 +173,9 @@ Result<std::vector<uint8_t>> build_zip_bytes(
         const std::vector<uint8_t>& payload =
             (method == 8) ? compressed.value() : data;
 
+        directory_size+=46+name.size();
+        if(directory_size+archive.size()+30+name.size()+payload.size()>UINT32_MAX)
+            return Error{ErrorCode::ResourceLimit,"Archive requires ZIP64"};
         const uint32_t offset = static_cast<uint32_t>(archive.size());
         put_u32(archive, kSigLocalHeader);
         put_u16(archive, 20); // version needed
@@ -346,7 +355,7 @@ Result<void> atomic_write_file(const std::filesystem::path& target,
         std::error_code ec;
         std::filesystem::create_directories(target.parent_path(), ec);
     }
-    const std::string nonce = uuid_to_string(generate_uuid_v4()).substr(0, 8);
+    const std::string nonce = uuid_to_string(generate_uuid_v4());
     auto tmp = target;
     tmp += ".tmp." + nonce;
 
@@ -370,9 +379,11 @@ Result<void> atomic_write_file(const std::filesystem::path& target,
     const std::wstring w_target = target.wstring();
     HANDLE h = CreateFileW(w_tmp.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        FlushFileBuffers(h);
-        CloseHandle(h);
+    const bool flushed = h != INVALID_HANDLE_VALUE && FlushFileBuffers(h);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!flushed) {
+        DeleteFileW(w_tmp.c_str());
+        return Error{ErrorCode::IoError, "Could not flush temporary file. Check free space."};
     }
     if (std::filesystem::exists(target)) {
         if (!ReplaceFileW(w_target.c_str(), w_tmp.c_str(), nullptr, 0, nullptr, nullptr)) {
@@ -387,11 +398,13 @@ Result<void> atomic_write_file(const std::filesystem::path& target,
     }
 #else
     const int fd = ::open(tmp.c_str(), O_RDONLY);
-    if (fd >= 0) {
-        (void)::fsync(fd);
-        ::close(fd);
-    }
+    const bool flushed = fd >= 0 && ::fsync(fd) == 0;
+    if (fd >= 0) ::close(fd);
     std::error_code ec;
+    if (!flushed) {
+        std::filesystem::remove(tmp, ec);
+        return Error{ErrorCode::IoError, "Could not flush temporary file. Check free space."};
+    }
     std::filesystem::rename(tmp, target, ec);
     if (ec) {
         const auto reason = ec.message();

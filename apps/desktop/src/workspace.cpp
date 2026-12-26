@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "project_home.hpp"
 #include "workspace.hpp"
 #include "omega/prepress/preflight.hpp"
 #include "text_ink.hpp"
@@ -6,6 +7,9 @@
 #include "omega/prepress/pdf_writer.hpp"
 #include <QApplication>
 #include <QDialog>
+#include <QPainter>
+#include <QDragEnterEvent>
+#include <QMimeData>
 #include <QToolButton>
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -34,63 +38,187 @@ void Workspace::welcome(){
     auto* w=page(currentIndex());
     if(!w)return;
     QDialog d(w);
-    d.setWindowTitle("Welcome to Omega Graphics Studio");
+    d.setWindowTitle("Omega Studio Home");
+    d.setObjectName("home");
+    d.resize(QSize(890,600).boundedTo(screen()->availableGeometry().size()-QSize(32,66)));
+    const bool dark=settings_.get_theme()==settings::ThemeKind::Dark;
+    d.setStyleSheet(QString(R"(
+        QDialog#home {background:%1;}
+        #home QLabel, #home QCheckBox {color:%2;}
+        #home QLabel#eyebrow {font-weight:700;color:%4;letter-spacing:2px;font-size:11px;}
+        #home QLabel#heading {font-weight:700;font-size:26px;}
+        #home QPushButton {padding:7px 13px;border-radius:6px;}
+        #home QPushButton#primary {background:#6046d3;color:white;font-weight:600;}
+        #home QPushButton#primary:hover {background:#7459e2;}
+        #home QToolButton {background:%3;color:%2;padding:7px;border:1px solid %5;border-radius:9px;font-weight:600;}
+        #home QToolButton:hover,#home QToolButton:focus {border:1px solid %4;}
+        #home QListWidget {background:%3;border:1px solid %5;border-radius:9px;outline:none;}
+        #home QListWidget::item {padding:6px;color:%2;}
+        #home QListWidget::item:selected {background:#5845a6;color:white;}
+        #home QLineEdit {padding:7px;border-radius:6px;}
+    )").arg(dark?"#141722":"#f3f5fb",dark?"#f4f5fa":"#1a2134",dark?"#202535":"#ffffff",
+           dark?"#b2a3ff":"#5741bf",dark?"#373d53":"#d6dae5"));
     auto* layout=new QVBoxLayout(&d);
-    layout->setContentsMargins(24,20,24,20);
+    layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* heading=new QLabel("What would you like to make?");
-    heading->setStyleSheet("font-size:22px;font-weight:600;");
-    layout->addWidget(heading);
-    auto* choices=new QHBoxLayout;
-    layout->addLayout(choices);
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    0.2");
+    brand->setObjectName("eyebrow");
+    layout->addWidget(brand);
     int action=0;
-    auto add=[&](QString label,int index,QPixmap image={}){
+    QString selected;
+    auto* top=new QHBoxLayout;
+    auto* heading=new QLabel("Studio home");
+    heading->setObjectName("heading");
+    top->addWidget(heading,1);
+    layout->addLayout(top);
+    auto button=[&](QHBoxLayout* row,QString title,int id){
+        auto* item=new QPushButton(title);
+        item->setAutoDefault(false);
+        row->addWidget(item);
+        connect(item,&QPushButton::clicked,&d,[&,id]{action=id;d.accept();});
+        return item;
+    };
+    button(top,"Open file…",4);
+    button(top,"+   New design",1)->setObjectName("primary");
+    auto* choices=new QHBoxLayout;
+    choices->setSpacing(12);
+    layout->addLayout(choices);
+    auto card=[&](QString label,int id,const doc::Document& doc,QColor bg){
         auto* b=new QToolButton;
         b->setText(label);
         b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        b->setIconSize({140,104});
-        b->setMinimumSize(155,145);
-        b->setIcon(image);
-        choices->addWidget(b);
-        connect(b,&QToolButton::clicked,&d,[&,index]{action=index;d.accept();});
+        QPixmap art(204,92);
+        art.fill(bg);
+        auto design=artwork_preview(doc,180).scaled(192,88,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+        QPainter painter(&art);
+        painter.drawPixmap((204-design.width())/2,(92-design.height())/2,design);
+        painter.end();
+        b->setIcon(QIcon(art));b->setIconSize({170,77});
+        b->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        connect(b,&QToolButton::clicked,&d,[&,id]{action=id;d.accept();});
+        choices->addWidget(b,1);
     };
-    QPixmap blank(76,102);
-    blank.fill(Qt::white);
-    add("Blank design",1,blank);
-    add("Browse templates",2,artwork_preview(catalogue_art(7,7,2),140));
-    add("Try a sample",3,artwork_preview(studio_art(0),140));
-    auto* open=new QPushButton("Open a project or book…");
-    layout->addWidget(open);
-    connect(open,&QPushButton::clicked,&d,[&]{action=4;d.accept();});
-    auto recent=QString::fromStdString(settings_.get_preference("recent.projects")).split('\n',Qt::SkipEmptyParts);
-    QString selected;
-    if(!recent.isEmpty()){
-        layout->addWidget(new QLabel("Recent projects"));
-        auto* list=new QListWidget;
-        list->setMaximumHeight(105);
-        for(auto path:recent){
-            auto* item=new QListWidgetItem(QFileInfo(path).fileName()+"    ·    "+QFileInfo(path).absolutePath(),list);
-            item->setToolTip(path);
-            item->setData(Qt::UserRole,path);
+    card("Template gallery",2,catalogue_art(7,7,2),QColor("#e5ddfe"));
+    card("Edit a landscape",3,studio_art(0),QColor("#ffedc9"));
+    card("Bilingual poster",7,catalogue_art(20,0,0),QColor("#c9d6ff"));
+    card("Handloom market",8,catalogue_art(18,0,0),QColor("#f4c6b4"));
+    auto* bar=new QHBoxLayout;
+    layout->addLayout(bar);
+    QComboBox group;
+    group.addItems({"Recent & pinned","Pinned only","Projects","Books"});
+    group.setAccessibleName("Project filter");
+    bar->addWidget(&group);
+    QLineEdit search;
+    search.setAccessibleName("Search projects");
+    search.setPlaceholderText("Search files and folders");
+    search.setClearButtonEnabled(true);
+    bar->addWidget(&search,1);
+    QPushButton pin("Pin"),forget("Remove");
+    for(auto* b:{&pin,&forget}){bar->addWidget(b);b->setAutoDefault(false);}
+    forget.setToolTip("Remove from Home. Files stay on disk.");
+    auto recent=home::paths(settings_,"recent.projects"),pins=home::paths(settings_,"home.pinned");
+    auto cache=home::previews(settings_);
+    QListWidget list;
+    list.setAccessibleName("Project thumbnails");
+    list.setViewMode(QListView::IconMode);
+    list.setMovement(QListView::Static);
+    list.setResizeMode(QListView::Adjust);
+    list.setGridSize({153,127});list.setIconSize({134,88});
+    list.setMinimumHeight(138);
+    layout->addWidget(&list,1);
+    QLabel info;
+    info.setTextFormat(Qt::PlainText);
+    info.setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    layout->addWidget(&info);
+    auto* bottom=new QHBoxLayout;
+    layout->addLayout(bottom);
+    QCheckBox show("Show at startup");
+    show.setChecked(settings_.get_preference("welcome.show")!="no");
+    bottom->addWidget(&show,1);
+    button(bottom,"Learn   F1",6);
+    button(bottom,"Workspace",0);
+    QPushButton resume("Open selected");
+    resume.setObjectName("primary");
+    resume.setAutoDefault(false);
+    bottom->addWidget(&resume);
+    auto current=[&]{return list.currentItem()?list.currentItem()->data(Qt::UserRole).toString():QString();};
+    auto status=[&]{
+        auto file=current();
+        const QFileInfo f(file);
+        bool exists=!file.isEmpty()&&f.isFile();
+        pin.setEnabled(!file.isEmpty());
+        pin.setText(pins.contains(file)?"Unpin":"Pin");
+        forget.setEnabled(!file.isEmpty());
+        resume.setEnabled(exists);
+        auto note=file.isEmpty()?QString("No matching files. Open a project or choose a design above."):
+            (exists?f.lastModified().toString("dd MMM yyyy")+"   ·   "+QLocale().formattedDataSize(f.size())+"   ·   ":"File unavailable   ·   ")+file;
+        info.setToolTip(note);
+        info.setText(info.fontMetrics().elidedText(note,Qt::ElideMiddle,d.width()-60));
+    };
+    auto refresh=[&]{
+        auto previous=current();
+        list.clear();
+        auto files=pins;
+        if(group.currentIndex()!=1)files+=recent;
+        files.removeDuplicates();
+        for(const auto& file:files){
+            const QFileInfo f(file);
+            const bool book=f.suffix().toLower()=="ogbook";
+            if(!file.contains(search.text().trimmed(),Qt::CaseInsensitive)||
+               (group.currentIndex()==2&&book)||(group.currentIndex()==3&&!book))continue;
+            auto art=home::thumbnail(cache,file);
+            if(art.isNull()){
+                art=QPixmap(128,80);art.fill(dark?QColor("#383754"):QColor("#dfdefa"));
+                QPainter p(&art);p.setPen(dark?Qt::white:Qt::black);
+                p.drawText(art.rect(),Qt::AlignCenter,!f.isFile()?"Unavailable":book?"BOOK":"OGD");
+            }
+            auto* item=new QListWidgetItem(QIcon(art),(pins.contains(file)?"★  ":"")+f.fileName(),&list);
+            item->setToolTip(file);item->setData(Qt::UserRole,file);
+            if(previous==file)list.setCurrentItem(item);
         }
-        layout->addWidget(list);
-        auto pick=[&](QListWidgetItem* item){selected=item->data(Qt::UserRole).toString();action=5;d.accept();};
-        connect(list,&QListWidget::itemClicked,&d,pick);
-        connect(list,&QListWidget::itemActivated,&d,pick);
-    }
-    auto* guide=new QPushButton("First design walkthrough   ·   F1");
-    layout->addWidget(guide);
-    connect(guide,&QPushButton::clicked,&d,[&]{action=6;d.accept();});
-    auto* row=new QHBoxLayout;
-    layout->addLayout(row);
-    auto* show=new QCheckBox("Show at startup");
-    show->setChecked(settings_.get_preference("welcome.show")!="no");
-    row->addWidget(show,1);
-    auto* close=new QPushButton("Go to workspace");
-    row->addWidget(close);
-    connect(close,&QPushButton::clicked,&d,&QDialog::reject);
+        if(!list.currentItem()&&list.count())list.setCurrentRow(0);
+        const bool populated=!recent.isEmpty()||!pins.isEmpty();
+        list.setVisible(populated);
+        group.setVisible(populated);
+        search.setVisible(populated);
+        pin.setVisible(populated);
+        forget.setVisible(populated);
+        resume.setVisible(populated);
+        status();
+        if(!populated){
+            info.setText("Open an OGD project or an OGBOOK publication. Recent files will appear here.");
+            d.resize(d.width(),328);
+        }
+    };
+    connect(&list,&QListWidget::currentRowChanged,&d,status);
+    connect(&search,&QLineEdit::textChanged,&d,refresh);
+    connect(&group,&QComboBox::currentIndexChanged,&d,refresh);
+    connect(&pin,&QPushButton::clicked,&d,[&]{
+        auto next=pins;
+        if(!next.removeAll(current())){
+            if(next.size()>=24){info.setText("Unpin a file before adding another. Home holds 24 pins.");return;}
+            next.prepend(current());
+        }
+        if(!home::store(settings_,"home.pinned",next)){info.setText("Could not save pins.");return;}
+        pins=next;refresh();
+    });
+    connect(&forget,&QPushButton::clicked,&d,[&]{
+        auto file=current();recent.removeAll(file);pins.removeAll(file);cache.remove(file);
+        bool ok=home::store(settings_,"home.pinned",pins)&&home::store(settings_,"recent.projects",recent)&&
+            settings_.set_preference("home.previews",QJsonDocument(cache).toJson(QJsonDocument::Compact).toStdString());
+        refresh();
+        if(!ok)info.setText("Could not save all changes to Home.");
+    });
+    auto pick=[&]{if(resume.isEnabled()){selected=current();action=5;d.accept();}};
+    connect(&resume,&QPushButton::clicked,&d,pick);
+    connect(&list,&QListWidget::itemActivated,&d,pick);
+    connect(&search,&QLineEdit::returnPressed,&d,pick);
+    QShortcut help(QKeySequence::HelpContents,&d);
+    connect(&help,&QShortcut::activated,&d,[&]{action=6;d.accept();});
+    refresh();
+    if(!search.isHidden())search.setFocus();
     d.exec();
-    (void)settings_.set_preference("welcome.show",show->isChecked()?"yes":"no");
+    (void)settings_.set_preference("welcome.show",show.isChecked()?"yes":"no");
     switch(action){
     case 1:w->new_project_dialog();break;
     case 2:w->show_catalogue();break;
@@ -99,6 +227,8 @@ void Workspace::welcome(){
         if(!selected.isEmpty())open_file(selected);
         break;
     case 5:open_file(selected);break;
+    case 7:w->open_design(catalogue_art(20,0,0));break;
+    case 8:w->open_design(catalogue_art(18,0,0));break;
     case 6:guide_first_design();break;
     }
 }
@@ -252,6 +382,7 @@ void Workspace::guide_first_design(){
 Workspace::Workspace(doc::Document doc,settings::SettingsStore& settings,
                      recovery::SessionRecoveryManager& recovery,std::filesystem::path library,bool recovered)
     :settings_(settings),recovery_(recovery),library_(std::move(library)) {
+    setAcceptDrops(true);
     setMovable(true);
     setTabsClosable(true);
     setDocumentMode(true);
@@ -261,6 +392,14 @@ Workspace::Workspace(doc::Document doc,settings::SettingsStore& settings,
         "color:#aeb5c8;background:#1e202a;border-right:1px solid #393946;}"
         "QTabBar::tab:selected {color:white;background:#303342;border-top:2px solid #ad9bff;}"
         "QTabBar::tab:hover {background:#393950;}");
+    auto* homeButton=new QPushButton("Ω   Home",this);
+    homeButton->setToolTip("Studio home   Ctrl+Alt+Home");
+    homeButton->setAccessibleName("Studio home");
+    homeButton->setStyleSheet("QPushButton {color:#f3f2ff;background:#322959;font-weight:600;padding:7px 15px;border:none;} QPushButton:hover{background:#554799;}");
+    setCornerWidget(homeButton,Qt::TopLeftCorner);
+    connect(homeButton,&QPushButton::clicked,this,&Workspace::welcome);
+    auto* homeKey=new QShortcut(QKeySequence("Ctrl+Alt+Home"),this);
+    connect(homeKey,&QShortcut::activated,this,&Workspace::welcome);
     auto* plus=new QPushButton("+  New",this);
     plus->setStyleSheet("background:#423678;color:white;padding:7px 16px;border:none;");
     setCornerWidget(plus);
@@ -291,10 +430,8 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
            std::filesystem::equivalent(page(i)->current_path_,path,ec))) {setCurrentIndex(i);return;}
         if(doc.id==page(i)->doc_.id) doc.id=generate_uuid_v4();
     }
-    auto* w=new MainWindow(std::move(doc),settings_,recovery_,library_,recovered,this);
+    auto* w=new MainWindow(std::move(doc),settings_,recovery_,library_,recovered,this,std::move(path));
     w->setWindowFlags(Qt::Widget);
-    w->current_path_=std::move(path);
-    if(!w->current_path_.empty())(void)recovery_.begin_session(w->doc_,w->current_path_);
     w->remember_file();
     w->open_any_=[this](QString file){open_file(file);};
     w->launch_=[this](doc::Document next,std::filesystem::path file){add_project(std::move(next),std::move(file));};
@@ -316,9 +453,9 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     }
     for(auto* a:w->menuBar()->actions())if(a->text()=="&Help"){
         a->menu()->addAction("First design walkthrough",this,&Workspace::guide_first_design,QKeySequence::HelpContents);
-        a->menu()->addAction("Welcome and recent projects…",this,&Workspace::welcome);
+        a->menu()->addAction("Studio home and recent projects…",this,&Workspace::welcome);
     }
-    file->addAction("Welcome and recent projects…",this,&Workspace::welcome);
+    file->addAction("Studio home and recent projects…",this,&Workspace::welcome);
     file->addSeparator();
     file->addAction("Duplicate as new page",[this,w]{
         auto copy=w->doc_.snapshot();
@@ -371,6 +508,27 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     });
 }
 
+static QStringList dropped_projects(const QMimeData* mime){
+    QStringList paths;
+    for(const auto& url:mime->urls()){
+        const auto file=url.toLocalFile();
+        if(!file.isEmpty()&&(file.endsWith(".ogd",Qt::CaseInsensitive)||file.endsWith(".ogbook",Qt::CaseInsensitive)))
+            paths<<file;
+        else return {};
+    }
+    paths.removeDuplicates();
+    return paths;
+}
+void Workspace::dragEnterEvent(QDragEnterEvent* event){
+    if(!dropped_projects(event->mimeData()).isEmpty())event->acceptProposedAction();
+}
+void Workspace::dropEvent(QDropEvent* event){
+    auto files=dropped_projects(event->mimeData());
+    if(files.isEmpty())return;
+    event->setDropAction(Qt::CopyAction);event->accept();
+    for(const auto& file:files)open_file(file);
+}
+
 void Workspace::resizeEvent(QResizeEvent* event){
     QTabWidget::resizeEvent(event);
     adapt_panels();
@@ -379,10 +537,16 @@ void Workspace::resizeEvent(QResizeEvent* event){
 void Workspace::adapt_panels(){
     if(currentIndex()<0)return;
     auto* w=page(currentIndex());
+    if(width()<1050&&!w->library_->isHidden()&&!w->library_->isFloating()&&
+       w->dockWidgetArea(w->library_)==Qt::LeftDockWidgetArea){
+        w->library_->setProperty("collapsedForWidth",true);
+        w->library_->hide();
+    }
     if(width()>=1050&&w->library_->property("collapsedForWidth").toBool()){
         w->library_->setProperty("collapsedForWidth",false);
         w->library_->show();
     }
+    if(auto* action=w->findChild<QAction*>("toolSet"))action->setVisible(width()>=1260);
     for(auto key:{"railBrand","railTitle","railSearch"})
         if(auto* action=w->findChild<QAction*>(key))action->setVisible(width()>=1160);
     const bool compact=height()<820;
@@ -552,6 +716,15 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
 
 bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
     auto* first=page(0);
+    bool homeOpened=false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+            homeOpened=d->objectName()=="home"&&d->findChildren<QToolButton*>().size()>=4;
+            d->reject();
+        }
+    });
+    welcome();
+    if(!homeOpened||count()!=1)return false;
     first->start_art(0);
     QApplication::processEvents();
     if(count()!=2 || currentIndex()!=1)return false;

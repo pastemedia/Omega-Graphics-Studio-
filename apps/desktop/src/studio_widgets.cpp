@@ -134,14 +134,21 @@ CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> comma
                                            QWidget* parent)
     : QDialog(parent), commands_(std::move(commands)) {
     setWindowTitle(QStringLiteral("Quick Command Palette (Ctrl+K)"));
-    resize(480, 360);
+    resize(570, 410);
 
     auto* layout = new QVBoxLayout(this);
     search_edit_ = new QLineEdit(this);
     search_edit_->setPlaceholderText(QStringLiteral("Type a tool, persona, preset, or command..."));
     list_widget_ = new QListWidget(this);
+    layout->setContentsMargins(16,16,16,13);
+    layout->setSpacing(10);
+    search_edit_->setClearButtonEnabled(true);
+    search_edit_->setMinimumHeight(36);
+    search_edit_->setAccessibleName("Search commands and shortcuts");
+    search_edit_->setPlaceholderText("Search tools, file actions and shortcuts");
     layout->addWidget(search_edit_);
     layout->addWidget(list_widget_);
+    layout->addWidget(new QLabel("↑ ↓   Navigate         Enter   Run command         Esc   Close"));
 
     connect(search_edit_, &QLineEdit::textChanged, this,
             [this](const QString& q) { apply_filter(q); });
@@ -163,11 +170,11 @@ CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> comma
 void CommandPaletteDialog::apply_filter(const QString& query) {
     list_widget_->clear();
     filtered_indices_.clear();
-    const QString needle = query.trimmed().toLower();
+    const auto words=query.simplified().toLower().split(' ',Qt::SkipEmptyParts);
     for (std::size_t i = 0; i < commands_.size(); ++i) {
         const auto& cmd = commands_[i];
         const QString full = QString("[%1] %2").arg(cmd.category, cmd.label);
-        if (needle.isEmpty() || full.toLower().contains(needle)) {
+        if (std::all_of(words.begin(),words.end(),[&](const auto& word){return full.contains(word,Qt::CaseInsensitive);})) {
             filtered_indices_.push_back(i);
             list_widget_->addItem(full);
         }

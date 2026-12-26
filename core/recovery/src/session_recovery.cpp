@@ -218,7 +218,7 @@ Result<std::filesystem::path> SessionRecoveryManager::begin_session(
         return Error{ErrorCode::IoError, "Failed to create recovery dir: " + ec.message()};
     }
 
-    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd"); !r) {
+    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd", formats::SavePurpose::Recovery); !r) {
         return r.error();
     }
 
@@ -237,7 +237,7 @@ Result<std::filesystem::path> SessionRecoveryManager::begin_session(
         return r.error();
     }
 
-    (void)journal_for(doc.id).checkpoint_and_truncate();
+    if (auto r = journal_for(doc.id).checkpoint_and_truncate(); !r) return r.error();
     return dir / "session.wal";
 }
 
@@ -245,7 +245,7 @@ Result<void> SessionRecoveryManager::checkpoint(const doc::Document& doc) {
     const auto dir = session_dir_for(doc.id);
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd"); !r) {
+    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd", formats::SavePurpose::Recovery); !r) {
         return r;
     }
     return journal_for(doc.id).checkpoint_and_truncate();

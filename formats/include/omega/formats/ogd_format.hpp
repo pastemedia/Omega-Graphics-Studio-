@@ -9,7 +9,9 @@
 
 namespace omega::formats {
 
-Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path);
+enum class SavePurpose { Project, Recovery };
+Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path,
+                      SavePurpose purpose = SavePurpose::Project);
 
 Result<doc::Document> load_ogd(const std::filesystem::path& path,
                                const ZipSecurityLimits& limits = {});

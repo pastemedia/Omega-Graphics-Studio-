@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "project_home.hpp"
 #include <QTimer>
 #include "omega/color/color_manager.hpp"
 #include "safe_output.hpp"
@@ -176,6 +177,14 @@ bool Workspace::open_file(const QString& file){
         return false;
     }
     auto path=std::filesystem::path(info.absoluteFilePath().toStdU16String());
+    for(int i=0;i<count();++i){
+        const auto& existing=page(i)->current_path_;
+        std::error_code error;
+        if(!existing.empty()&&(existing==path||std::filesystem::equivalent(path,existing,error))){
+            setCurrentIndex(i);
+            return true;
+        }
+    }
     auto doc=formats::load_ogd(path);
     if(!doc || !doc.value().validate_invariants()){
         QMessageBox::warning(this,"Open project",open_error(file));
@@ -218,6 +227,7 @@ bool Workspace::load_book(const QString& file){
     }
     if(book->scope>=0)page(count()-1)->setProperty("masterScope",book->scope);
     setCurrentIndex(first);
+    home::remember(settings_,file,page(first)->doc_);
     page(first)->statusBar()->showMessage("Book opened as editable copies. Use Pages to save an updated book.",9000);
     return true;
 }
@@ -522,6 +532,7 @@ void Workspace::pages_dialog(){
         if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not save the book. Limit 256 MiB.");return;}
         if(pdf)remember();
         if(!pdf){
+            home::remember(settings_,path,page(ids.front())->doc_);
             owner->setProperty("proofPlan",{});
             const auto digest=book_digest(path);
             const auto key=QString::fromStdString(uuid_to_string(generate_uuid_v4()));

@@ -4,6 +4,7 @@
 #include <QKeyEvent>
 #include "safe_output.hpp"
 #include "workspace.hpp"
+#include "staged_output.hpp"
 #include <QSaveFile>
 #include "main_window.hpp"
 #include "studio_icons.hpp"
@@ -114,37 +115,30 @@ public:
 
 MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
                        recovery::SessionRecoveryManager& recovery, std::filesystem::path library_path,
-                       bool recovered, QWidget* parent)
+                       bool recovered, QWidget* parent, std::filesystem::path initial_path)
     : QMainWindow(parent),
       library_path_(std::move(library_path)),
       doc_(std::move(doc)),
       dispatcher_(undo_),
       settings_(settings),
-      recovery_(recovery) {
+      recovery_(recovery), current_path_(std::move(initial_path)) {
     setWindowTitle(QStringLiteral("Omega Graphics Studio"));
 
     setDockNestingEnabled(true);
 
     if (!recovered) saved_revision_ = doc_.revision;
-    if (!recovery_.begin_session(doc_)) {
-        QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
-    }
-    checkpoint_revision_ = doc_.revision;
-    auto* durable=new QLabel;
-    durable->setAccessibleName("Recovery status");
-    statusBar()->addPermanentWidget(durable);
-    undo_.on_commit=[this,durable](const doc::Document& changed){
-        if(&changed!=&doc_)return;
-        if(recovery_.checkpoint(changed)){
-            checkpoint_revision_=changed.revision;
-            durable->setText("Recovery copy "+QTime::currentTime().toString("HH:mm:ss"));
-        }else durable->setText("Recovery unavailable · Save now");
+    recovery_status_=new QLabel;
+    recovery_status_->setTextFormat(Qt::PlainText);
+    recovery_status_->setAccessibleName("Recovery status");
+    statusBar()->addPermanentWidget(recovery_status_);
+    if(!update_recovery(true))QMessageBox::warning(this,"Recovery","Could not start crash recovery. Save frequently.");
+    else if(recovered)recovery_status_->setText("Recovered · Save a copy");
+    undo_.on_commit=[this](const doc::Document& changed){
+        if(&changed==&doc_)update_recovery(false);
     };
     auto* checkpoint = new QTimer(this);
     connect(checkpoint, &QTimer::timeout, this, [this] {
-        if (doc_.revision == checkpoint_revision_ || saved_revision_ == doc_.revision) return;
-        if (recovery_.checkpoint(doc_)) {checkpoint_revision_ = doc_.revision; statusBar()->showMessage("Recovery copy updated · Save to keep your project",5000);}
-        else statusBar()->showMessage("Recovery checkpoint failed. Save your work.", 15000);
+        if(!recovery_ready_||doc_.revision!=checkpoint_revision_)update_recovery(false);
     });
     checkpoint->start(60000);
 
@@ -152,11 +146,11 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     canvas_->on_state_changed = [this] { refresh_panels(); };
     canvas_->on_frame_rendered = [this, cached=QImage(), key=Uuid{}, revision=doc_.revision]
         (const render::RenderSurface& surf, const Rect2d& vis) mutable {
-        if (histogram_) {
+        if (histogram_ && (histogram_->isVisible() || !histogram_->data().total_pixels)) {
             histogram_->set_histogram(compositor::DevelopPipeline::compute_histogram(surf));
         }
-        if (navigator_) {
-            if (cached.isNull() || (navigator_->isVisible() && (key!=doc_.id || revision!=doc_.revision))) {
+        if (navigator_ && (cached.isNull() || navigator_->isVisible())) {
+            if (cached.isNull() || key!=doc_.id || revision!=doc_.revision) {
                 const auto width=std::clamp(int(std::min(214.,116.*double(doc_.pixel_dimensions.width)/
                     double(doc_.pixel_dimensions.height))),1,214);
                 cached=artwork_preview(doc_,width).toImage();
@@ -177,6 +171,8 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
 
     build_menus_and_bars();
     build_docks();
+
+    connect(histogram_dock_,&QDockWidget::visibilityChanged,this,[this](bool shown){if(shown)canvas_->update();});
     build_library();
     build_production();
     build_context();
@@ -218,6 +214,21 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
 
 MainWindow::~MainWindow() = default;
 
+bool MainWindow::update_recovery(bool start){
+    // A failed session needs its metadata as well as a fresh checkpoint.
+    // Recreate both on the next edit or timer tick.
+    recovery_ready_=(start||!recovery_ready_)
+        ?recovery_.begin_session(doc_,current_path_).ok():recovery_.checkpoint(doc_).ok();
+    if(recovery_ready_){
+        checkpoint_revision_=doc_.revision;
+        recovery_status_->setText(start?QString():"Recovery copy "+QTime::currentTime().toString("HH:mm:ss"));
+    }else{
+        recovery_status_->setText("Recovery unavailable · Save now");
+        statusBar()->showMessage("Check disk space and permissions. Recovery will retry.",15000);
+    }
+    return recovery_ready_;
+}
+
 void MainWindow::apply_theme(settings::ThemeKind theme) {
     const bool dark=theme==settings::ThemeKind::Dark;
     const QString fg=dark ? "#e4e7ee" : "#252935";
@@ -227,7 +238,16 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
         QLabel, QCheckBox, QGroupBox, QDockWidget, QAbstractScrollArea > QWidget > QWidget {color:%1;}
         QPlainTextEdit {background:%3; color:%1; padding:8px;}
         QDockWidget::title {padding:7px 10px; font-weight:600;}
-        QToolBar {spacing:4px;}
+        QToolBar {spacing:5px;}
+        QToolBar#Studio {padding:5px 6px;border:none;background:%3;}
+        QToolBar#Selection {padding:4px;border:none;}
+        QWidget#modes QPushButton {padding:6px 9px;border:none;background:transparent;font-weight:600;color:%1;}
+        QWidget#modes QPushButton:hover {background:#504871;color:white;}
+        QWidget#modes QPushButton:checked {background:#6450cd;color:white;}
+        QToolBar#Studio QPushButton {border-radius:6px;}
+        QDockWidget::title {letter-spacing:0.4px;}
+        QLineEdit:focus,QComboBox:focus,QDoubleSpinBox:focus {border:1px solid %2;}
+        QMainWindow::separator:hover {background:%2;}
         QToolButton#activeTool {background:#433a74; color:white; border-radius:5px; padding:4px 14px 4px 7px;}
         QToolButton#activeTool:hover {background:#5c4f9e;}
         QToolBar#Tools {background:#272932; padding:5px;}
@@ -251,6 +271,16 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
         QPushButton:focus, QToolButton:focus {border:1px solid %2;}
         QToolTip {background:#343748; color:white; padding:6px; border:1px solid #706a98;}
     )").arg(fg,accent,dark ? "#20222b" : "#eceef5"));
+    if(settings_.get_preference("contrast")=="yes"){
+        setStyleSheet(styleSheet()+R"(
+          QMainWindow, QMenu, QDialog, QToolBar, QDockWidget::title, QMenuBar, QStatusBar {background:#080b10;color:white;}
+          QToolBar#Studio,QToolBar#Tools,QToolBar#Selection {background:#080b10;color:white;}
+          QLineEdit,QSpinBox,QDoubleSpinBox,QComboBox,QPushButton,QListWidget,QToolButton {background:#10151d;color:white;border:1px solid #b3c7dd;}
+          QPushButton:focus,QToolButton:focus,QLineEdit:focus,QComboBox:focus {border:2px solid #ffe56b;}
+          QPushButton:checked,QToolButton:checked,QListWidget::item:selected {background:#122c80;color:white;}
+          QLabel,QCheckBox,QGroupBox {color:white;}
+        )");
+    }
     (void)settings_.set_theme(theme);
 }
 
@@ -411,8 +441,15 @@ void MainWindow::build_menus_and_bars() {
     act_snap->setChecked(true);
     connect(act_snap, &QAction::toggled, canvas_, &CanvasViewportWidget::set_snap_enabled);
     view_menu->addSeparator();
-    view_menu->addAction("&Dark Theme", [this] { apply_theme(settings::ThemeKind::Dark); });
-    view_menu->addAction("&Light Theme", [this] { apply_theme(settings::ThemeKind::Light); });
+    auto theme=[this](settings::ThemeKind kind,bool contrast){
+        (void)settings_.set_preference("contrast",contrast?"yes":"no");
+        if(auto* workspace=dynamic_cast<Workspace*>(window())){
+            for(int i=0;i<workspace->count();++i)workspace->page(i)->apply_theme(kind);
+        }else apply_theme(kind);
+    };
+    view_menu->addAction("&Dark Theme",[theme]{theme(settings::ThemeKind::Dark,false);});
+    view_menu->addAction("&Light Theme",[theme]{theme(settings::ThemeKind::Light,false);});
+    view_menu->addAction("High contrast",[theme]{theme(settings::ThemeKind::Dark,true);});
 
     auto* window_menu = menuBar()->addMenu("&Window");
     window_menu->addAction("Photo Persona", [this] { switch_persona(StudioPersona::Photo); });
@@ -461,7 +498,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.1.9\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.2.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -469,13 +506,29 @@ void MainWindow::build_menus_and_bars() {
     auto* top_bar = addToolBar("Studio Bar");
     top_bar->setMovable(false);
     top_bar->setObjectName("Studio");
-    auto* brand = new QLabel("  Ω   OMEGA   ");
-    brand->setStyleSheet("font-size:15px; font-weight:700; letter-spacing:1px; color:#9583ef;");
-    top_bar->addWidget(brand)->setObjectName("railBrand");
+    auto* historyBar=new QWidget;
+    auto* historyRow=new QHBoxLayout(historyBar);
+    historyRow->setContentsMargins(0,0,0,0);
+    historyRow->setSpacing(2);
+    for(bool back:{true,false}){
+        auto* step=new QPushButton(back?"↶":"↷");
+        step->setObjectName(back?"historyUndo":"historyRedo");
+        step->setAccessibleName(back?"Undo":"Redo");
+        step->setToolTip(back?"Undo   Ctrl+Z":"Redo   Ctrl+Shift+Z");
+        step->setFixedSize(29,28);
+        step->setStyleSheet("QPushButton {font-size:18px;padding:0;} QPushButton:disabled {color:#88899c;}");
+        connect(step,&QPushButton::clicked,this,[this,back]{
+            if(back)(void)undo_.undo(doc_);else (void)undo_.redo(doc_);
+            refresh_panels();canvas_->update();
+        });
+        historyRow->addWidget(step);
+    }
+    top_bar->addWidget(historyBar)->setObjectName("railBrand");
     auto* persona_container = new QWidget(top_bar);
+    persona_container->setObjectName("modes");
     auto* p_layout = new QHBoxLayout(persona_container);
     p_layout->setContentsMargins(4, 2, 8, 2);
-    p_layout->setSpacing(4);
+    p_layout->setSpacing(1);
 
     const char* p_names[4] = {"Photo", "Develop", "Vector", "Prepress"};
     const char* p_icons[4] = {"photo", "develop", "vector", "prepress"};
@@ -513,6 +566,7 @@ void MainWindow::build_menus_and_bars() {
     top_bar->addWidget(ink_button_);
     project_title_=new QLabel;
     project_title_->setObjectName("project");
+    project_title_->setTextFormat(Qt::PlainText);
     project_title_->setAlignment(Qt::AlignCenter);
     project_title_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
     top_bar->addWidget(project_title_)->setObjectName("railTitle");
@@ -595,7 +649,20 @@ void MainWindow::build_menus_and_bars() {
             choice->setChecked(!simple||QStringList{"Move","Text","Brush","Eraser","Shape","Crop","Zoom","Hand","Pen"}.contains(tool->text()));
         });
     }
+    connect(essentials,&QAction::toggled,this,[this](bool simple){
+        (void)settings_.set_preference("rail.simple",simple?"yes":"no");
+    });
+    essentials->setChecked(settings_.get_preference("rail.simple")=="yes");
+    auto* mode=new QComboBox;
+    mode->addItems({"All tools","Essentials"});
+    mode->setCurrentIndex(essentials->isChecked()?1:0);
+    mode->setAccessibleName("Workspace tool set");
+    mode->setToolTip("Essentials keeps nine common tools on the rail. All tools remain available in Search.");
+    connect(mode,&QComboBox::currentIndexChanged,essentials,[essentials](int index){essentials->setChecked(index==1);});
+    connect(essentials,&QAction::toggled,mode,[mode](bool simple){mode->setCurrentIndex(simple?1:0);});
+    top_bar->insertWidget(top_bar->findChild<QAction*>("railBrand"),mode)->setObjectName("toolSet");
     canvas_->setAccessibleName("Design canvas");
+    save->setObjectName("saveProject");
     save->setAccessibleName("Save editable project");
     export_btn->setAccessibleName("Export a copy");
     project_title_->setMinimumWidth(0);
@@ -1255,6 +1322,17 @@ void MainWindow::build_command_palette() {
 
 void MainWindow::open_command_palette() {
     auto entries=commands_;
+    for(auto* tool:findChild<QToolBar*>("Tools")->actions()){
+        if(!tool->isCheckable())continue;
+        for(auto& entry:entries)if(entry.category=="Tool"&&entry.label==tool->toolTip()){
+            entry.action=[this,tool]{
+                canvas_->set_active_tool(ActiveTool(tool->data().toInt()));
+                tool->setChecked(true);
+                update_context();
+                canvas_->setFocus();
+            };
+        }
+    }
     for(auto* category:menuBar()->actions()){
         if(!category->menu())continue;
         for(auto* action:category->menu()->actions()){
@@ -1399,8 +1477,16 @@ void MainWindow::refresh_panels() {
         canvas_->select_objects(canvas_->objects());
     const auto title=current_path_.empty() ? QString::fromStdString(doc_.title) :
         QFileInfo(QString::fromStdU16String(current_path_.u16string())).fileName();
+    if(auto* undo=findChild<QPushButton*>("historyUndo"))undo->setEnabled(undo_.can_undo());
+    if(auto* redo=findChild<QPushButton*>("historyRedo"))redo->setEnabled(undo_.can_redo());
     const auto shown=title+(saved_revision_==doc_.revision ? "" : "  •");
-    project_title_->setText(shown.left(26));
+    project_title_->setText(project_title_->fontMetrics().elidedText(title,Qt::ElideMiddle,145));
+    project_title_->setToolTip(shown);
+    if(auto* save=findChild<QPushButton*>("saveProject")){
+        const bool changed=saved_revision_!=doc_.revision;
+        save->setText(changed?"●  Save":"Save");
+        save->setToolTip(changed?"Unsaved edits · Ctrl+S":current_path_.empty()?"Save your first project · Ctrl+S":"Saved · Ctrl+S");
+    }
     setWindowTitle(shown+"   —   Omega Graphics Studio");
     syncing_layers_ui_ = true;
     layers_list_->clear();
@@ -1538,7 +1624,7 @@ void MainWindow::replace_document(doc::Document next, std::filesystem::path path
     checkpoint_revision_ = doc_.revision;
     undo_.reset(doc_.id);
 
-    if (!recovery_.begin_session(doc_, current_path_)) {
+    if (!update_recovery(true)) {
         QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
     }
     canvas_->reset_document_state();
@@ -1606,7 +1692,7 @@ bool MainWindow::save_project(bool asCopy) {
     saved_revision_ = doc_.revision;
     refresh_panels();
     statusBar()->showMessage("Project saved",3000);
-    if (!recovery_.begin_session(doc_,current_path_)) {
+    if (!update_recovery(true)) {
         statusBar()->showMessage("Project saved, recovery checkpoint failed.", 15000);
     }
     return true;
@@ -1664,12 +1750,14 @@ void MainWindow::on_export(const std::string& ext) {
         options.standard=prepress::PdfStandard::Pdf16;
         options.bleed=prepress::BleedMargins::uniform(0);
         options.marks.crop_marks=options.marks.registration_marks=options.marks.page_info=false;
-        auto result=prepress::PdfXWriter::export_pdf_bytes(doc_,options);
-        QSaveFile output(file);
-        if(!result||!output.open(QIODevice::WriteOnly)||output.write(
-            reinterpret_cast<const char*>(result.value().first.data()),qint64(result.value().first.size()))
-            !=qint64(result.value().first.size())||!output.commit()){
-            QMessageBox::warning(this,"PDF","Could not create PDF. Check artwork and file permissions.");
+        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options](const auto& stage)->Result<void>{
+            auto pdf=prepress::PdfXWriter::export_pdf_bytes(snapshot,options);
+            if(!pdf)return pdf.error();
+            return formats::atomic_write_file(stage,pdf.value().first);
+        },[]{return true;});
+        if(!result){
+            if(result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
+            else QMessageBox::warning(this,"PDF",QString::fromStdString(result.error().message));
         }else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
         return;
     }
@@ -1682,12 +1770,34 @@ void MainWindow::on_export(const std::string& ext) {
     else if (ext == "pdf") opts.format = formats::ExportFormat::Pdf;
     else if (ext == "pdfx1a") opts.format = formats::ExportFormat::PdfX1a;
     else opts.format = formats::ExportFormat::Png;
-    if (auto r = formats::export_document(doc_, std::filesystem::path(file.toStdU16String()), opts); !r) {
-        QMessageBox::warning(this, "Export Failed", QString::fromStdString(r.error().message));
+    auto result=staged_output(this,file,[snapshot=doc_.snapshot(),opts](const auto& stage){
+        return formats::export_document(snapshot,stage,opts);
+    },[]{return true;});
+    if(!result){
+        if(result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
+        else QMessageBox::warning(this, "Export Failed", QString::fromStdString(result.error().message));
     } else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
 }
 
 bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
+    // Rejected and failed writes must never change the destination.
+    const auto guardPath=sandbox/"staged-output.txt";
+    const auto guardFile=QString::fromStdU16String(guardPath.u16string());
+    auto write=[](const std::filesystem::path& path,QString text)->Result<void>{
+        QFile f(QString::fromStdU16String(path.u16string()));
+        auto bytes=text.toUtf8();
+        if(!f.open(QIODevice::WriteOnly)||f.write(bytes)!=bytes.size())return Error{ErrorCode::IoError,"Write failed"};
+        return {};
+    };
+    if(!write(guardPath,"original"))return false;
+    auto conflict=staged_output(this,guardFile,[&](const auto& stage){return write(stage,"changed");},[]{return false;});
+    if(conflict||conflict.error().code!=ErrorCode::StaleRevision)return false;
+    auto failed=staged_output(this,guardFile,[](const auto&)->Result<void>{
+        return Error{ErrorCode::WorkerFailure,"Simulated failure"};
+    },[]{return true;});
+    QFile originalFile(guardFile);
+    if(failed||!originalFile.open(QIODevice::ReadOnly)||originalFile.readAll()!="original")return false;
+    originalFile.close();
     start_art(0);
     {
         auto copy=doc_.snapshot();

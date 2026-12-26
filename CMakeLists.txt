@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(OmegaGraphicsStudio
-    VERSION 0.1.9
+    VERSION 0.2.0
     DESCRIPTION "Offline-first desktop raster-vector graphics editor"
     LANGUAGES CXX
 )
@@ -39,6 +39,16 @@ add_library(omega_foundation STATIC
 )
 target_include_directories(omega_foundation PUBLIC core/foundation/include)
 omega_apply_warnings(omega_foundation)
+target_link_libraries(omega_foundation PRIVATE ZLIB::ZLIB)
+if(WIN32)
+    target_link_libraries(omega_foundation PRIVATE bcrypt)
+elseif(UNIX)
+    find_package(OpenSSL QUIET COMPONENTS Crypto)
+    if(TARGET OpenSSL::Crypto)
+        target_compile_definitions(omega_foundation PRIVATE OMEGA_USE_EVP)
+        target_link_libraries(omega_foundation PRIVATE OpenSSL::Crypto)
+    endif()
+endif()
 
 # 2. Document Core
 add_library(omega_document STATIC

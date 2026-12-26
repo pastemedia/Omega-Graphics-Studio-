@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "project_home.hpp"
+#include "staged_output.hpp"
 #include "main_window.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include <QCryptographicHash>
@@ -50,13 +52,7 @@ bool archive(const QString& source,const QString& folder,const QByteArray& expec
 
 void MainWindow::remember_file(){
     setProperty("projectFile",nameOf(current_path_));
-    if(!current_path_.empty()){
-        auto recent=QString::fromStdString(settings_.get_preference("recent.projects")).split('\n',Qt::SkipEmptyParts);
-        auto file=nameOf(current_path_);
-        recent.removeAll(file);
-        recent.prepend(file);
-        (void)settings_.set_preference("recent.projects",recent.mid(0,8).join('\n').toStdString());
-    }
+    if(!current_path_.empty())home::remember(settings_,nameOf(current_path_),doc_);
     saved_digest_=current_path_.empty()?QByteArray{}:fingerprint(nameOf(current_path_));
 }
 
@@ -77,7 +73,23 @@ bool MainWindow::save_protected(const std::filesystem::path& path){
         if(digest.isEmpty()||!archive(file,archivePath(library_path_,file),digest))
             return fail("Could not preserve the previous version. Check free space and file permissions.");
     }
-    if(auto r=formats::save_ogd(doc_,path);!r)return fail(QString::fromStdString(r.error().message));
+    const auto revision=doc_.revision;
+    const auto id=doc_.id;
+    auto result=staged_output(this,file,[snapshot=doc_.snapshot()](const auto& stage)->Result<void>{
+        if(auto write=formats::save_ogd(snapshot,stage);!write)return write.error();
+        auto check=formats::load_ogd(stage);
+        if(!check||check.value().id!=snapshot.id||check.value().revision!=snapshot.revision||
+           check.value().layers.size()!=snapshot.layers.size()||check.value().root_layer_ids!=snapshot.root_layer_ids)
+            return Error{ErrorCode::IntegrityError,"The saved project could not be verified."};
+        return {};
+    },[&]{return doc_.id==id&&doc_.revision==revision&&(!info.exists()||fingerprint(file)==digest);});
+    if(!result){
+        if(result.error().code==ErrorCode::Cancelled){
+            statusBar()->showMessage("Save cancelled. Original file unchanged.",5000);
+            return false;
+        }
+        return fail(QString::fromStdString(result.error().message));
+    }
     current_path_=path;
     remember_file();
     return true;

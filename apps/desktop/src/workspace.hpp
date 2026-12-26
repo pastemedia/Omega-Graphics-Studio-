@@ -13,6 +13,8 @@ class Workspace final : public QTabWidget {
     void close_tab(int index);
     void resizeEvent(QResizeEvent* event) override;
     void adapt_panels();
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void replace_text();
     void guide_first_design();

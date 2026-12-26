@@ -81,7 +81,7 @@ PhysicalUnit unit_from_string(std::string_view s) {
 
 } // namespace
 
-Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path) {
+Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path, SavePurpose purpose) {
     if (auto inv = doc.validate_invariants(); !inv) {
         return inv;
     }
@@ -311,23 +311,25 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
     doc_json["layers"] = std::move(layers_arr);
     entries["document.json"] = str_to_bytes(doc_json.dump(2));
 
-    // Render compact preview.png (capped at 256px max side)
-    const int32_t max_side = 256;
-    const double src_w = std::max(1.0, static_cast<double>(doc.pixel_dimensions.width));
-    const double src_h = std::max(1.0, static_cast<double>(doc.pixel_dimensions.height));
-    const double scale = std::min(1.0, static_cast<double>(max_side) / std::max(src_w, src_h));
-    const int32_t pw = std::max(1, static_cast<int32_t>(src_w * scale));
-    const int32_t ph = std::max(1, static_cast<int32_t>(src_h * scale));
-    render::RenderSurface preview(pw, ph);
-    render::SoftwareRenderBackend backend;
-    typo::TextShaper shaper;
-    compositor::TiledCompositor comp;
-    render::ViewportRenderRequest req;
-    req.doc_to_device = Transform2d::scale(scale, scale);
-    req.visible_doc_rect = Rect2d{0.0, 0.0, src_w, src_h};
-    if (comp.render(doc, req, backend, preview, shaper)) {
-        if (auto png = encode_png_rgba(preview)) {
-            entries["preview.png"] = std::move(png.value());
+    if (purpose == SavePurpose::Project) {
+        // Render compact preview.png (capped at 256px max side)
+        const int32_t max_side = 256;
+        const double src_w = std::max(1.0, static_cast<double>(doc.pixel_dimensions.width));
+        const double src_h = std::max(1.0, static_cast<double>(doc.pixel_dimensions.height));
+        const double scale = std::min(1.0, static_cast<double>(max_side) / std::max(src_w, src_h));
+        const int32_t pw = std::max(1, static_cast<int32_t>(src_w * scale));
+        const int32_t ph = std::max(1, static_cast<int32_t>(src_h * scale));
+        render::RenderSurface preview(pw, ph);
+        render::SoftwareRenderBackend backend;
+        typo::TextShaper shaper;
+        compositor::TiledCompositor comp;
+        render::ViewportRenderRequest req;
+        req.doc_to_device = Transform2d::scale(scale, scale);
+        req.visible_doc_rect = Rect2d{0.0, 0.0, src_w, src_h};
+        if (comp.render(doc, req, backend, preview, shaper)) {
+            if (auto png = encode_png_rgba(preview)) {
+                entries["preview.png"] = std::move(png.value());
+            }
         }
     }
 
@@ -346,6 +348,13 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
     manifest["files"] = std::move(files_obj);
     entries["manifest.json"] = str_to_bytes(manifest.dump(2));
 
+    const ZipSecurityLimits defaults;
+    uint64_t remaining=defaults.max_total_uncompressed_bytes;
+    for(const auto& entry:entries){
+        if(entry.second.size()>defaults.max_entry_uncompressed_bytes||entry.second.size()>remaining)
+            return Error{ErrorCode::ResourceLimit,"Project exceeds the supported reopening limits"};
+        remaining-=entry.second.size();
+    }
     auto zip_bytes = build_zip_bytes(entries);
     if (!zip_bytes) {
         return zip_bytes.error();
@@ -363,6 +372,8 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
     if (sz <= 0) {
         return Error{ErrorCode::ParseError, ".ogd archive is empty"};
     }
+    if(static_cast<uint64_t>(sz)>UINT32_MAX)
+        return Error{ErrorCode::ResourceLimit,"Project exceeds supported archive size"};
     in.seekg(0, std::ios::beg);
     std::vector<uint8_t> archive(static_cast<std::size_t>(sz));
     if (!in.read(reinterpret_cast<char*>(archive.data()), sz)) {
@@ -387,6 +398,8 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
     if (!files_meta || !files_meta->is_object()) {
         return Error{ErrorCode::IntegrityError, "manifest.json missing files map"};
     }
+    if(files_meta->as_object().size()!=files.size()-1||files_meta->find("manifest.json"))
+        return Error{ErrorCode::IntegrityError,"Archive and manifest file lists disagree"};
     for (const auto& [name, meta] : files_meta->as_object()) {
         auto it = files.find(name);
         if (it == files.end()) {

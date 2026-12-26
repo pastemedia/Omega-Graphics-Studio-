@@ -29,7 +29,7 @@ enum class StudioPersona : uint8_t { Photo, Develop, Vector, Prepress };
 class MainWindow final : public QMainWindow {
 public:
     MainWindow(doc::Document doc, settings::SettingsStore& settings,
-               recovery::SessionRecoveryManager& recovery, std::filesystem::path library_path, bool recovered = false, QWidget* parent = nullptr);
+               recovery::SessionRecoveryManager& recovery, std::filesystem::path library_path, bool recovered = false, QWidget* parent = nullptr, std::filesystem::path initial_path = {});
     ~MainWindow() override;
 
     void switch_persona(StudioPersona persona);
@@ -125,6 +125,9 @@ private:
     void sync_develop_controls();
     std::optional<uint64_t> saved_revision_;
     uint64_t checkpoint_revision_ = 0;
+    bool recovery_ready_ = false;
+    QLabel* recovery_status_ = nullptr;
+    bool update_recovery(bool start);
     void on_export(const std::string& ext);
 
     doc::Document doc_;

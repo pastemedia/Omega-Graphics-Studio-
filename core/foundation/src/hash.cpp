@@ -1,5 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/foundation/hash.hpp"
+#include <zlib.h>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(OMEGA_USE_EVP)
+#include <openssl/evp.h>
+#endif
 
 #include <cstring>
 
@@ -125,6 +135,26 @@ private:
 } // namespace
 
 std::array<uint8_t, 32> sha256_bytes(std::span<const uint8_t> data) {
+    // Keep the portable implementation for small inputs and unavailable providers.
+    if (data.size() >= 4096) {
+#if defined(_WIN32)
+        if (data.size() <= MAXULONG) {
+            BCRYPT_ALG_HANDLE algorithm = nullptr;
+            if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+                std::array<uint8_t, 32> digest{};
+                const auto status = BCryptHash(algorithm, nullptr, 0, const_cast<PUCHAR>(data.data()),
+                    static_cast<ULONG>(data.size()), digest.data(), static_cast<ULONG>(digest.size()));
+                BCryptCloseAlgorithmProvider(algorithm, 0);
+                if (status == 0) return digest;
+            }
+        }
+#elif defined(OMEGA_USE_EVP)
+        std::array<uint8_t, 32> digest{};
+        unsigned int size = 0;
+        if (EVP_Digest(data.data(), data.size(), digest.data(), &size, EVP_sha256(), nullptr) == 1 &&
+            size == digest.size()) return digest;
+#endif
+    }
     Sha256 hasher;
     hasher.update(data.data(), data.size());
     return hasher.finish();
@@ -148,15 +178,8 @@ std::string sha256_hex(std::string_view text) {
 }
 
 uint32_t crc32(std::span<const uint8_t> data, uint32_t initial) {
-    uint32_t crc = ~initial;
-    for (uint8_t byte : data) {
-        crc ^= static_cast<uint32_t>(byte);
-        for (int bit = 0; bit < 8; ++bit) {
-            const uint32_t mask = static_cast<uint32_t>(-(static_cast<int32_t>(crc & 1U)));
-            crc = (crc >> 1U) ^ (0xEDB88320U & mask);
-        }
-    }
-    return ~crc;
+    if (data.empty()) return initial;
+    return static_cast<uint32_t>(::crc32_z(initial, data.data(), data.size()));
 }
 
 } // namespace omega

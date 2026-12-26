@@ -97,6 +97,13 @@ int main() {
     in.close();
     auto entries = formats::extract_zip_bytes(raw);
     OMEGA_CHECK(entries.ok());
+    auto undeclared=entries.value();
+    undeclared["unlisted.bin"]={1,2,3};
+    auto unexpected=formats::build_zip_bytes(undeclared);
+    OMEGA_CHECK(unexpected.ok());
+    OMEGA_CHECK(formats::atomic_write_file(ogd_path,unexpected.value()).ok());
+    OMEGA_CHECK(!formats::load_ogd(ogd_path));
+    OMEGA_CHECK(!formats::build_zip_bytes({{std::string(65536,'a'),{1}}}));
     // Mutate document.json content without updating manifest.json
     entries.value()["document.json"].push_back(' ');
     auto tampered_zip = formats::build_zip_bytes(entries.value());
