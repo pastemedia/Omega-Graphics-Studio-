@@ -76,6 +76,7 @@ private:
     void show_catalogue();
     void generate_layout(int kind);
     void gradient_dialog();
+    void draw_gradient(bool radial);
     void pixel_action(ActiveTool tool,const std::vector<DocumentCoord>& points);
     void build_pixels();
     void preview_export();

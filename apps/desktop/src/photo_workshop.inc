@@ -157,8 +157,12 @@ void MainWindow::photo_lab(){
         j["zone"]=zone.currentIndex();j["enabled"]=enabled.isChecked();
         return PhotoRecipe::read(j);
     };
+    HistogramWidget previewHistogram;
+    previewHistogram.setFixedHeight(82);previewHistogram.setToolTip("Corrected preview before the mask. Transparent pixels excluded.");
+    d.left.addWidget(&previewHistogram);
     auto refresh=[&]{
         auto output=corrected(d.proxy,recipe());
+        compositor::HistogramData bins;
         int white=0,black=0,total=0;
         for(int y=0;y<output.height();++y){
             auto* p=output.scanLine(y);
@@ -166,6 +170,8 @@ void MainWindow::photo_lab(){
             for(int x=0;x<output.width();++x,p+=4){
                 if(!p[3])continue;
                 ++total;
+                ++bins.r[p[0]];++bins.g[p[1]];++bins.b[p[2]];
+                ++bins.luma[(54*p[0]+183*p[1]+19*p[2]+128)/256];
                 bool hi=std::max({p[0],p[1],p[2]})==255;
                 bool lo=std::max({p[0],p[1],p[2]})==0;
                 white+=hi;black+=lo;
@@ -173,6 +179,11 @@ void MainWindow::photo_lab(){
                 else if(clipping.isChecked()&&(hi||lo)){p[0]=hi?255:30;p[1]=45;p[2]=hi?45:255;}
             }
         }
+        bins.total_pixels=uint64_t(total);
+        for(size_t i=0;i<256;++i)bins.max_count=std::max({bins.max_count,bins.r[i],bins.g[i],bins.b[i],bins.luma[i]});
+        bins.clipped_shadows_pct=100.*black/std::max(1,total);
+        bins.clipped_highlights_pct=100.*white/std::max(1,total);
+        previewHistogram.set_histogram(bins);
         d.show_image(output);
         d.note.setText(QString("Click neutral grey for white balance. Layer preview before masking.\nBlack %1%   ·   Clipped channels %2%   ·   Original pixels retained")
             .arg(100.*black/std::max(1,total),0,'f',2).arg(100.*white/std::max(1,total),0,'f',2));
@@ -232,6 +243,61 @@ void MainWindow::photo_lab(){
         amount->setValue(qRound(setting.amount));zone.setCurrentIndex(setting.zone);
         enabled.setChecked(setting.enabled);d.debounce.start(80);
     };
+    // Presets hold adjustment values only. Never persist pixels or mask data.
+    constexpr auto key="studio.photoLooks.v1";
+    auto saved=JsonValue::parse(settings_.get_preference(key,"{}"));
+    auto looks=saved&&saved.value().is_object()?saved.value():JsonValue::make_object();
+    auto factory=compositor::DevelopPipeline::presets();
+    auto* lookRow=new QHBoxLayout;d.left.addLayout(lookRow);
+    QComboBox choices;choices.setObjectName("photoLooks");choices.setAccessibleName("Colour preset");
+    choices.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    choices.setMinimumContentsLength(14);
+    choices.setToolTip("Load adjustments. Develop clarity and vignette are excluded.");
+    QPushButton saveLook("Save as…"),deleteLook("Delete…");
+    saveLook.setObjectName("saveLook");
+    saveLook.setToolTip("Keep these settings on this computer, even if you cancel the layer edit.");
+    lookRow->addWidget(&choices,1);lookRow->addWidget(&saveLook);lookRow->addWidget(&deleteLook);
+    auto populate=[&](QString selected){
+        choices.clear();choices.addItem("Load colour preset…");
+        for(const auto& entry:factory)choices.addItem(QString::fromStdString(entry.name));
+        for(const auto& [name,value]:looks.as_object()){
+            if(!value.is_object())continue;
+            QString label=QString::fromStdString(name);
+            choices.addItem("My presets  /  "+label,label);
+        }
+        if(!selected.isEmpty())choices.setCurrentIndex(choices.findData(selected));
+        deleteLook.setEnabled(choices.currentData().isValid());
+    };
+    populate({});
+    auto persist=[&](JsonValue next,QString selected){
+        if(!settings_.set_preference(key,next.dump())){
+            QMessageBox::warning(&d,"Colour presets","Could not save preferences on this computer.");return;
+        }
+        looks=std::move(next);populate(selected);
+    };
+    connect(&choices,&QComboBox::activated,&d,[&](int i){
+        auto label=choices.itemData(i);
+        deleteLook.setEnabled(label.isValid());
+        if(i==0)return;
+        if(label.isValid()){
+            if(auto* entry=looks.find(label.toString().toStdString()))restore(PhotoRecipe::read(*entry));
+        }else restore(PhotoRecipe::read(factory.at(size_t(i-1)).settings.to_json()));
+    });
+    connect(&saveLook,&QPushButton::clicked,&d,[&]{
+        auto name=QInputDialog::getText(&d,"Save colour preset","Name on this computer",QLineEdit::Normal,
+                                        choices.currentData().toString()).trimmed();
+        if(name.isEmpty())return;
+        if(name.size()>60){QMessageBox::warning(&d,"Colour presets","Use up to 60 characters.");return;}
+        if(looks.find(name.toStdString())&&QMessageBox::question(&d,"Replace preset","Replace “"+name+"”?",
+           QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        auto next=looks;next[name.toStdString()]=recipe().json();persist(std::move(next),name);
+    });
+    connect(&deleteLook,&QPushButton::clicked,&d,[&]{
+        auto name=choices.currentData().toString();
+        if(name.isEmpty()||QMessageBox::question(&d,"Delete preset","Delete “"+name+"” from this computer?",
+           QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        auto next=looks;next.as_object().erase(name.toStdString());persist(std::move(next),{});
+    });
     connect(&copyGrade,&QPushButton::clicked,&d,[&]{
         copied=recipe();pasteGrade.setEnabled(true);copyGrade.setText("Copied");
     });

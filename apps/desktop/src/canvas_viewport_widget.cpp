@@ -75,7 +75,64 @@ CanvasViewportWidget::CanvasViewportWidget(doc::Document& doc,
     brush_settings_.color = doc::ColorRgba{0.10f, 0.45f, 0.90f, 1.0f};
 }
 
+void CanvasViewportWidget::arm_gradient(bool radial,std::vector<doc::GradientStop> stops,GradientCommit commit){
+    gradient_=GradientDrag{radial,std::move(stops),std::move(commit),doc_.revision,std::nullopt,{},std::nullopt};
+    setCursor(Qt::CrossCursor);
+    setFocus();
+    update();
+}
+
+void CanvasViewportWidget::cancel_gradient(){
+    if(!gradient_)return;
+    gradient_.reset();
+    setCursor(Qt::ArrowCursor);
+    update();
+}
+
+void CanvasViewportWidget::move_gradient(DocumentCoord point,bool constrain){
+    auto& g=*gradient_;
+    auto a=*g.start;
+    if(constrain){
+        constexpr double step=0.2617993877991494;
+        double dx=point.x-a.x,dy=point.y-a.y;
+        double angle=std::round(std::atan2(dy,dx)/step)*step;
+        double distance=std::hypot(dx,dy);
+        point={a.x+distance*std::cos(angle),a.y+distance*std::sin(angle)};
+    }
+    g.end=point;
+    update();
+}
+
+bool CanvasViewportWidget::apply_gradient(doc::Layer& layer) const {
+    const auto& g=*gradient_;
+    if(!g.start||g.revision!=doc_.revision||layer.common.lock_flags||
+       std::hypot(g.end.x-g.start->x,g.end.y-g.start->y)*viewport_.zoom<3)return false;
+    auto inv=layer.common.transform.invert();
+    if(!inv)return false;
+    auto a=inv->map_point(g.start->x,g.start->y);
+    auto b=inv->map_point(g.end.x,g.end.y);
+    bool changed=false;
+    for(size_t i=0;i<layer.vector.paths.size();++i){
+        if(g.path&&*g.path!=i)continue;
+        auto& path=layer.vector.paths[i];
+        if(!path.fill)continue;
+        doc::FillStyle fill{g.stops.front().color,path.fill->rule};
+        if(g.radial){
+            fill.kind=doc::PaintKind::RadialGradient;
+            fill.radial_gradient=doc::RadialGradient{a.x,a.y,std::hypot(b.x-a.x,b.y-a.y),g.stops};
+        }else{
+            fill.kind=doc::PaintKind::LinearGradient;
+            fill.linear_gradient=doc::LinearGradient{a.x,a.y,b.x,b.y,g.stops};
+        }
+        path.fill=std::move(fill);
+        changed=true;
+    }
+    if(changed)layer.vector.raw_svg.clear();
+    return changed;
+}
+
 void CanvasViewportWidget::set_active_tool(ActiveTool tool) {
+    cancel_gradient();
     if (active_tool_ == ActiveTool::Pen && tool != ActiveTool::Pen && pen_active_) {
         cancel_pen_path();
     }
@@ -96,7 +153,7 @@ void CanvasViewportWidget::set_active_tool(ActiveTool tool) {
 
 void CanvasViewportWidget::set_selected_layer(std::optional<Uuid> layer_id) {
     extra_.clear();
-    if (selected_layer_id_!=layer_id) reset_nodes();
+    if (selected_layer_id_!=layer_id) {cancel_gradient();reset_nodes();}
     selected_layer_id_ = std::move(layer_id);
     update();
 }
@@ -525,6 +582,10 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         background.emplace(doc_.snapshot());
         background->layers.at(*editing_text).common.visible=false;
     }
+    if(gradient_&&gradient_->start&&selected_layer_id_&&doc_.find_layer(*selected_layer_id_)){
+        if(!background)background.emplace(doc_.snapshot());
+        apply_gradient(background->layers.at(*selected_layer_id_));
+    }
     const bool rendered = comp.render(background?*background:doc_, req, backend, base_surface, shaper_,
                                       doc::ColorRgba{1,1,1,1})
                               .ok();
@@ -605,7 +666,22 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         }
     }
 
-    if(active_tool_==ActiveTool::Move) overlay(p);
+    if(gradient_){
+        p.save();
+        if(gradient_->start){
+            auto a=viewport_.doc_to_viewport(*gradient_->start),b=viewport_.doc_to_viewport(gradient_->end);
+            QPointF start(a.x,a.y),end(b.x,b.y);
+            p.setPen(QPen(Qt::black,3));p.drawLine(start,end);
+            p.setPen(QPen(Qt::white,1.5));p.drawLine(start,end);
+            p.setPen(QPen(Qt::black,1.5));p.setBrush(Qt::white);p.drawEllipse(start,5,5);
+            p.setBrush(QColor("#70edff"));p.drawEllipse(end,6,6);
+        }
+        const QString hint=QString("%1 gradient   ·   Drag for all   ·   Ctrl one shape   ·   Shift 15°   ·   Esc cancel")
+                           .arg(gradient_->radial?"Radial":"Linear");
+        const QRectF badge(10,10,p.fontMetrics().horizontalAdvance(hint)+24,32);
+        p.setPen(Qt::NoPen);p.setBrush(QColor(20,23,32,235));p.drawRoundedRect(badge,6,6);
+        p.setPen(Qt::white);p.drawText(badge,Qt::AlignCenter,hint);p.restore();
+    }else if(active_tool_==ActiveTool::Move) overlay(p);
     if(!stroke_.empty()){
         QPolygonF line;
         for(auto pt:stroke_){auto q=viewport_.doc_to_viewport(pt);line<<QPointF(q.x,q.y);}
@@ -829,6 +905,40 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
     const DocumentCoord doc_pt = viewport_.viewport_to_doc({local_x, local_y});
     cursor_doc_ = doc_pt;
 
+    if(gradient_&&event->button()==Qt::RightButton){cancel_gradient();return;}
+    if(gradient_&&event->button()==Qt::LeftButton&&!space_pan_){
+        if(event->modifiers().testFlag(Qt::ControlModifier)){
+            auto* l=selected_layer_id_?doc_.find_layer(*selected_layer_id_):nullptr;
+            if(!l||doc_.revision!=gradient_->revision){cancel_gradient();return;}
+            // Hit-test once in screen space. The topmost filled path wins.
+            const auto& paths=l->vector.paths;
+            for(size_t i=paths.size();i>0;--i){
+                const auto& path=paths[i-1];
+                if(!path.fill)continue;
+                auto outline=to_qpainter_path(path,l->common.transform,viewport_);
+                outline.setFillRule(path.fill->rule==doc::FillRule::EvenOdd?Qt::OddEvenFill:Qt::WindingFill);
+                if(!outline.contains(QPointF(local_x,local_y)))continue;
+                gradient_->path=i-1;
+                auto& stops=gradient_->stops;
+                if(path.fill->linear_gradient&&path.fill->linear_gradient->stops.size()>=2)
+                    stops=path.fill->linear_gradient->stops;
+                else if(path.fill->radial_gradient&&path.fill->radial_gradient->stops.size()>=2)
+                    stops=path.fill->radial_gradient->stops;
+                else{
+                    auto colour=path.fill->color,end=stops.back().color;
+                    if(std::abs(colour.r-end.r)+std::abs(colour.g-end.g)+std::abs(colour.b-end.b)<.1f)
+                        end=colour.r+colour.g+colour.b>1.5f?doc::ColorRgba{0,0,0,1}:doc::ColorRgba{1,1,1,1};
+                    stops={{0,colour},{1,end}};
+                }
+                break;
+            }
+            if(!gradient_->path){
+                QToolTip::showText(event->globalPosition().toPoint(),"Start inside a filled shape",this);
+                return;
+            }
+        }
+        gradient_->start=gradient_->end=doc_pt;update();return;
+    }
     // Allow dragging the Develop Before/After split divider
     if (split_view_ && !live_develop_.is_identity() && event->button() == Qt::LeftButton) {
         const double cw = std::max(1.0, static_cast<double>(width() - static_cast<int>(offset)));
@@ -1043,6 +1153,9 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
     cursor_doc_ = doc_pt;
     if (on_cursor_moved) on_cursor_moved(doc_pt);
 
+    if(gradient_&&gradient_->start&&!panning_){
+        move_gradient(doc_pt,event->modifiers().testFlag(Qt::ShiftModifier));return;
+    }
     if(tracing_ && !panning_) {
         if(active_tool_!=ActiveTool::PolygonLasso && active_tool_!=ActiveTool::Line &&
            active_tool_!=ActiveTool::Dimension && !stroke_.empty() &&
@@ -1114,6 +1227,18 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
 
     if (event->button()==Qt::MiddleButton) {panning_=false;return;}
     if (event->button()!=Qt::LeftButton) return;
+    if(gradient_&&gradient_->start){
+        move_gradient(doc_pt,event->modifiers().testFlag(Qt::ShiftModifier));
+        auto* layer=selected_layer_id_?doc_.find_layer(*selected_layer_id_):nullptr;
+        if(layer){
+            auto next=layer->snapshot();
+            if(apply_gradient(next)){
+                auto commit=std::move(gradient_->commit);
+                cancel_gradient();commit(next);return;
+            }
+        }
+        cancel_gradient();return;
+    }
     if (pen_drag_) {pen_drag_=false;update();return;}
     if(tracing_ && event->button()==Qt::LeftButton){
         if(active_tool_!=ActiveTool::PolygonLasso){stroke_.push_back(doc_pt);finish_stroke();}
@@ -1202,6 +1327,7 @@ void CanvasViewportWidget::wheelEvent(QWheelEvent* event) {
 
 void CanvasViewportWidget::keyPressEvent(QKeyEvent* event) {
     const int key=event->key();
+    if(gradient_&&key==Qt::Key_Escape){cancel_gradient();return;}
     if (pen_active_ && key==Qt::Key_Backspace) {
         pen_drag_=false;
         pen_preview_.nodes.pop_back();

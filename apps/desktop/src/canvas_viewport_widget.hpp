@@ -49,6 +49,8 @@ public:
                          QWidget* parent = nullptr);
 
     void set_active_tool(ActiveTool tool);
+    using GradientCommit=std::function<void(const doc::Layer&)>;
+    void arm_gradient(bool radial,std::vector<doc::GradientStop> stops,GradientCommit commit);
     void select_objects(std::vector<Uuid> ids);
     std::vector<Uuid> objects() const;
     Rect2d bounds() const;
@@ -132,6 +134,19 @@ protected:
 
 private:
     std::vector<Uuid> extra_;
+    struct GradientDrag {
+        bool radial;
+        std::vector<doc::GradientStop> stops;
+        GradientCommit commit;
+        doc::Revision revision;
+        std::optional<DocumentCoord> start;
+        DocumentCoord end{};
+        std::optional<size_t> path;
+    };
+    std::optional<GradientDrag> gradient_;
+    void cancel_gradient();
+    void move_gradient(DocumentCoord point,bool constrain);
+    bool apply_gradient(doc::Layer& layer) const;
     int handle_=-1;
     Rect2d start_box_{};
     Transform2d preview_{};

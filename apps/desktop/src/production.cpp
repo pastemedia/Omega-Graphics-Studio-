@@ -26,6 +26,8 @@
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QMouseEvent>
+#include <QKeyEvent>
 #include <QApplication>
 #include <QActionGroup>
 #include <QDoubleSpinBox>
@@ -65,6 +67,8 @@ void MainWindow::build_production(){
     action("Text layout…",[this]{layout_dialog();});
     action("Type echo…",[this]{type_echo();});
     action("Gradient fill…",[this]{gradient_dialog();});
+    action("Draw linear gradient",[this]{draw_gradient(false);})->setShortcut(QKeySequence("Shift+G"));
+    action("Draw radial gradient",[this]{draw_gradient(true);});
     m->addSeparator();
     QStringList labels={"Table grid","Carton wrap & folds","Rosette","QR code","EAN-13 barcode","Extract English text (OCR)","Text columns"};
     for(int i=0;i<labels.size();++i)action(labels[i]+"…",[this,i]{generate_layout(i);});
@@ -182,6 +186,38 @@ static void paint_gradient(doc::Layer& layer,const std::vector<doc::GradientStop
         p.fill=f;
     }
 }
+void MainWindow::draw_gradient(bool radial){
+    auto id=canvas_->selected_layer();
+    auto* l=id?doc_.find_layer(*id):nullptr;
+    if(!l||canvas_->objects().size()!=1||l->common.lock_flags||!l->common.visible||
+       !l->common.transform.invert()||canvas_->editing_text){
+        statusBar()->showMessage("Select one visible, unlocked vector layer first",5000);return;
+    }
+    std::vector<doc::GradientStop> stops;
+    for(const auto& p:l->vector.paths){
+        if(!p.fill)continue;
+        auto& fill=*p.fill;
+        if(fill.linear_gradient)stops=fill.linear_gradient->stops;
+        else if(fill.radial_gradient)stops=fill.radial_gradient->stops;
+        if(stops.size()<2){
+            auto end=rgb(ink_);
+            auto c=fill.color;
+            if(std::abs(end.r-c.r)+std::abs(end.g-c.g)+std::abs(end.b-c.b)<.1f)
+                end=c.r+c.g+c.b>1.5f?rgb(Qt::black):rgb(Qt::white);
+            stops={{0,c},{1,end}};
+        }
+        break;
+    }
+    if(stops.empty()){
+        statusBar()->showMessage("Select artwork with a fill. Use Gradient fill to add one.",5000);return;
+    }
+    auto* tools=findChild<QToolBar*>("Tools");
+    tools->actions().front()->trigger();
+    canvas_->arm_gradient(radial,std::move(stops),[this](const doc::Layer& draft){
+        edit_layer(draft.common.id,[&](auto& layer){layer.vector.paths=draft.vector.paths;},"Draw gradient");
+    });
+}
+
 void MainWindow::gradient_dialog(){
     auto id=canvas_->selected_layer();
     auto* layer=id?doc_.find_layer(*id):nullptr;
@@ -206,7 +242,12 @@ void MainWindow::gradient_dialog(){
     radius.setRange(1,200);
     form.addRow("Angle",&angle);form.addRow("Centre X",&cx);form.addRow("Centre Y",&cy);form.addRow("Radius",&radius);
     std::vector<doc::GradientStop> stops{{0,rgb(ink_)},{1,rgb(QColor("#684ed7"))}};
-    const auto& path=layer->vector.paths.front();
+    const auto& paths=layer->vector.paths;
+    auto first=std::find_if(paths.begin(),paths.end(),[](const auto& p){
+        return p.fill&&(p.fill->linear_gradient||p.fill->radial_gradient);
+    });
+    if(first==paths.end())first=std::find_if(paths.begin(),paths.end(),[](const auto& p){return p.fill.has_value();});
+    const auto& path=first==paths.end()?paths.front():*first;
     if(path.fill&&path.fill->linear_gradient){
         auto& g=*path.fill->linear_gradient;
         angle.setValue(qRound(std::atan2(g.y2-g.y1,g.x2-g.x1)*57.29578));stops=g.stops;
@@ -227,8 +268,21 @@ void MainWindow::gradient_dialog(){
     form.addRow(&buttons);form.addRow("Stop",&which);form.addRow("Colour",&picker);
     QDoubleSpinBox pos;pos.setSuffix("%");pos.setSingleStep(1);
     form.addRow("Position",&pos);form.addRow("Opacity",&opacity);
-    form.addRow(new QLabel("Fits each shape in this layer separately."));
+    QCheckBox keep("Keep existing gradient placement");
+    bool existing=path.fill&&(path.fill->linear_gradient||path.fill->radial_gradient);
+    keep.setChecked(existing);keep.setVisible(existing);form.addRow(&keep);
+    QLabel hint;form.addRow(&hint);
     auto apply=[&](doc::Layer& target){
+        if(keep.isChecked()){
+            for(auto& p:target.vector.paths){
+                if(!p.fill)continue;
+                if(p.fill->linear_gradient)p.fill->linear_gradient->stops=stops;
+                else if(p.fill->radial_gradient)p.fill->radial_gradient->stops=stops;
+                else continue;
+                p.fill->color=stops.front().color;
+            }
+            return;
+        }
         paint_gradient(target,stops,mode.currentIndex()==1,angle.value(),cx.value()/100.,cy.value()/100.,radius.value()/100.);
     };
     QTimer timer;timer.setSingleShot(true);
@@ -258,8 +312,10 @@ void MainWindow::gradient_dialog(){
         pos.setRange(index?100*stops[index-1].offset:0,index<last?100*stops[index+1].offset:100);
         pos.setValue(100*s.offset);opacity.setValue(qRound(v.a*100));
         remove.setEnabled(last>1);add.setEnabled(last<7);
-        form.setRowVisible(&angle,!mode.currentIndex());
-        for(auto* box:{&cx,&cy,&radius})form.setRowVisible(box,mode.currentIndex());
+        mode.setEnabled(!keep.isChecked());
+        hint.setText(keep.isChecked()?"Updates stops on existing gradients only.":"Fits each shape in this layer separately.");
+        form.setRowVisible(&angle,!keep.isChecked()&&!mode.currentIndex());
+        for(auto* box:{&cx,&cy,&radius})form.setRowVisible(box,!keep.isChecked()&&mode.currentIndex());
         timer.start(100);
     };
     auto changed=[&]{preset.setCurrentIndex(0);update();};
@@ -269,6 +325,7 @@ void MainWindow::gradient_dialog(){
         if(i==3){a=b=c=stops[index].color;a.a=1;b.a=.5f;c.a=0;}
         stops={{0,a},{.5,b},{1,c}};index=1;update();
     });
+    connect(&keep,&QCheckBox::toggled,&d,update);
     connect(&mode,&QComboBox::currentIndexChanged,&d,update);
     for(auto* box:{&angle,&cx,&cy,&radius})connect(box,&QSpinBox::valueChanged,&d,[&]{timer.start(100);});
     connect(&which,&QComboBox::currentIndexChanged,&d,[&](int i){index=i;update();});
@@ -626,6 +683,61 @@ bool MainWindow::pro_tests(){
         d->accept();
     });
     gradient_dialog();
+    auto pointer=[&](QEvent::Type event,DocumentCoord point,Qt::KeyboardModifiers mods=Qt::ShiftModifier){
+        auto q=canvas_->canvas_position(point);
+        QMouseEvent e(event,q,q,event==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton,
+                      event==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton,mods);
+        QApplication::sendEvent(canvas_,&e);
+    };
+    auto revision=doc_.revision;
+    draw_gradient(false);
+    pointer(QEvent::MouseButtonPress,{20,30});
+    pointer(QEvent::MouseMove,{400,39});
+    if(doc_.revision!=revision||!doc_.layers.at(first).vector.paths.front().fill->radial_gradient)return false;
+    QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+    QApplication::sendEvent(canvas_,&escape);
+    pointer(QEvent::MouseButtonRelease,{400,39});
+    if(doc_.revision!=revision)return false;
+    draw_gradient(false);
+    pointer(QEvent::MouseButtonPress,{20,30});
+    pointer(QEvent::MouseButtonRelease,{400,39});
+    auto linear=doc_.layers.at(first).vector.paths.front().fill->linear_gradient;
+    if(!linear||linear->stops.size()!=3||linear->stops.back().color.a!=0)return false;
+    auto t=doc_.layers.at(first).common.transform;
+    auto a=t.map_point(linear->x1,linear->y1),endpoint=t.map_point(linear->x2,linear->y2);
+    if(std::abs(a.x-20)>.01||std::abs(a.y-endpoint.y)>.01||std::abs(endpoint.x-400)>.2)return false;
+    QTimer::singleShot(0,this,[]{
+        if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+            d->findChild<QComboBox*>("gradientPreset")->activated(1);d->accept();
+        }
+    });
+    gradient_dialog();
+    auto restyled=doc_.layers.at(first).vector.paths.front().fill->linear_gradient;
+    if(!restyled||restyled->x1!=linear->x1||restyled->x2!=linear->x2||restyled->stops.back().color.a!=1||
+       !undo_.undo(doc_)||!undo_.undo(doc_))return false;
+    {
+        auto sample=doc_.layers.at(first).snapshot();
+        sample.common.id=generate_uuid_v4();
+        sample.common.transform=Transform2d::scale(2,2).compose(Transform2d::translate(30,40));
+        sample.vector.paths.clear();
+        for(double side:{180.,100.}){
+            doc::VectorPath p;
+            p.move_to(0,0);p.line_to(side,0);p.line_to(side,side);p.line_to(0,side);p.close();
+            p.fill=doc::FillStyle{rgb(Qt::green),doc::FillRule::NonZero};
+            sample.vector.paths.push_back(p);
+        }
+        auto key=sample.common.id;
+        insert_layer(std::move(sample));
+        draw_gradient(true);
+        pointer(QEvent::MouseButtonPress,{70,80},Qt::ControlModifier);
+        pointer(QEvent::MouseButtonRelease,{170,80},Qt::ControlModifier);
+        const auto& paths=doc_.layers.at(key).vector.paths;
+        auto radial=paths.back().fill->radial_gradient;
+        if(paths.front().fill->kind!=doc::PaintKind::Solid||!radial||std::abs(radial->r-50)>.01||
+           std::abs(radial->cx-20)>.01||std::abs(radial->cy-20)>.01)return false;
+        if(!undo_.undo(doc_)||!undo_.undo(doc_))return false;
+        canvas_->set_selected_layer(first);
+    }
     auto path=std::filesystem::path(tmp.path().toStdU16String())/"gradient.ogd";
     if(!formats::save_ogd(doc_,path))return false;
     auto copy=formats::load_ogd(path);

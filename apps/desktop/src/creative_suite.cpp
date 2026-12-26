@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QInputDialog>
+#include "studio_widgets.hpp"
 #include <QSpinBox>
 #include <QMouseEvent>
 #include <QSlider>
@@ -821,6 +823,13 @@ bool MainWindow::suite_tests(){
                     for(auto* b:dialog->findChildren<QPushButton*>())if(b->text()==label)b->click();
                 };
                 press("Copy settings");ev->setValue(-1);press("Paste settings");
+                QTimer::singleShot(0,dialog,[]{
+                    if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
+                        input->setTextValue("ঊষা • ꯅꯣꯡ • रंग");input->accept();
+                    }
+                });
+                dialog->findChild<QPushButton*>("saveLook")->click();
+                capture(dialog,"LiveColour");
             }
             dialog->accept();
         }
@@ -829,6 +838,20 @@ bool MainWindow::suite_tests(){
     if(current_recipe(doc_.layers.at(uid)).grade.exposure_ev!=.5||
        sourceTile!=doc_.layers.at(uid).raster.tiles.get_tile({0,0})||
        !undo_.undo(doc_)||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
+    bool recalled=false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* dialog=modal()){
+            auto* presets=dialog->findChild<QComboBox*>("photoLooks");
+            int i=presets->findData(QString("ঊষা • ꯅꯣꯡ • रंग"));
+            if(i>0){
+                presets->setCurrentIndex(i);presets->activated(i);
+                recalled=dialog->findChild<QDoubleSpinBox*>("Exposure")->value()==.5;
+            }
+            dialog->reject();
+        }
+    });
+    photo_lab();
+    if(!recalled||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
     QTimer::singleShot(0,this,[&]{
         if(auto* dialog=modal()){
             if(auto* source=dialog->findChild<QComboBox*>("maskSource"))source->setCurrentIndex(1);

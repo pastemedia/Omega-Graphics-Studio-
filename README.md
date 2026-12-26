@@ -2,6 +2,14 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Direct gradients and colour presets in 0.9.0
+
+- **Shift+G** starts a linear gradient on one selected, unlocked vector layer. For a radial gradient choose **Create → Draw radial gradient**. Drag from the start to the end, or from the centre to the radius. Hold Shift for 15° increments. Escape or right-click cancels the preview. Release commits one undoable edit and returns to Move.
+- A normal drag places one gradient across every filled path, replacing their previous fills. **Hold Ctrl when starting the drag inside a shape** to target only the topmost filled path at that point. Strokes and paths without fills are left alone. The ramp starts with the existing gradient stops or goes from the existing solid colour towards the current ink. A contrasting endpoint is used for nearly identical colours.
+- **Create → Gradient fill** now defaults to keeping existing gradient placement when a gradient is present. This updates the stops of all gradients on that layer together. Clear the checkbox to fit each path separately and replace individual fills. The position of a radial gradient is stored in layer coordinates, so nonuniform scaling can stretch the result.
+- **Ctrl+Alt+P** opens Live colour for an unlocked photo. Choose a preset, adjust the controls and click **Save as** to keep a named preset locally. The preset stores adjustment settings, range, strength and enabled state. No source image or mask is copied. Save and Delete change the local library immediately. Apply commits the layer correction, while Cancel leaves the layer unchanged. The six built-in choices use the Develop colour settings without vignette or clarity.
+- The histogram tracks the corrected preview before masking. It excludes transparent pixels and stays on the corrected image when Compare or Show clipping is active. Preview statistics are approximate and are not a press proof.
+
 ## Creative editing in 0.8.0
 
 - **Move → Arrange** spaces three or more objects horizontally or vertically by their gaps or centres. Shift-click objects and use Equal gaps in F4 for a shortcut. Outer anchors stay fixed. Increase the span first if there is no room for equal gaps.

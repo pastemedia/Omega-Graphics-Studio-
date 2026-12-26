@@ -31,7 +31,7 @@ iscc /DSignToolCmd="/fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f c
 ## Offline VM Acceptance Checklist
 
 1. Disconnect network adapter in a clean Windows 10/11 x64 VM.
-2. Run `OmegaGraphicsStudio-0.8.0-win-x64-offline.exe`.
+2. Run `OmegaGraphicsStudio-0.9.0-win-x64-offline.exe`.
 3. Launch from Start Menu, create a document from a print preset (e.g., `Offset A4 Flyer`), run **Preflight**, and export `.ogd`, `.png`, `.ora`, and PDF/X-4.
 4. Verify Open With opens .ogd and .ogbook files and preserves existing defaults.
 5. Uninstall via Windows Settings and confirm registry entries and application binaries are cleanly removed.

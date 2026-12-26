@@ -125,6 +125,7 @@ std::vector<Uuid> CanvasViewportWidget::objects()const{
     return result;
 }
 void CanvasViewportWidget::select_objects(std::vector<Uuid> ids){
+    cancel_gradient();
     if (ids.empty() || selected_layer_id_!=ids.back()) reset_nodes();
     selected_layer_id_.reset();
     if(!ids.empty()){selected_layer_id_=ids.back();ids.pop_back();}

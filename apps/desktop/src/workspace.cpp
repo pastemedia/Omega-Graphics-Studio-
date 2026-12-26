@@ -61,7 +61,7 @@ void Workspace::welcome(){
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    0.8");
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    0.9");
     brand->setObjectName("eyebrow");
     layout->addWidget(brand);
     int action=0;
