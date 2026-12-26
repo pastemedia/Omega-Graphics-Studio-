@@ -68,6 +68,7 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     auto* w=new MainWindow(std::move(doc),settings_,recovery_,library_,recovered,this);
     w->setWindowFlags(Qt::Widget);
     w->current_path_=std::move(path);
+    w->remember_file();
     w->launch_=[this](doc::Document next,std::filesystem::path file){add_project(std::move(next),std::move(file));};
     w->path_busy_=[this,w](const auto& file){
         for(int i=0;i<count();++i) {

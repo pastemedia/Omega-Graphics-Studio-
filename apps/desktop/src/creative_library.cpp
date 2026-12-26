@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "editions.hpp"
 #include "main_window.hpp"
 #include "studio_art.hpp"
 #include "omega/formats/ogd_format.hpp"
@@ -322,7 +323,7 @@ void load_saved(QComboBox* list,settings::SettingsStore& settings){
     auto selected=list->currentText();
     auto saved=read_palettes(settings);
     QSignalBlocker block(list);
-    while(list->count()>5)list->removeItem(5);
+    while(list->count()>305)list->removeItem(305);
     for(auto key:saved.keys()){
         QStringList colors;
         for(auto val:saved.value(key).toArray())if(QColor(val.toString()).isValid())colors<<val.toString();
@@ -348,21 +349,35 @@ void MainWindow::build_library() {
         label->setObjectName("section");
         layout->addWidget(label);
     };
-    heading("STARTER DESIGNS");
+    heading("START A DESIGN");
+    auto* starters=new QHBoxLayout;starters->setSpacing(7);layout->addLayout(starters);
     for (int i=0;i<2;++i) {
         auto art=studio_art(i);
         auto* btn=new QToolButton;
         btn->setObjectName("starter");
         btn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        btn->setText(i ? "Frequency   /   Music" : "Loktak   /   Travel");
+        btn->setText(i ? "Frequency" : "Loktak");
         btn->setIcon(QIcon(artwork_preview(art,352)));
-        btn->setIconSize({176,132});
+        btn->setIconSize({78,59});
         btn->setToolTip("Open an editable 1440 × 1080 copy");
-        layout->addWidget(btn,0,Qt::AlignHCenter);
+        starters->addWidget(btn,1);
         connect(btn,&QToolButton::clicked,this,[this,i]{ start_art(i); });
     }
+    auto* gallery=new QPushButton("Template gallery");
+    gallery->setObjectName("primary");layout->addWidget(gallery);
+    connect(gallery,&QPushButton::clicked,this,&MainWindow::show_catalogue);
+    heading("STUDIO");
+    auto* quick=new QGridLayout;layout->addLayout(quick);
+    auto shortcut=[&](int row,int col,QString name,QString hint,auto slot){
+        auto* button=new QPushButton(name);button->setToolTip(hint);
+        quick->addWidget(button,row,col);connect(button,&QPushButton::clicked,this,slot);
+    };
+    shortcut(0,0,"Type pairs","Insert a headline, caption and accent",&MainWindow::type_pairs);
+    shortcut(0,1,"Brand kits","Palette, logo and text styles",&MainWindow::brand_kits);
+    shortcut(1,0,"Bézier","Select a vector to adjust its control points",&MainWindow::bezier_lab);
+    shortcut(1,1,"Image lab","Select a raster to refine its mask or colour",&MainWindow::image_lab);
     heading("ELEMENTS");
-    auto* browse=new QPushButton("Browse 168 vectors…");
+    auto* browse=new QPushButton("Browse 5,468 vectors…");
     connect(browse,&QPushButton::clicked,this,&MainWindow::asset_browser);
     layout->addWidget(browse);
     auto* elements=new QHBoxLayout;
@@ -402,6 +417,8 @@ void MainWindow::build_library() {
     palettes->addItem("Orchard",QStringList{"#2a3529","#63824b","#bbd874","#ffcc50","#f77343","#a32e37"});
     palettes->addItem("Ink and paper",QStringList{"#0e1015","#31343a","#626872","#9da4aa","#dce0e3","#ffffff"});
     palettes->addItem("Custom",palettes->itemData(0));
+    for(int i=0;i<300;++i)palettes->addItem(editionName(i),editionPalette(i));
+    palettes->setMaxVisibleItems(14);
     load_saved(palettes,settings_);
     auto* paletteRow=new QHBoxLayout;
     auto* more=new QToolButton;

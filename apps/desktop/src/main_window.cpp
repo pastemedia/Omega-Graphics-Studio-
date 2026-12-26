@@ -9,7 +9,8 @@
 #include "omega/prepress/pdf_writer.hpp"
 #include "omega/prepress/preflight.hpp"
 #include "omega/prepress/print_presets.hpp"
-#include "omega/tools/boolean_ops.hpp"
+#include "suite_paths.hpp"
+#include <QPainterPathStroker>
 #include "omega/tools/brush_engine.hpp"
 #include "omega/tools/retouch_engine.hpp"
 #include "omega/tools/vector_arrange.hpp"
@@ -258,6 +259,8 @@ void MainWindow::build_menus_and_bars() {
     file_menu->addAction("&New Document...", this, &MainWindow::new_project_dialog, QKeySequence::New);
     file_menu->addAction("&Open .ogd...", this, &MainWindow::on_open_ogd, QKeySequence::Open);
     file_menu->addAction("&Save .ogd...", this, &MainWindow::on_save_ogd, QKeySequence::Save);
+    file_menu->addAction("Version history…",this,&MainWindow::versions);
+    commands_.push_back({"Version history","File",[this]{versions();}});
     file_menu->addAction("Save &As...", [this] {
         const auto before=current_path_;
         current_path_.clear();
@@ -835,7 +838,7 @@ void MainWindow::build_docks() {
     style_row->addWidget(sw_spin);
     vl->addLayout(style_row);
 
-    auto* pf_box = new QGroupBox("Pathfinder (top 2 vector layers)", vw);
+    auto* pf_box = new QGroupBox("Pathfinder · 2–32 objects", vw);
     auto* pf_l = new QVBoxLayout(pf_box);
     auto add_pf_btn = [&](const char* label, int op_kind) {
         auto* b = new QPushButton(label, pf_box);
@@ -846,7 +849,7 @@ void MainWindow::build_docks() {
     add_pf_btn("Intersect", 1);
     add_pf_btn("Subtract Front", 2);
     add_pf_btn("Exclude", 3);
-    add_pf_btn("Offset Path (+4 px)", 4);
+    add_pf_btn("Offset and warp…", 4);
     vl->addWidget(pf_box);
 
     auto* align_box = new QGroupBox("Align & Distribute", vw);
@@ -1159,58 +1162,47 @@ void MainWindow::sync_develop_controls() {
 
 void MainWindow::run_pathfinder(int op_kind) {
     const auto chosen=canvas_->objects();
-    if(chosen.size()!=(op_kind==4 ? 1U : 2U)){
-        statusBar()->showMessage("Select the vector objects first (Shift-click)",4000);return;
-    }
-    std::vector<Uuid> vec_ids;
-    for (auto it = doc_.root_layer_ids.rbegin();
-         it != doc_.root_layer_ids.rend() && vec_ids.size() < 2; ++it) {
-        if (const auto* l = doc_.find_layer(*it);
-            l && (l->common.kind == doc::LayerKind::Vector ||
-                  l->common.kind == doc::LayerKind::Shape) &&
-            !l->vector.paths.empty()) {
-            if(std::find(chosen.begin(),chosen.end(),*it)!=chosen.end())vec_ids.push_back(*it);
+    if(op_kind==4){vector_lab();return;}
+    auto fail=[&](QString text){statusBar()->showMessage(text,6000);};
+    if(chosen.size()<2||chosen.size()>32){fail("Shift-click 2 to 32 vector layers. Subtract cuts the bottom layer.");return;}
+    size_t count=0,segments=0;
+    QPainterPath result;
+    for(auto id:doc_.root_layer_ids){
+        if(std::find(chosen.begin(),chosen.end(),id)==chosen.end())continue;
+        const auto& layer=doc_.layers.at(id);
+        if(layer.vector.paths.empty()||!layer.common.visible||layer.raster_mask||layer.vector_mask||layer.common.clipping_base_id){
+            fail("Select visible, unmasked vector layers at the top level.");return;
         }
-    }
-    if (vec_ids.empty()) return;
-
-    auto world=[](const doc::Layer* l){
-        auto path=l->vector.paths.front();
-        for(auto& seg:path.segments){
-            auto map=[&](double& x,double& y){auto pt=l->common.transform.map_point(x,y);x=pt.x;y=pt.y;};
-            map(seg.x1,seg.y1);map(seg.x2,seg.y2);map(seg.x3,seg.y3);
+        const auto& t=layer.common.transform;
+        QTransform transform(t.a,t.b,t.c,t.d,t.tx,t.ty);
+        QPainterPath shape;
+        for(const auto& path:layer.vector.paths){
+            segments+=path.segments.size();
+            if(segments>5000){fail("Simplify the selection to 5,000 segments first.");return;}
+            auto outline=curve(path);
+            if(!path.fill&&path.stroke){
+                QPainterPathStroker stroker;stroker.setWidth(path.stroke->width);
+                stroker.setCapStyle(Qt::RoundCap);stroker.setJoinStyle(Qt::RoundJoin);
+                outline=stroker.createStroke(outline);
+            }
+            shape=shape.united(transform.map(outline));
         }
-        return path;
-    };
-    for(auto id:vec_ids)if(doc_.find_layer(id)->vector.paths.size()!=1){
-        statusBar()->showMessage("Pathfinder requires single-path layers",4000);return;
+        if(!count||op_kind==0)result=result.united(shape);
+        else if(op_kind==1)result=result.intersected(shape);
+        else if(op_kind==2)result=result.subtracted(shape);
+        else result=result.united(shape).subtracted(result.intersected(shape));
+        ++count;
     }
-    doc::VectorPath result;
-    std::string label = "Pathfinder";
-    if (op_kind == 4) {
-        const auto* a = doc_.find_layer(vec_ids[0]);
-        result = tools::offset_path_native(world(a), 4.0);
-        label = "Offset Path";
-    } else if (vec_ids.size() >= 2) {
-        const auto* top = doc_.find_layer(vec_ids[0]);
-        const auto* bot = doc_.find_layer(vec_ids[1]);
-        tools::BooleanOp bop = tools::BooleanOp::Union;
-        if (op_kind == 1) bop = tools::BooleanOp::Intersection;
-        else if (op_kind == 2) bop = tools::BooleanOp::Difference;
-        else if (op_kind == 3) bop = tools::BooleanOp::Exclusion;
-        result = tools::boolean_op_native(world(bot), world(top), bop);
-    } else {
-        return;
-    }
-
-    doc::Layer out_layer;
-    out_layer.common.name = label;
-    out_layer.common.kind = doc::LayerKind::Vector;
-    out_layer.vector.paths.push_back(std::move(result));
-    canvas_->set_selected_layer(out_layer.common.id);
-    (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(out_layer)));
-    refresh_panels();
-    canvas_->update();
+    if(count!=chosen.size()){fail("Ungroup nested objects before combining them.");return;}
+    if(result.isEmpty()||result.boundingRect().isEmpty()){fail("The operation produced no area. Originals are unchanged.");return;}
+    auto path=vector_path(result);
+    path.fill=doc::FillStyle{paint(ink_),result.fillRule()==Qt::OddEvenFill?doc::FillRule::EvenOdd:doc::FillRule::NonZero};
+    doc::Layer layer;
+    layer.common.name=std::array{"Union","Intersection","Difference","Exclusion"}.at(size_t(op_kind));
+    layer.common.kind=doc::LayerKind::Vector;
+    layer.vector.paths.push_back(std::move(path));
+    insert_layer(std::move(layer));
+    fail("New silhouette added in the current ink. Source layers are preserved.");
 }
 
 void MainWindow::sync_selection() {
@@ -1360,6 +1352,7 @@ void MainWindow::replace_document(doc::Document next, std::filesystem::path path
     (void)recovery_.end_session_clean(doc_.id);
     doc_ = std::move(next);
     current_path_ = std::move(path);
+    remember_file();
     saved_revision_ = doc_.revision;
     checkpoint_revision_ = doc_.revision;
     undo_.reset(doc_.id);
@@ -1408,11 +1401,7 @@ bool MainWindow::on_save_ogd() {
         QMessageBox::warning(this,"Save project","That file is already open in another tab.");
         return false;
     }
-    if (auto r = formats::save_ogd(doc_, path); !r) {
-        QMessageBox::warning(this, "Save Failed", QString::fromStdString(r.error().message));
-        return false;
-    }
-    current_path_ = std::move(path);
+    if (!save_protected(path))return false;
     saved_revision_ = doc_.revision;
     refresh_panels();
     statusBar()->showMessage("Project saved",3000);
@@ -1475,7 +1464,17 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     place_image(QString::fromStdU16String(image_path.u16string()));
     if(!canvas_->selected_layer() || doc_.find_layer(*canvas_->selected_layer())->common.kind!=doc::LayerKind::Raster) return false;
     current_path_=sandbox / "lake.ogd";
-    if(!on_save_ogd()) return false;
+    if(!on_save_ogd()||!on_save_ogd())return false;
+    bool archived=false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+            auto* versionsList=d->findChild<QListWidget*>();
+            archived=versionsList&&versionsList->count()==1;
+            d->reject();
+        }
+    });
+    versions();
+    if(!archived)return false;
     auto lake=formats::load_ogd(current_path_);
     if(!lake || lake.value().layers.size()!=doc_.layers.size()) return false;
     on_new_document();
@@ -1546,7 +1545,9 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(va)))) return false;
     if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(vb)))) return false;
     canvas_->select_objects({doc_.root_layer_ids.back(),doc_.root_layer_ids[doc_.root_layer_ids.size()-2]});
-    run_pathfinder(0); // Unite
+    const auto beforeUnion=doc_.layers.size();
+    run_pathfinder(0);
+    if(doc_.layers.size()!=beforeUnion+1||doc_.layers.at(doc_.root_layer_ids.back()).vector.paths.empty())return false;
     if (!tools::align_layers(doc_, dispatcher_, doc_.root_layer_ids, tools::AlignEdge::Left)) {
         return false;
     }
@@ -1610,6 +1611,12 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if (doc_.id != second || !undo_.can_redo()) return false;
     replies.append(QMessageBox::Discard);
     open_project(sandbox / "saved.ogd");
+    auto external=doc_.snapshot();external.title="Newer external save";
+    if(!formats::save_ogd(external,current_path_))return false;
+    replies.append(QMessageBox::Ok);
+    if(on_save_ogd())return false;
+    auto guarded=formats::load_ogd(current_path_);
+    if(!guarded||guarded.value().title!=external.title)return false;
     return doc_.id == original && replies.empty() && !undo_.can_redo() && !undo_.can_undo() &&
            canvas_->selected_layer() == doc_.root_layer_ids.back() &&
            saved_revision_ == doc_.revision;

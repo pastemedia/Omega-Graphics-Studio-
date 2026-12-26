@@ -85,7 +85,11 @@ void MainWindow::show_catalogue(){
     QLineEdit search;search.setPlaceholderText("Search by format or title");
     QComboBox mood,style;
     mood.addItems({"Studio picks","Coastal","Electric","Coral","Marine","Forest","Mono","Terracotta","Solar","Iris","Jade"});
-    style.addItems({"Studio picks","Orbit","Pulse","Mosaic","Steps","Bloom"});
+    style.addItems({"Studio picks","Orbit","Pulse","Mosaic","Steps","Bloom","Tiles","Organ","Tides","Hive","Horizon"});
+    auto* heading=new QLabel("Template gallery");
+    heading->setStyleSheet("font-size:21px;font-weight:600");
+    form.addRow(heading);
+    form.addRow(new QLabel("10 formats   /   10 colourways   /   10 artwork styles     ·     Each design opens as editable layers."));
     form.addRow("Colourway",&mood);form.addRow("Artwork",&style);form.addRow(&search);
     QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
     list.setResizeMode(QListView::Adjust);list.setIconSize({158,156});list.setGridSize({181,198});
@@ -320,6 +324,14 @@ bool MainWindow::pro_tests(){
         if(!dir.isEmpty()){
             auto out=std::filesystem::path(dir.toStdU16String())/(art.title+".ogd");
             if(std::filesystem::exists(out)||!formats::save_ogd(art,out))return false;
+        }
+    }
+    const auto samples=qEnvironmentVariable("OMEGA_TEMPLATE_PACK");
+    if(!samples.isEmpty()){
+        for(int i=0;i<10;++i)for(int palette=0;palette<10;++palette)for(int style=0;style<10;++style){
+            auto art=catalogue_art(i,palette,style);
+            auto path=samples+"/"+QString::fromStdString(art.title)+QString("-%1-%2.ogd").arg(palette+1).arg(style+1);
+            if(!art.validate_invariants()||QFileInfo::exists(path)||!formats::save_ogd(art,path.toStdU16String()))return false;
         }
     }
     bool gallery=false,preview=false;

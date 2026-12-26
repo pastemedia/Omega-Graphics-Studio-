@@ -42,9 +42,15 @@ private:
     void build_menus_and_bars();
     void build_production();
     void build_suite();
+    QByteArray saved_digest_;
+    void remember_file();
+    bool save_protected(const std::filesystem::path& path);
+    void versions();
     void asset_browser();
     void brand_kits();
     void vector_lab();
+    void bezier_lab();
+    void type_pairs();
     void image_lab();
     bool suite_tests();
     void build_effects(QVBoxLayout* layout);

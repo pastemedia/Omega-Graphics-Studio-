@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QSpinBox>
 #include "main_window.hpp"
+#include "editions.hpp"
 #include "suite_paths.hpp"
 #include "studio_art.hpp"
 #include "omega/tools/pen_node_editor.hpp"
@@ -36,6 +38,8 @@ void MainWindow::build_suite(){
     action("Vector library…",&MainWindow::asset_browser,"Ctrl+Alt+L");
     action("Brand kits…",&MainWindow::brand_kits,"Ctrl+Alt+B");
     menu->addSeparator();
+    action("Bézier inspector…",&MainWindow::bezier_lab,"Ctrl+Alt+J");
+    action("Type pairings…",&MainWindow::type_pairs,"Ctrl+Alt+T");
     auto* paths=action("Path workshop…",&MainWindow::vector_lab,"Ctrl+Alt+V");
     auto* photos=action("Image assistant…",&MainWindow::image_lab,"Ctrl+Alt+I");
     context_->addAction("Path workshop…",paths,&QAction::trigger)->setObjectName("pathWorkshop");
@@ -184,6 +188,7 @@ QImage source_pixels(const doc::Layer& layer,QPoint& origin){
     auto bounds=layer.raster.tiles.compute_bounds();
     if(bounds.empty()||bounds.w*bounds.h>32000000||std::abs(bounds.x)+std::abs(bounds.y)>1.e8)return {};
     QImage image(int(bounds.w),int(bounds.h),QImage::Format_RGBA8888_Premultiplied);
+    if(image.isNull())return {};
     image.fill(Qt::transparent);
     constexpr int tile=doc::TileData::kSize;
     int left=image.width(),top=image.height(),right=-1,bottom=-1;
@@ -263,6 +268,53 @@ QImage enhance(QImage img,int mode,double strength){
 }
 
 // Flood only from border pixels close to the most frequent border colour.
+// Two linear passes, clamped at the image boundary, preserve subpixel coverage.
+QImage refine(QImage mask,int radius,bool invert){
+    if(mask.isNull())return {};
+    if(invert)mask.invertPixels();
+    if(!radius)return mask;
+    for(int pass=0;pass<2;++pass){
+        QImage out(mask.size(),QImage::Format_Grayscale8);
+        if(out.isNull())return {};
+        const int n=pass?mask.height():mask.width(),lines=pass?mask.width():mask.height();
+        for(int line=0;line<lines;++line){
+            auto at=[&](int i){
+                i=std::clamp(i,0,n-1);
+                return pass?mask.constScanLine(i)[line]:mask.constScanLine(line)[i];
+            };
+            int sum=0;
+            for(int i=-radius;i<=radius;++i)sum+=at(i);
+            for(int i=0;i<n;++i){
+                out.scanLine(pass?i:line)[pass?line:i]=uchar((sum+radius)/(radius*2+1));
+                sum+=at(i+radius+1)-at(i-radius);
+            }
+        }
+        mask=std::move(out);
+    }
+    return mask;
+}
+
+QImage grade(QImage image,int look,double strength){
+    auto palette=editionPalette(look*2);
+    auto dark=QColor(palette[0]),light=QColor(palette[4]),mid=QColor(palette[3]);
+    int lut[256][3]{};
+    for(int i=0;i<256;++i){
+        const double t=i/255.;
+        for(int c=0;c<3;++c){
+            auto channel=[c](QColor col){return c==0?col.red():c==1?col.green():col.blue();};
+            lut[i][c]=int(std::lround((1-t)*(1-t)*channel(dark)+2*t*(1-t)*channel(mid)+t*t*channel(light)));
+        }
+    }
+    for(int y=0;y<image.height();++y){
+        auto* p=image.scanLine(y);
+        for(int x=0;x<image.width();++x,p+=4){
+            const auto& colour=lut[(54*p[0]+183*p[1]+19*p[2])>>8];
+            for(int c=0;c<3;++c)p[c]=uchar(std::lround(p[c]+strength*(colour[c]-p[c])));
+        }
+    }
+    return image;
+}
+
 QImage border_mask(const QImage& img,int tolerance){
     int w=img.width(),h=img.height();
     int hist[4096]{};
@@ -276,7 +328,9 @@ QImage border_mask(const QImage& img,int tolerance){
     });
     int dominant=int(std::max_element(hist,hist+4096)-hist);
     if(!hist[dominant])return {};
-    QImage mask(w,h,QImage::Format_Grayscale8);mask.fill(255);
+    QImage mask(w,h,QImage::Format_Grayscale8);
+    if(mask.isNull())return {};
+    mask.fill(255);
     std::vector<int> queue;
     auto test=[&](int x,int y){
         auto& m=mask.scanLine(y)[x];
@@ -308,27 +362,45 @@ void MainWindow::image_lab(){
     auto img=source_pixels(*src,origin);
     if(img.isNull()){statusBar()->showMessage("Choose painted pixels within a 32 megapixel tile area",5000);return;}
     auto sample=img.scaled(500,306,Qt::KeepAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
-    Workshop d(this,"Image assistant",{"Auto contrast","Auto colour balance","Remove border background","Edge-aware denoise","Detail sharpening"});
+    Workshop d(this,"Image assistant",{"Auto contrast","Auto colour balance","Remove border background","Edge-aware denoise","Detail sharpening","Gradient map"});
     d.value.setRange(0,100);d.value.setDecimals(0);d.value.setValue(85);d.value.setSuffix("%");
     d.form.addRow("Strength",&d.value);
+    QSpinBox feather;feather.setRange(0,64);feather.setSuffix(" px");
+    QCheckBox invert("Invert mask");
+    d.form.addRow("Feather",&feather);d.form.addRow(&invert);
+    QComboBox look;
+    for(int i=0;i<150;++i)look.addItem(editionName(i*2));
+    look.setMaxVisibleItems(12);
+    d.form.addRow("Colour grade",&look);
+    auto filter=[&](const QImage& source){
+        double strength=d.value.value()/100;
+        return d.mode.currentIndex()==5?grade(source,look.currentIndex(),strength):enhance(source,d.mode.currentIndex(),strength);
+    };
+    auto matte=[&](const QImage& source){
+        int radius=int(std::round(feather.value()*double(source.width())/img.width()));
+        return refine(border_mask(source,int(d.value.value())),std::min(radius,64),invert.isChecked());
+    };
     QCheckBox before("Show original");d.form.addRow(&before);
     auto refresh=[&]{
         bool cut=d.mode.currentIndex()==2;
+        d.form.setRowVisible(&feather,cut);d.form.setRowVisible(&invert,cut);
+        d.form.setRowVisible(&look,d.mode.currentIndex()==5);
         auto view=sample;
         if(!before.isChecked()){
             if(cut){
-                auto mask=border_mask(sample,int(d.value.value()));
+                auto mask=matte(sample);
                 if(!mask.isNull())for(int y=0;y<view.height();++y){
                     auto* p=view.scanLine(y);
-                    for(int x=0;x<view.width();++x)if(!mask.constScanLine(y)[x])p[x*4+3]=0;
+                    for(int x=0;x<view.width();++x)p[x*4+3]=uchar((int(p[x*4+3])*mask.constScanLine(y)[x]+127)/255);
                 }
-            }else view=enhance(sample,d.mode.currentIndex(),d.value.value()/100);
+            }else view=filter(sample);
         }
         QPixmap preview(view.size());QPainter painter(&preview);
         for(int y=0;y<view.height();y+=12)for(int x=0;x<view.width();x+=12)
             painter.fillRect(x,y,12,12,(x/12+y/12)%2?QColor("#393d4c"):QColor("#242634"));
         painter.drawImage(0,0,view);painter.end();d.preview.setPixmap(preview);
         d.note.setText(cut?"Best for a flat background. Connected border colours become transparent through a layer mask. Preview is approximate.":
+            d.mode.currentIndex()==5?"Map shadows, midtones and highlights to a three-colour gradient. Strength blends the source back in.":
             d.mode.currentIndex()>=3?"Local filter on source pixels. Check the result at 100% zoom. Undo restores the original.":
             "Uses the layer histogram. Apply changes the selected raster pixels in one undo step.");
     };
@@ -336,19 +408,22 @@ void MainWindow::image_lab(){
         static_cast<QLabel*>(d.form.labelForField(&d.value))->setText(i==2?"Tolerance":"Strength");
         d.value.setSuffix(i==2?"":"%");d.value.setMinimum(i==2?8:0);d.value.setValue(i==2?24:85);refresh();
     });
+    connect(&feather,&QSpinBox::valueChanged,&d,refresh);
+    connect(&invert,&QCheckBox::toggled,&d,refresh);
+    connect(&look,&QComboBox::currentIndexChanged,&d,refresh);
     connect(&before,&QCheckBox::toggled,&d,refresh);
     connect(&d.value,&QDoubleSpinBox::valueChanged,&d,refresh);
     refresh();if(d.exec()!=QDialog::Accepted)return;
     bool cut=d.mode.currentIndex()==2;
     if(cut&&src->raster_mask&&QMessageBox::question(this,"Layer mask","Replace the existing mask?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
-    auto result=cut?border_mask(img,int(d.value.value())):enhance(img,d.mode.currentIndex(),d.value.value()/100).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    auto result=cut?matte(img):filter(img).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
     if(result.isNull()){statusBar()->showMessage("Could not identify a background",4000);return;}
     edit_layer(*id,[&](auto& layer){
         auto& tiles=cut?layer.raster_mask.emplace().alpha_tiles:layer.raster.tiles;
         for(int y=0;y<result.height();++y){
             auto* p=result.constScanLine(y);
             for(int x=0;x<result.width();++x){
-                if(cut&&p[x])tiles.set_pixel(origin.x()+x,origin.y()+y,{255,255,255,255});
+                if(cut&&p[x])tiles.set_pixel(origin.x()+x,origin.y()+y,{p[x],p[x],p[x],p[x]});
                 if(!cut&&p[4*x+3])tiles.set_pixel(origin.x()+x,origin.y()+y,{p[4*x],p[4*x+1],p[4*x+2],p[4*x+3]});
             }
         }
@@ -366,6 +441,8 @@ void MainWindow::brand_kits(){
     auto* title=new QLabel("Brand kits");
     title->setStyleSheet("font-size:20px;font-weight:600;");layout.addWidget(title);
     QComboBox picker;picker.addItem("New kit from current palette");picker.addItems(kits.keys());
+    for(int i=0;i<100;++i)picker.addItem("Starter  /  "+editionName(i*3),i);
+    picker.setMaxVisibleItems(14);
     picker.setObjectName("kits");layout.addWidget(&picker);
     QLineEdit name;name.setObjectName("kitName");name.setMaxLength(50);name.setPlaceholderText("Brand name");
     layout.addWidget(&name);
@@ -416,7 +493,14 @@ void MainWindow::brand_kits(){
     QLabel status;status.setWordWrap(true);layout.addWidget(&status);
     auto populate=[&]{
         auto obj=picker.currentIndex()?kits.value(picker.currentText()).toObject():QJsonObject{};
-        name.setText(picker.currentIndex()?picker.currentText():QString());
+        const int starter=picker.currentData().isValid()?picker.currentData().toInt():-1;
+        if(starter>=0){
+            obj["colors"]=QJsonArray::fromStringList(editionPalette(starter*3));
+            obj["headingSize"]=54+starter%6*8;
+            obj["bodySize"]=18+starter%5*2;
+        }
+        name.setText(starter>=0?editionName(starter*3):picker.currentIndex()?picker.currentText():QString());
+        place.setText(starter>=0?"Insert symbol":"Insert logo");
         colors.clear();
         for(auto color:obj["colors"].toArray())if(QColor(color.toString()).isValid())colors<<color.toString();
         if(colors.size()!=6)colors=palette->currentData().toStringList();
@@ -435,7 +519,7 @@ void MainWindow::brand_kits(){
     connect(&picker,&QComboBox::currentIndexChanged,&d,populate);
     connect(&save,&QPushButton::clicked,&d,[&]{
         auto key=name.text().trimmed();
-        if(key.isEmpty()||key==picker.itemText(0)){status.setText("Enter a brand name.");return;}
+        if(key.isEmpty()||key.startsWith("Starter  /  ")||key==picker.itemText(0)){status.setText("Enter a brand name.");return;}
         if(kits.contains(key)&&picker.currentText()!=key){status.setText("Select the existing kit before updating it.");return;}
         QJsonObject obj{{"colors",QJsonArray::fromStringList(colors)},{"logo",logo.currentData().toString()}};
         for(int i=0;i<2;++i){
@@ -454,6 +538,13 @@ void MainWindow::brand_kits(){
         choose_ink(QColor(colors.front()));d.accept();
     });
     connect(&place,&QPushButton::clicked,&d,[&]{
+        if(!logo.currentIndex()&&picker.currentData().isValid()){
+            int i=picker.currentData().toInt();
+            auto symbol=library_art(168+(i%12)*400+(i*37)%400,QColor(colors[0]),true);
+            double w=double(doc_.pixel_dimensions.width),h=double(doc_.pixel_dimensions.height),s=std::min(w,h)/400;
+            symbol.common.transform=Transform2d::scale(s,s).compose(Transform2d::translate(w/2-50*s,h/2-50*s));
+            insert_layer(std::move(symbol));d.accept();return;
+        }
         if(!logo.currentIndex()){status.setText("Choose a saved logo first.");return;}
         assets_->setCurrentIndex(assets_->findData(logo.currentData()));load_asset();d.accept();
     });
@@ -475,7 +566,7 @@ void MainWindow::brand_kits(){
 namespace omega::ui {
 bool MainWindow::suite_tests(){
     const auto dir=qEnvironmentVariable("OMEGA_SUITE_SAMPLES");
-    if(!library_test(dir.isEmpty()?QString():dir+"/vectors"))return false;
+    if(!library_test(dir.isEmpty()||qEnvironmentVariableIsSet("OMEGA_SKIP_SVG_SAMPLES")?QString():dir+"/vectors"))return false;
     auto original=doc_.snapshot();
     auto selection=canvas_->selected_layer();
     auto rev=saved_revision_;
@@ -490,7 +581,7 @@ bool MainWindow::suite_tests(){
         if(auto* d=modal()){
             capture(d,"Library");
             auto* list=d->findChild<QListWidget*>();
-            ok=list&&list->count()==168;
+            ok=list&&list->count()==48;
             d->findChild<QLineEdit*>()->setText("Camera");
             ok=ok&&list->count()==1;
             d->accept();
@@ -499,6 +590,16 @@ bool MainWindow::suite_tests(){
     asset_browser();
     if(!ok||doc_.layers.size()!=original.layers.size()+1||!canvas_->selected_layer())return false;
     auto camera=*canvas_->selected_layer();
+    auto oldCount=doc_.layers.at(camera).vector.paths.front().segments.size();
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=modal()){
+            for(auto* b:d->findChildren<QPushButton*>())if(b->text()=="Split at 50%")b->click();
+            capture(d,"Bezier");d->accept();
+        }
+    });
+    bezier_lab();
+    if(doc_.layers.at(camera).vector.paths.front().segments.size()!=oldCount+1||!undo_.undo(doc_))return false;
+    canvas_->set_selected_layer(camera);
     for(int op=0;op<8;++op){
         auto l=library_art(0,Qt::red,false);
         if(!modify_paths(l,op,1,Qt::blue)||l.vector.paths.empty())return false;
@@ -512,6 +613,17 @@ bool MainWindow::suite_tests(){
     vector_lab();
     if(!doc_.layers.at(camera).vector.paths.front().fill||!undo_.undo(doc_)||
         !doc_.layers.at(camera).vector.paths.front().stroke||!undo_.undo(doc_))return false;
+    canvas_->set_selected_layer(selection);
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=modal()){
+            auto* presets=d->findChild<QComboBox*>();
+            ok=presets&&presets->count()==200;
+            if(ok)presets->setCurrentIndex(129);
+            capture(d,"Pairings");d->accept();
+        }
+    });
+    type_pairs();
+    if(!ok||doc_.layers.size()!=original.layers.size()+3||!undo_.undo(doc_)||doc_.layers.size()!=original.layers.size())return false;
     canvas_->set_selected_layer(selection);
     QTimer::singleShot(0,this,[&]{
         if(auto* d=modal()){
@@ -546,6 +658,11 @@ bool MainWindow::suite_tests(){
     auto& mask=doc_.layers.at(uid).raster_mask;
     if(!mask||mask->alpha_tiles.get_pixel(0,0).a||!mask->alpha_tiles.get_pixel(50,40).a||
         !undo_.undo(doc_)||doc_.layers.at(uid).raster_mask)return false;
+    QImage edge(7,3,QImage::Format_Grayscale8);edge.fill(0);
+    for(int y=0;y<3;++y)for(int x=3;x<7;++x)edge.scanLine(y)[x]=255;
+    if(refine(edge,1,false).constScanLine(1)[2]!=85||refine(edge,1,true).constScanLine(1)[2]!=170)return false;
+    QImage partial(2,1,QImage::Format_RGBA8888);partial.fill(QColor(104,118,211,96));
+    if(grade(partial,149,1).pixelColor(0,0).alpha()!=96||grade(partial,0,0)!=partial)return false;
     QImage noisy(9,9,QImage::Format_RGBA8888);
     noisy.fill(QColor(120,120,120));noisy.setPixelColor(4,4,QColor(140,140,140));
     if(enhance(noisy,3,1).pixelColor(4,4).red()>=140||enhance(noisy,4,1).pixelColor(4,4).red()<=140)return false;

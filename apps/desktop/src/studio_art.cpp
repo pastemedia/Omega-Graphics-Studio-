@@ -193,7 +193,7 @@ doc::Document catalogue_art(int index,int palette,int variant){
     Artwork a{doc::Document::create_from_physical(d.name,{w,h,PhysicalUnit::Pixels},300,300)};
     a.layer("Paper"); a.box(0,0,w,h,paper);
     bool wide=w>h;
-    double cx=wide?w-.48*u:w*.5,cy=wide?h*.5:h*.61,r=wide?.39*u:std::min(.4*u,.23*h);
+    double cx=wide?w-.48*u:w*.5,cy=wide?h*.5:h*.61,r=wide?.39*u:std::min(.4*u,.22*h);
     a.layer("Geometric study");
     for(int j=0;j<12;++j){
         double t=j/12.,s=2*r*(1-t);
@@ -203,7 +203,39 @@ doc::Document catalogue_art(int index,int palette,int variant){
         case 1:a.box(cx-r+t*2*r,cy-r*std::sin(t*3.14),r*.125,2*r*std::sin(t*3.14),j<6?hot:cool);break;
         case 2:a.oval(cx-r*.75+(j%4)*r*.5,cy-r*.5+(j/4)*r*.5,r*.49,r*.49,(j+j/4)%2?hot:cool);break;
         case 3:a.box(cx-s/2,cy+r-s,s,s,c);break;
-        default:a.oval(cx+std::cos(t*6.283)*r*.54,cy+std::sin(t*6.283)*r*.54,r*.88,r*.88,j%2?hot:cool);
+        case 4:a.oval(cx+std::cos(t*6.283)*r*.54,cy+std::sin(t*6.283)*r*.54,r*.88,r*.88,j%2?hot:cool);break;
+        case 5:{
+            double x=cx-r+(j%4)*r*.5,y=cy-r*.75+(j/4)*r*.5;
+            a.box(x,y,r*.48,r*.48,(j+j/4)%2?hot:cool);
+            a.oval(x+r*.24,y+r*.24,r*.35,r*.35,paper);
+            break;
+        }
+        case 6:{
+            double x=cx-r+j*r/6;
+            a.box(x,cy-r*.6,r*.15,r*1.2,j%2?cool:hot);
+            a.oval(x+r*.075,cy-r*.6,r*.15,r*.15,j%2?cool:hot);
+            a.oval(x+r*.075,cy+r*.6,r*.12,r*.12,paper);
+            break;
+        }
+        case 7:{
+            double y=cy-r+j*r/6;
+            doc::VectorPath p;p.move_to(cx-r,y);
+            p.cubic_to(cx-r*.4,y+r*.45,cx+r*.4,y-r*.45,cx+r,y);
+            p.line_to(cx+r,y+r*.12);
+            p.cubic_to(cx+r*.4,y-r*.33,cx-r*.4,y+r*.57,cx-r,y+r*.12);
+            p.close();a.shape(std::move(p),j<6?hot:cool);break;
+        }
+        case 8:{
+            double angle=t*6.283,x=cx+r*.65*std::cos(angle),y=cy+r*.65*std::sin(angle);
+            a.shape(tools::make_regular_polygon({x,y},r*.22,6),j%2?hot:cool);
+            if(j==11)a.shape(tools::make_regular_polygon({cx,cy},r*.37,6),dark);
+            break;
+        }
+        default:{
+            double y=cy-r*.86+j*r*.147;
+            a.box(cx-r*(.5+.46*std::sin(t*3.14)),y,r*(1+.92*std::sin(t*3.14)),r*.121,j<6?cool:hot);
+            break;
+        }
         }
     }
     a.layer("Rule");a.box(.065*u,.108*u,wide?w-u*1.05:w-.13*u,.003*u,dark);

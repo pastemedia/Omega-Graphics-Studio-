@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
+#include "omega/prepress/preflight.hpp"
+#include <QPlainTextEdit>
+#include <QSaveFile>
 #include "studio_art.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include "omega/formats/zip_container.hpp"
@@ -182,6 +185,30 @@ bool Workspace::load_book(const QString& file){
     return true;
 }
 
+bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int start,
+                            const QString& footer,int source,int scope){
+    QTemporaryDir dir;
+    if(!dir.isValid()||ids.empty()||ids.size()>max_pages)return false;
+    if(!save_book(dir.filePath("Source.ogbook"),ids,start,footer,source,scope)||
+       !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope))return false;
+    std::map<std::string,std::vector<uint8_t>> entries;
+    QByteArray notes="OMEGA   /   Review copy\n\nReviewer, revision and date\n\n";
+    for(size_t i=0;i<ids.size();++i)
+        notes+="Page "+QByteArray::number(int(i+1))+"\nDecision (approve or revise)\nComments\n\n";
+    entries["Feedback.txt"]={notes.begin(),notes.end()};
+    size_t remaining=max_book-size_t(notes.size());
+    for(const auto* name:{"Source.ogbook","Review.pdf"}){
+        QFile file(dir.filePath(name));
+        if(!file.open(QIODevice::ReadOnly)||file.size()<=0||size_t(file.size())>remaining)return false;
+        auto data=file.readAll();
+        if(data.size()!=file.size())return false;
+        remaining-=size_t(data.size());
+        entries[name]={data.begin(),data.end()};
+    }
+    auto zip=formats::build_zip_bytes(entries);
+    return zip&&zip.value().size()<=max_book&&formats::atomic_write_file(path.toStdU16String(),zip.value()).ok();
+}
+
 void Workspace::pages_dialog(){
     auto* owner=page(currentIndex());
     auto group=owner->property("bookGroup").toString();
@@ -293,6 +320,51 @@ void Workspace::pages_dialog(){
     update();
     tools=new QHBoxLayout;tools->addWidget(summary,1);layout->addLayout(tools);
     button("Close",[&]{d.reject();});
+    button("Preflight…",[&]{
+        auto ids=order();
+        if(ids.empty()){QMessageBox::information(&d,"Preflight","Select the pages to review.");return;}
+        QStringList report;
+        int pos=0,errors=0,warnings=0;
+        for(int i:ids){
+            auto art=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++pos,int(ids.size()),start->value());
+            auto result=prepress::PreflightEngine::run(art);
+            errors+=int(result.error_count());warnings+=int(result.warning_count());
+            report<<QString("PAGE %1    /    %2    /    %3 errors, %4 warnings").arg(pos).arg(QString::fromStdString(art.title))
+                .arg(result.error_count()).arg(result.warning_count());
+            for(const auto& f:result.findings){
+                if(f.severity!=prepress::PreflightSeverity::Warning&&f.severity!=prepress::PreflightSeverity::Error)continue;
+                report<<QString::fromStdString(f.code+"    "+f.layer_name+"    "+f.message+"   "+f.remediation);
+            }
+            report<<"";
+        }
+        QDialog review(&d);review.resize(680,450);review.setWindowTitle("Book preflight");
+        QVBoxLayout panel(&review);
+        auto* title=new QLabel(QString("%1 pages    /    %2 errors    /    %3 warnings").arg(pos).arg(errors).arg(warnings));
+        title->setStyleSheet("font-weight:600;font-size:18px");panel.addWidget(title);
+        panel.addWidget(new QLabel("Includes linked artwork. Check generated footers, bleed and the final PDF separately."));
+        QPlainTextEdit findings;findings.setReadOnly(true);findings.setPlainText(report.join("\n"));panel.addWidget(&findings);
+        QPushButton save("Save report…");panel.addWidget(&save);
+        connect(&save,&QPushButton::clicked,&review,[&]{
+            auto path=QFileDialog::getSaveFileName(&review,"Save preflight","Preflight.txt","Text (*.txt)");
+            if(path.isEmpty())return;
+            QSaveFile file(path);
+            auto bytes=findings.toPlainText().toUtf8();
+            if(!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit())
+                QMessageBox::warning(&review,"Preflight","Could not save the report.");
+            else review.accept();
+        });
+        review.exec();
+    });
+    button("Review ZIP…",[&]{
+        auto ids=order();
+        if(ids.empty()||ids.size()>max_pages){QMessageBox::information(&d,"Review","Select 1 to 50 pages.");return;}
+        auto path=QFileDialog::getSaveFileName(&d,"Include editable layers, hidden content, proof and feedback sheet",
+            "Review.zip","ZIP (*.zip)");
+        if(path.isEmpty())return;
+        if(!review_pack(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex()))
+            QMessageBox::warning(&d,"Review","Could not build the review package. Check file permissions and the 256 MiB limit.");
+        else{owner->statusBar()->showMessage("Review package saved locally. Includes editable source files.",7000);d.accept();}
+    });
     button("PDF/X-4 set…",[&]{
         auto ids=order();
         if(ids.empty()){QMessageBox::information(&d,"PDF/X-4","Select pages first.");return;}
@@ -334,7 +406,7 @@ void Workspace::pages_dialog(){
         owner->statusBar()->showMessage("Saved "+QFileInfo(path).fileName(),6000);
         d.accept();
     });
-    d.resize(710,580);
+    d.resize(795,580);
     d.exec();
 }
 
@@ -351,6 +423,15 @@ bool Workspace::book_test(const QString& file){
         compose_page(1,0,1,1,3,7).layers.size()!=before||page(1)->doc_.layers.size()!=before)return false;
     label=old;
     if(!save_book(file,{1,2},0,"",0,2))return false;
+    QTemporaryDir temp;
+    if(!temp.isValid()||!review_pack(temp.filePath("Test.zip"),{1,2},0,"",0,2))return false;
+    QFile pack(temp.filePath("Test.zip"));
+    if(!pack.open(QIODevice::ReadOnly))return false;
+    auto bytes=pack.readAll();
+    auto bundle=formats::extract_zip_bytes({reinterpret_cast<const uint8_t*>(bytes.constData()),size_t(bytes.size())},
+        {3,max_book,max_book});
+    if(!bundle||!bundle.value().contains("Feedback.txt")||!bundle.value().contains("Review.pdf")||
+       !bundle.value().contains("Source.ogbook"))return false;
     auto linked=read_book(file);
     if(!linked||linked->scope!=2||linked->pages.size()!=3||linked->pages.back().title!="Folio master")return false;
     // Exercise the same dispatch used by Explorer and prove the restored link is live.

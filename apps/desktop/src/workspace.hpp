@@ -15,6 +15,7 @@ class Workspace final : public QTabWidget {
     void closeEvent(QCloseEvent* event) override;
     void pages_dialog();
     bool book_test(const QString& file);
+    bool review_pack(const QString& path,const std::vector<int>& ids,int start,const QString& footer,int source,int scope);
     void open_book();
     bool load_book(const QString& file);
     doc::Document compose_page(int index, int master, int scope, int position, int total, int start) const;
