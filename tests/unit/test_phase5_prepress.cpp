@@ -63,6 +63,7 @@ int main() {
         clean_text.text.text_utf8 = "Print Ready";
         clean_text.text.font_path = typo::TextShaper::find_default_system_font();
         clean_text.text.font_size_px = 36.0;
+        clean_text.text.origin_x = clean_text.text.origin_y = 150;
         const Uuid tid = clean_text.common.id;
         doc.root_layer_ids.push_back(tid);
         doc.layers.emplace(tid, std::move(clean_text));
@@ -73,6 +74,17 @@ int main() {
         OMEGA_CHECK(rep.passed());
         OMEGA_CHECK(rep.warning_count() == 0);
         OMEGA_CHECK(rep.has_code("PREFLIGHT_OK"));
+        auto& layer=doc.layers.at(tid);
+        layer.text.text_utf8="Birthday Party · Café · Καλημέρα";
+        layer.common.transform=Transform2d::translate(double(doc.pixel_dimensions.width)-175.,0);
+        OMEGA_CHECK(PreflightEngine::run(doc).has_code("TEXT_TRIM"));
+        layer.common.transform=Transform2d::translate(-149,0);
+        OMEGA_CHECK(PreflightEngine::run(doc).has_code("TEXT_SAFE"));
+        layer.common.transform=Transform2d::identity();
+        layer.text.layout_mode=doc::TextLayoutMode::Frame;
+        layer.text.frame_width=10;
+        layer.text.frame_height=12;
+        OMEGA_CHECK(PreflightEngine::run(doc).has_code("TEXT_OVERFLOW"));
     }
 
     // 6. Preflight catches missing font, missing asset, low DPI, bleed, RGB, blend/adjust, spot/overprint, rich-black

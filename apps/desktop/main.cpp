@@ -4,6 +4,7 @@
 #include "src/workspace.hpp"
 
 #include <QApplication>
+#include <QTimer>
 #include <QMessageBox>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -56,10 +57,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!smoke_test && !recovered_session && settings.get_preference("studio.welcome").empty()) {
-        doc = omega::ui::studio_art(0);
-        (void)settings.set_preference("studio.welcome", "seen");
-    }
     int exit_code = 0;
     {
         omega::ui::Workspace win(std::move(doc), settings, recovery, data_dir / "library", recovered_session);
@@ -70,6 +67,8 @@ int main(int argc, char** argv) {
             }
         }
         win.show();
+        if(!smoke_test&&!recovered_session&&app.arguments().size()==1&&settings.get_preference("welcome.show")!="no")
+            QTimer::singleShot(0,&win,&omega::ui::Workspace::welcome);
         QApplication::processEvents();
         if (smoke_test) {
             const bool ok = win.run_smoke_test(data_dir);

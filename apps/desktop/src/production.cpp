@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "safe_output.hpp"
 #include "main_window.hpp"
 #include "studio_art.hpp"
 #include "omega/tools/vector_shapes.hpp"
@@ -20,6 +21,8 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QSpinBox>
+#include <QCheckBox>
+#include <QPainter>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -99,13 +102,31 @@ void MainWindow::show_catalogue(){
         return catalogue_art(i,mood.currentIndex()?mood.currentIndex()-1:i,
                              style.currentIndex()?style.currentIndex()-1:i%5);
     };
+    QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    auto* create=buttons.button(QDialogButtonBox::Ok);
+    create->setText("Use template");
+    QLabel hint;
+    search.setClearButtonEnabled(true);
+    search.setPlaceholderText("Search by format, title or occasion");
+    form.addRow(&hint);
+    form.addRow(&buttons);
+    connect(&buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);
+    connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
     auto filter=[&]{
         list.setCurrentRow(-1);
         for(int i=0;i<list.count();++i){
             auto* item=list.item(i);
-            item->setHidden(!item->text().contains(search.text().trimmed(),Qt::CaseInsensitive));
+            auto tags=item->text();
+            if(tags.contains("Flyer",Qt::CaseInsensitive))tags+=" birthday party invitation celebration event wedding";
+            if(tags.contains("Post",Qt::CaseInsensitive))tags+=" social instagram promotion";
+            if(tags.contains("Label",Qt::CaseInsensitive))tags+=" packaging sticker";
+            bool match=true;
+            for(auto word:search.text().simplified().split(' '))match&=tags.contains(word,Qt::CaseInsensitive);
+            item->setHidden(!match);
             if(!item->isHidden() && !list.currentItem())list.setCurrentRow(i);
         }
+        create->setEnabled(list.currentRow()>=0);
+        hint.setText(create->isEnabled()?"Choose a layout, then double-click its text to personalise it.":"No templates match. Clear search or try flyer, label or poster.");
     };
     auto refresh=[&]{
         int current=list.currentRow();
@@ -122,7 +143,7 @@ void MainWindow::show_catalogue(){
     for(auto* c:{&mood,&style})connect(c,&QComboBox::currentIndexChanged,&d,refresh);
     connect(&list,&QListWidget::itemDoubleClicked,&d,&QDialog::accept);
     refresh();
-    if(accept_dialog(d,form)&&list.currentRow()>=0)
+    if(d.exec()&&list.currentItem()&&!list.currentItem()->isHidden())
         open_design(design(list.currentRow()));
 }
 static doc::ColorRgba rgb(QColor c){return {c.redF(),c.greenF(),c.blueF(),1};}
@@ -166,6 +187,8 @@ void MainWindow::preview_export(){
     QFormLayout form(&d);QLabel preview,info;QComboBox fmt;fmt.addItems({"png","jpg","webp"});
     QSpinBox quality;quality.setRange(1,100);quality.setValue(90);
     form.addRow(&preview);form.addRow(&info);form.addRow("Format",&fmt);form.addRow("Quality",&quality);
+    QCheckBox guides("Print guides · page edge and 5 mm safe area (preview only)");
+    form.addRow(&guides);
     QByteArray bytes;
     auto render=[&]{
         quality.setEnabled(fmt.currentIndex()!=0);
@@ -176,14 +199,28 @@ void MainWindow::preview_export(){
         bytes.clear();preview.clear();
         if(!r||!file.open(QIODevice::ReadOnly)){info.setText(r?"Cannot read preview":QString::fromStdString(r.error().message));return;}
         bytes=file.readAll();QPixmap p;
-        if(p.loadFromData(bytes))preview.setPixmap(p.scaled(680,440,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        if(p.loadFromData(bytes)){
+            auto view=p.scaled(680,440,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+            if(guides.isChecked()){
+                QPainter pen(&view);
+                pen.setPen(QPen(QColor("#df488c"),2));
+                pen.drawRect(view.rect().adjusted(1,1,-1,-1));
+                pen.setPen(QPen(QColor("#00aaaf"),2,Qt::DashLine));
+                auto x=qRound(view.width()*5.*doc_.dpi_x/(25.4*p.width()));
+                auto y=qRound(view.height()*5.*doc_.dpi_y/(25.4*p.height()));
+                if(2*x<view.width()&&2*y<view.height())pen.drawRect(view.rect().adjusted(x,y,-x,-y));
+            }
+            preview.setPixmap(view);
+        }
         else preview.setText("Qt image decoder unavailable");
         info.setText(QString("%1 × %2 px    •    %3 KiB").arg(doc_.pixel_dimensions.width).arg(doc_.pixel_dimensions.height).arg(double(bytes.size())/1024.0,0,'f',1));
     };
+    connect(&guides,&QCheckBox::toggled,&d,render);
     connect(&fmt,&QComboBox::currentIndexChanged,&d,render);
     connect(&quality,&QSpinBox::editingFinished,&d,render);render();
     if(!accept_dialog(d,form)||bytes.isEmpty())return;
-    auto path=QFileDialog::getSaveFileName(this,"Save proof","proof."+fmt.currentText(),"Image (*."+fmt.currentText()+")");
+    if(!confirm_text(this,text_warnings(doc_,false)))return;
+    auto path=choose_output(this,"Save proof","proof."+fmt.currentText(),fmt.currentText().toLower());
     if(path.isEmpty())return;
     QSaveFile out(path);
     if(!out.open(QIODevice::WriteOnly)||out.write(bytes)!=bytes.size()||!out.commit())QMessageBox::warning(this,"Export",out.errorString());
@@ -343,7 +380,13 @@ bool MainWindow::pro_tests(){
             gallery=true;
             auto out=qEnvironmentVariable("OMEGA_GALLERY_CAPTURE");
             if(!out.isEmpty()&&!QFileInfo::exists(out))gallery=d->grab().save(out);
-            d->findChild<QLineEdit*>()->setText("Label");
+            auto* search=d->findChild<QLineEdit*>();
+            auto* use=d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+            search->setText("unmatched phrase");
+            gallery=gallery&&list->currentRow()<0&&!use->isEnabled();
+            search->setText("Birthday Party");
+            gallery=gallery&&list->currentRow()==7&&use->isEnabled();
+            search->setText("Label");
             gallery=gallery&&list->currentRow()==6;
         }
         d->reject();

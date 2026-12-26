@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "safe_output.hpp"
+#include <QSaveFile>
 #include "main_window.hpp"
 #include "studio_icons.hpp"
 #include "theme_manager.hpp"
@@ -106,7 +108,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     auto* checkpoint = new QTimer(this);
     connect(checkpoint, &QTimer::timeout, this, [this] {
         if (doc_.revision == checkpoint_revision_ || saved_revision_ == doc_.revision) return;
-        if (recovery_.checkpoint(doc_)) checkpoint_revision_ = doc_.revision;
+        if (recovery_.checkpoint(doc_)) {checkpoint_revision_ = doc_.revision; statusBar()->showMessage("Recovery copy updated · Save to keep your project",5000);}
         else statusBar()->showMessage("Recovery checkpoint failed. Save your work.", 15000);
     });
     checkpoint->start(60000);
@@ -267,6 +269,7 @@ void MainWindow::build_menus_and_bars() {
         if (!on_save_ogd()) current_path_=before;
     }, QKeySequence::SaveAs);
     file_menu->addSeparator();
+    file_menu->addAction("Export PDF for sharing…",[this]{on_export("share");});
     file_menu->addAction("Export &PNG...", [this] { on_export("png"); });
     file_menu->addAction("Export &JPEG...", [this] { on_export("jpg"); });
     file_menu->addAction("Export &WebP...", [this] { on_export("webp"); });
@@ -403,7 +406,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.1.3\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1334,7 +1337,7 @@ void MainWindow::refresh_panels() {
 bool MainWindow::confirm_unsaved() {
     if (saved_revision_ == doc_.revision) return true;
     const auto choice = QMessageBox::warning(
-        this, "Unsaved changes", "Save changes to the current project?",
+        this, "Unsaved changes", QString("Save changes to “%1”?").arg(current_path_.empty()?QString::fromStdString(doc_.title):QFileInfo(QString::fromStdU16String(current_path_.u16string())).fileName()),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     return choice == QMessageBox::Discard || (choice == QMessageBox::Save && on_save_ogd());
 }
@@ -1374,7 +1377,7 @@ void MainWindow::on_new_document() {
 }
 
 void MainWindow::on_open_ogd() {
-    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega Document (*.ogd)");
+    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega Document (*.ogd *.OGD);;All files (*)");
     if (!file.isEmpty()) open_project(std::filesystem::path(file.toStdU16String()));
 }
 
@@ -1382,7 +1385,7 @@ void MainWindow::open_project(const std::filesystem::path& path) {
     if (!launch_ && !confirm_unsaved()) return;
     auto loaded = formats::load_ogd(path);
     if (!loaded) {
-        QMessageBox::warning(this, "Open Failed", QString::fromStdString(loaded.error().message));
+        QMessageBox::warning(this, "Open Failed", open_error(QString::fromStdU16String(path.u16string())));
         return;
     }
     if (launch_) launch_(std::move(loaded.value()),path);
@@ -1393,7 +1396,7 @@ bool MainWindow::on_save_ogd() {
     auto path = current_path_;
     if (path.empty()) {
         const QString file =
-            QFileDialog::getSaveFileName(this, "Save Project", {}, "Omega Document (*.ogd)");
+            choose_output(this,"Save editable project",{},"ogd");
         if (file.isEmpty()) return false;
         path = std::filesystem::path(file.toStdU16String());
     }
@@ -1412,6 +1415,7 @@ bool MainWindow::on_save_ogd() {
 }
 
 void MainWindow::on_export(const std::string& ext) {
+    if(!confirm_text(this,text_warnings(doc_,ext=="share"||ext.starts_with("pdf"))))return;
     if(ext=="svg"){
         for(const auto& [id,layer]:doc_.layers){
             if(layer.common.visible && layer.common.kind==doc::LayerKind::Adjustment){
@@ -1432,9 +1436,22 @@ void MainWindow::on_export(const std::string& ext) {
         QMessageBox::information(this, "Print proof",
             "Source colours are treated as sRGB. Check the proof with independent PDF/X preflight before printing.");
     }
-    const QString filter = QString("Export (*.%1)").arg(QString::fromStdString(pdf ? "pdf" : ext));
-    const QString file = QFileDialog::getSaveFileName(this, "Export Document", {}, filter);
+    const QString file=choose_output(this,"Export a copy",{},QString::fromStdString(pdf||ext=="share"?"pdf":ext));
     if (file.isEmpty()) return;
+    if(ext=="share"){
+        prepress::PdfExportOptions options;
+        options.standard=prepress::PdfStandard::Pdf16;
+        options.bleed=prepress::BleedMargins::uniform(0);
+        options.marks.crop_marks=options.marks.registration_marks=options.marks.page_info=false;
+        auto result=prepress::PdfXWriter::export_pdf_bytes(doc_,options);
+        QSaveFile output(file);
+        if(!result||!output.open(QIODevice::WriteOnly)||output.write(
+            reinterpret_cast<const char*>(result.value().first.data()),qint64(result.value().first.size()))
+            !=qint64(result.value().first.size())||!output.commit()){
+            QMessageBox::warning(this,"PDF","Could not create PDF. Check artwork and file permissions.");
+        }else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
+        return;
+    }
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
     else if (ext == "tiff") opts.format = formats::ExportFormat::Tiff;
     else if (ext == "jpg" || ext == "jpeg") opts.format = formats::ExportFormat::Jpeg;
@@ -1459,7 +1476,18 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     edit_layer(type_id,[](auto& l){l.common.visible=false;},"Visibility");
     if(doc_.find_layer(type_id)->common.visible || !undo_.undo(doc_) ||
        !doc_.find_layer(type_id)->common.visible) return false;
+    if(output_name("invitation","ogd")!="invitation.ogd"||output_name("birthday","png")!="birthday.png"||
+       output_name("poster.PNG","png")!="poster.PNG"||!output_name("book.OGBOOK","pdf").isEmpty()||
+       !output_name("design.ogd","png").isEmpty()||!output_name("photo.jpg","png").isEmpty())return false;
     auto image_path=sandbox / "placed.png";
+    for(QSize dims:{QSize(380,295),QSize(295,380)}){
+        QImage image(dims,QImage::Format_RGB32);
+        image.fill(Qt::red);
+        if(!image.save(QString::fromStdU16String(image_path.u16string())))return false;
+        place_image(QString::fromStdU16String(image_path.u16string()));
+        auto box=canvas_->bounds();
+        if(std::abs(box.w-dims.width())>.01||std::abs(box.h-dims.height())>.01||!undo_.undo(doc_))return false;
+    }
     if(!artwork_preview(studio_art(1),160).save(QString::fromStdU16String(image_path.u16string()))) return false;
     place_image(QString::fromStdU16String(image_path.u16string()));
     if(!canvas_->selected_layer() || doc_.find_layer(*canvas_->selected_layer())->common.kind!=doc::LayerKind::Raster) return false;

@@ -5,6 +5,12 @@
 #include "omega/formats/ogd_format.hpp"
 #include "omega/typography/text_layout.hpp"
 #include <QDir>
+#include <QDirIterator>
+#include <QRawFont>
+#include <QStandardPaths>
+#include <QTimer>
+#include <cmath>
+#include "omega/prepress/preflight.hpp"
 #include <QMenu>
 #include <QInputDialog>
 #include <QJsonObject>
@@ -107,10 +113,40 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
     QDoubleSpinBox size, spacing;
     size.setRange(1,4096); size.setSuffix(" px"); size.setValue(text.font_size_px);
     spacing.setRange(-0.5,2); spacing.setSingleStep(0.02); spacing.setValue(text.tracking_em);
-    QPushButton font(QFileInfo(QString::fromStdString(text.font_path)).fileName());
+    QComboBox families;
+    families.setMaximumWidth(350);
+    auto addFont=[&](const QString& path){
+        QRawFont face(path,18);
+        if(!face.isValid())return;
+        families.addItem(face.familyName()+" · "+face.styleName(),path);
+        QFont sample(face.familyName());
+        sample.setStyleName(face.styleName());
+        families.setItemData(families.count()-1,sample,Qt::FontRole);
+    };
+    addFont(QString::fromStdString(text.font_path));
+    for(const auto& root:QStandardPaths::standardLocations(QStandardPaths::FontsLocation)){
+        QDirIterator it(root,{"*.ttf","*.otf"},QDir::Files,QDirIterator::Subdirectories);
+        while(it.hasNext()){
+            auto path=it.next();
+            if(families.findData(path)<0)addFont(path);
+        }
+    }
+    auto selectFont=[&](int row){
+        if(row<0)return;
+        text.font_path=families.itemData(row).toString().toStdString();
+        content.setFont(qvariant_cast<QFont>(families.itemData(row,Qt::FontRole)));
+    };
+    selectFont(families.currentIndex());
+    connect(&families,&QComboBox::activated,&dlg,selectFont);
+    QPushButton font("Browse font files…");
     connect(&font,&QPushButton::clicked,&dlg,[&]{
-        const auto path = QFileDialog::getOpenFileName(&dlg,"Select font",{},"Font files (*.ttf *.otf)");
-        if (!path.isEmpty()) { text.font_path=path.toStdString(); font.setText(QFileInfo(path).fileName()); }
+        auto path=QFileDialog::getOpenFileName(&dlg,"Select font",{},"Font files (*.ttf *.otf)");
+        if(path.isEmpty())return;
+        if(families.findData(path)<0)addFont(path);
+        auto row=families.findData(path);
+        if(row<0){QMessageBox::warning(&dlg,"Font","Choose a readable font file.");return;}
+        families.setCurrentIndex(row);
+        selectFont(row);
     });
     form.addRow(&content);
     QComboBox styles;
@@ -135,15 +171,89 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
             text.column_gap_px=style.paragraph.column_gap_px;
         });
     }
-    form.addRow("Font file",&font);
-    form.addRow("Type size",&size); form.addRow("Tracking (em)",&spacing);
+    form.addRow("Font",&families);form.addRow(&font);
+    form.addRow("Type size",&size); form.addRow("Letter spacing (em)",&spacing);
+    QComboBox fit;
+    fit.addItems({"Fit text to page","Wrap in a frame","Keep size and position"});
+    if(text.layout_mode!=doc::TextLayoutMode::Point)fit.setCurrentIndex(2);
+    if(text.layout_mode==doc::TextLayoutMode::OnPath)fit.setEnabled(false);
+    QLabel feedback;
+    feedback.setWordWrap(true);
+    form.addRow("Long text",&fit);
+    form.addRow(&feedback);
+    auto world=original?original->common.transform:Transform2d{};
+    if(existing){
+        auto child=*existing;
+        for(size_t n=0;n<doc_.layers.size();++n){
+            auto parent=std::find_if(doc_.layers.begin(),doc_.layers.end(),[&](const auto& pair){
+                auto& ids=pair.second.group.child_ids;
+                return pair.second.common.kind==doc::LayerKind::Group&&std::find(ids.begin(),ids.end(),child)!=ids.end();
+            });
+            if(parent==doc_.layers.end())break;
+            child=parent->first;
+            world=world.compose(parent->second.common.transform);
+        }
+    }
+    auto prepare=[&]{
+        auto candidate=text;
+        candidate.text_utf8=content.toPlainText().toStdString();
+        candidate.tracking_em=spacing.value();
+        candidate.font_size_px=size.value();
+        if(fit.currentIndex()==1&&text.layout_mode==doc::TextLayoutMode::Point){
+            candidate.layout_mode=doc::TextLayoutMode::Frame;
+            auto inverse=world.invert();
+            auto page=Rect2d{0,0,double(doc_.pixel_dimensions.width),double(doc_.pixel_dimensions.height)};
+            if(inverse)page=inverse->map_rect(page);
+            candidate.frame_width=std::max(1.,page.right()-text.origin_x-.05*page.w);
+            candidate.frame_height=std::max(1.,page.bottom()-text.origin_y-.05*page.h);
+        }
+        auto inspect=[&]{
+            prepress::PreflightReport report;
+            prepress::PreflightEngine::check_text(report,doc_,candidate,world,"");
+            return report;
+        };
+        auto report=inspect();
+        if(fit.currentIndex()==0&&(report.has_code("TEXT_TRIM")||report.has_code("TEXT_OVERFLOW"))){
+            double lo=1,hi=size.value();
+            for(int step=0;step<12&&hi-lo>.05;++step){
+                candidate.font_size_px=(lo+hi)/2;
+                auto test=inspect();
+                if(test.has_code("TEXT_TRIM")||test.has_code("TEXT_OVERFLOW"))hi=candidate.font_size_px;
+                else lo=candidate.font_size_px;
+            }
+            const double fitted=std::max(1.,std::floor(lo*.98));
+            // Keep a useful size if the anchor itself sits in the safety margin.
+            for(double fraction:{1.,.97,.94,.91,.88}){
+                candidate.font_size_px=std::max(1.,std::floor(fitted*fraction));
+                report=inspect();
+                if(!report.has_code("TEXT_SAFE"))break;
+            }
+            if(report.has_code("TEXT_SAFE")){
+                candidate.font_size_px=fitted;
+                report=inspect();
+            }
+        }
+        feedback.setText(QString("%1 px · ").arg(candidate.font_size_px)+
+            (report.findings.empty()?"Fits the page":QString::fromStdString(report.findings.front().message)));
+        return candidate;
+    };
+    QTimer debounce;
+    debounce.setSingleShot(true);
+    connect(&debounce,&QTimer::timeout,&dlg,[&]{prepare();});
+    auto changed=[&]{debounce.start(160);};
+    connect(&content,&QPlainTextEdit::textChanged,&dlg,changed);
+    connect(&fit,&QComboBox::currentIndexChanged,&dlg,changed);
+    connect(&size,&QDoubleSpinBox::valueChanged,&dlg,changed);
+    connect(&spacing,&QDoubleSpinBox::valueChanged,&dlg,changed);
+    connect(&font,&QPushButton::clicked,&dlg,changed);
+    connect(&families,&QComboBox::activated,&dlg,changed);
+    prepare();
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     form.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);
     connect(&buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
     if (!dlg.exec() || content.toPlainText().trimmed().isEmpty()) return;
-    text.text_utf8 = content.toPlainText().toStdString();
-    text.font_size_px = size.value(); text.tracking_em = spacing.value();
+    text=prepare();
     auto apply = [&](doc::Layer& l) {
         l.common.kind=doc::LayerKind::Text;
         l.common.name=content.toPlainText().section('\n',0,0).left(60).toStdString();
@@ -182,6 +292,8 @@ void MainWindow::place_image(const QString& file) {
     if (image.isNull()) { QMessageBox::warning(this,"Place image",reader.errorString()); return; }
     doc::Layer l;
     l.common.kind=doc::LayerKind::Raster;
+    l.common.extra_metadata["placed_width"]=double(image.width());
+    l.common.extra_metadata["placed_height"]=double(image.height());
     l.common.name=QFileInfo(file).completeBaseName().toStdString();
     const double scale=std::min({1., w/image.width(), h/image.height()});
     l.common.transform=Transform2d::scale(scale,scale).compose(
@@ -217,32 +329,74 @@ void MainWindow::new_project_dialog() {
     title.setMinimumWidth(285);
     QComboBox preset;
     preset.addItems({"A4 portrait","A3 poster","Business card","Square post","Story","Presentation","Custom"});
-    QSpinBox width_px,height_px,dpi;
-    width_px.setRange(1,20000); height_px.setRange(1,20000); dpi.setRange(1,2400);
+    QComboBox unit;
+    unit.addItems({"Pixels","Millimetres","Inches"});
+    QDoubleSpinBox width_px,height_px;
+    QSpinBox dpi;
+    dpi.setRange(1,2400);
+    auto factor=[&](int i){return i==0?1.:i==1?dpi.value()/25.4:double(dpi.value());};
+    int previous=0;
+    auto changeUnits=[&](int i){
+        for(auto* field:{&width_px,&height_px}){
+            QSignalBlocker guard(field);
+            double value=field->value()*factor(previous)/factor(i);
+            field->setDecimals(i==0?0:4);
+            field->setRange(1/factor(i),20000/factor(i));
+            field->setValue(value);
+        }
+        previous=i;
+    };
+    connect(&unit,&QComboBox::currentIndexChanged,&dialog,changeUnits);
     auto choose=[&](int index) {
-        constexpr int sizes[][3]={{2480,3508,300},{3508,4961,300},{1063,591,300},
+        constexpr int sizes[][3]={{210,297,300},{297,420,300},{90,50,300},
                                   {1080,1080,96},{1080,1920,96},{1920,1080,96}};
-        if(index<0 || index>=6) return;
-        width_px.setValue(sizes[index][0]); height_px.setValue(sizes[index][1]);
+        if(index<0||index>=6)return;
         dpi.setValue(sizes[index][2]);
+        unit.setCurrentIndex(index<3?1:0);
+        changeUnits(unit.currentIndex());
+        width_px.setValue(sizes[index][0]);
+        height_px.setValue(sizes[index][1]);
         preset.setCurrentIndex(index);
     };
     choose(0);
     connect(&preset,&QComboBox::activated,&dialog,choose);
-    for(auto* entry:{&width_px,&height_px,&dpi})
-        connect(entry,&QSpinBox::valueChanged,&dialog,[&]{preset.setCurrentIndex(6);});
+    for(auto* entry:{&width_px,&height_px})
+        connect(entry,&QDoubleSpinBox::valueChanged,&dialog,[&]{preset.setCurrentIndex(6);});
+    connect(&dpi,&QSpinBox::valueChanged,&dialog,[&]{preset.setCurrentIndex(6);});
     form.addRow("Name",&title); form.addRow("Format",&preset);
-    form.addRow("Width (px)",&width_px); form.addRow("Height (px)",&height_px);
+    form.addRow("Units",&unit);
+    form.addRow("Width",&width_px); form.addRow("Height",&height_px);
     form.addRow("Resolution (dpi)",&dpi);
+    QLabel pixels;
+    auto dimensions=[&]{
+        double f=factor(unit.currentIndex());
+        return QSize(qRound(width_px.value()*f),qRound(height_px.value()*f));
+    };
+    auto describe=[&]{
+        auto dims=dimensions();
+        pixels.setText(QString("%1 × %2 pixels · 300 dpi is common for print").arg(dims.width()).arg(dims.height()));
+    };
+    for(auto* field:{&width_px,&height_px})connect(field,&QDoubleSpinBox::valueChanged,&dialog,describe);
+    connect(&unit,&QComboBox::currentIndexChanged,&dialog,describe);
+    connect(&dpi,&QSpinBox::valueChanged,&dialog,describe);
+    describe();
+    form.addRow(&pixels);
     QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
     buttons.button(QDialogButtonBox::Ok)->setText("Create");
     form.addRow(&buttons);
-    connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(&buttons,&QDialogButtonBox::accepted,&dialog,[&]{
+        auto dims=dimensions();
+        if(dims.isEmpty()||dims.width()>20000||dims.height()>20000){
+            QMessageBox::warning(&dialog,"Size","Choose 1 to 20,000 pixels per side. Adjust size or resolution.");
+            return;
+        }
+        dialog.accept();
+    });
     connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     if(!dialog.exec()) return;
     auto name=title.text().trimmed();
     open_design(doc::Document::create_from_physical(name.isEmpty()?"Untitled":name.toStdString(),
-        {double(width_px.value()),double(height_px.value()),PhysicalUnit::Pixels},dpi.value(),dpi.value()));
+        {width_px.value(),height_px.value(),unit.currentIndex()==1?PhysicalUnit::Millimeters:unit.currentIndex()==2?PhysicalUnit::Inches:PhysicalUnit::Pixels},dpi.value(),dpi.value()));
 }
 
 void MainWindow::save_asset() {
@@ -349,7 +503,7 @@ void MainWindow::build_library() {
         label->setObjectName("section");
         layout->addWidget(label);
     };
-    heading("START A DESIGN");
+    heading("EDITABLE SAMPLES");
     auto* starters=new QHBoxLayout;starters->setSpacing(7);layout->addLayout(starters);
     for (int i=0;i<2;++i) {
         auto art=studio_art(i);

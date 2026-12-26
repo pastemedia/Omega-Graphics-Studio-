@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "safe_output.hpp"
 #include "workspace.hpp"
 #include "omega/prepress/preflight.hpp"
 #include <QPlainTextEdit>
@@ -140,11 +141,11 @@ void Workspace::open_book(){
 bool Workspace::open_file(const QString& file){
     const QFileInfo info(file);
     if(info.suffix().compare("ogbook",Qt::CaseInsensitive)==0)return load_book(info.absoluteFilePath());
-    if(info.suffix().compare("ogd",Qt::CaseInsensitive)!=0)return false;
+    if(!info.suffix().isEmpty()&&info.suffix().compare("ogd",Qt::CaseInsensitive)!=0)return false;
     auto path=std::filesystem::path(info.absoluteFilePath().toStdU16String());
     auto doc=formats::load_ogd(path);
     if(!doc || !doc.value().validate_invariants()){
-        QMessageBox::warning(this,"Open project","Cannot open "+info.fileName()+". Check the document and file permissions.");
+        QMessageBox::warning(this,"Open project",open_error(file));
         return false;
     }
     add_project(std::move(doc.value()),path);
@@ -176,6 +177,7 @@ bool Workspace::load_book(const QString& file){
         add_project(std::move(doc));
         auto* w=page(currentIndex());
         w->setProperty("bookGroup",group);
+        w->setProperty("bookFile",file);
         w->setProperty("bookFooter",book->footer);
         w->setProperty("bookStart",book->start);
     }
@@ -249,7 +251,7 @@ void Workspace::pages_dialog(){
                 .arg(doc.pixel_dimensions.height).arg(doc.root_layer_ids.size()),list);
         item->setFlags(item->flags()&~Qt::ItemIsDropEnabled);
         item->setData(Qt::UserRole,i);
-        item->setCheckState(group.isEmpty()||w->property("bookGroup").toString()==group?Qt::Checked:Qt::Unchecked);
+        item->setCheckState((group.isEmpty()?i==currentIndex():w->property("bookGroup").toString()==group)?Qt::Checked:Qt::Unchecked);
     }
     list->setCurrentRow(currentIndex());
     layout->addWidget(list);
@@ -283,12 +285,17 @@ void Workspace::pages_dialog(){
             ids.push_back(list->item(i)->data(Qt::UserRole).toInt());
         return ids;
     };
+    auto* publishButton=new QPushButton;
     auto update=[&]{
         QSignalBlocker guard(list);
         const int source=master->currentData().toInt();
         scope->setEnabled(source>=0);
         int position=0,total=int(order().size());
-        summary->setText(QString("%1 pages selected").arg(total));
+        auto first=total?tabText(order().front()):QString{};
+        summary->setText(total?QString("%1 selected").arg(total):"Select pages");
+        publishButton->setEnabled(total>0);
+        publishButton->setText(QString("Publish PDF · %1 · %2…").arg(total).arg(first.left(18)));
+        publishButton->setToolTip("First page: "+first);
         int visible=0;
         for(int row=0;row<list->count();++row){
             auto* item=list->item(row);
@@ -320,6 +327,15 @@ void Workspace::pages_dialog(){
     update();
     tools=new QHBoxLayout;tools->addWidget(summary,1);layout->addLayout(tools);
     button("Close",[&]{d.reject();});
+    auto checkPages=[&](const std::vector<int>& ids){
+        QStringList problems;
+        int number=0;
+        for(int i:ids){
+            auto doc=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++number,int(ids.size()),start->value());
+            for(auto line:text_warnings(doc,true))problems<<QString("Page %1 · ").arg(number)+line;
+        }
+        return confirm_text(&d,problems);
+    };
     button("Preflight…",[&]{
         auto ids=order();
         if(ids.empty()){QMessageBox::information(&d,"Preflight","Select the pages to review.");return;}
@@ -345,7 +361,7 @@ void Workspace::pages_dialog(){
         QPlainTextEdit findings;findings.setReadOnly(true);findings.setPlainText(report.join("\n"));panel.addWidget(&findings);
         QPushButton save("Save report…");panel.addWidget(&save);
         connect(&save,&QPushButton::clicked,&review,[&]{
-            auto path=QFileDialog::getSaveFileName(&review,"Save preflight","Preflight.txt","Text (*.txt)");
+            auto path=choose_output(&review,"Save preflight","Preflight.txt","txt");
             if(path.isEmpty())return;
             QSaveFile file(path);
             auto bytes=findings.toPlainText().toUtf8();
@@ -358,8 +374,9 @@ void Workspace::pages_dialog(){
     button("Review ZIP…",[&]{
         auto ids=order();
         if(ids.empty()||ids.size()>max_pages){QMessageBox::information(&d,"Review","Select 1 to 50 pages.");return;}
-        auto path=QFileDialog::getSaveFileName(&d,"Include editable layers, hidden content, proof and feedback sheet",
-            "Review.zip","ZIP (*.zip)");
+        if(!checkPages(ids))return;
+        auto path=choose_output(&d,"Include editable layers, hidden content, proof and feedback sheet",
+            "Review.zip","zip");
         if(path.isEmpty())return;
         if(!review_pack(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex()))
             QMessageBox::warning(&d,"Review","Could not build the review package. Check file permissions and the 256 MiB limit.");
@@ -370,8 +387,9 @@ void Workspace::pages_dialog(){
         if(ids.empty()){QMessageBox::information(&d,"PDF/X-4","Select pages first.");return;}
         auto profile=QFileDialog::getOpenFileName(&d,"Choose printer CMYK profile",{},"Printer profile (*.icc *.icm)");
         if(profile.isEmpty())return;
-        auto path=QFileDialog::getSaveFileName(&d,"Individual PDF/X-4 candidates · external verification required",
-            "Press.zip","ZIP (*.zip)");
+        if(!checkPages(ids))return;
+        auto path=choose_output(&d,"Individual PDF/X-4 candidates · external verification required",
+            "Press.zip","zip");
         if(path.isEmpty())return;
         if(!publish(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex(),profile)){
             QMessageBox::warning(&d,"PDF/X-4","Export failed. Check CMYK profile, artwork, output permissions and 256 MiB limit.");
@@ -380,13 +398,17 @@ void Workspace::pages_dialog(){
         QMessageBox::information(&d,"Press set saved","One file per page. Verify bleed artwork, ink limits and PDF/X conformance with your printer.");
         d.accept();
     });
-    for(bool pdf:{false,true})button(pdf?"Publish PDF…":"Save book…",[&,pdf]{
+    for(bool pdf:{false,true}){
+        auto* target=pdf?publishButton:new QPushButton("Save book…");
+        tools->addWidget(target);
+        connect(target,&QPushButton::clicked,&d,[&,pdf]{
         auto ids=order();
         if(ids.empty()||(!pdf&&ids.size()>max_pages)){
             QMessageBox::information(&d,"Pages","Choose at least one page. Editable books support up to 50 pages.");return;
         }
-        auto path=QFileDialog::getSaveFileName(&d,pdf?"Publish proof":"Save editable copy",pdf?"Proof.pdf":"Project.ogbook",
-            pdf?"PDF (*.pdf)":"Omega book (*.ogbook)");
+        if(pdf&&!checkPages(ids))return;
+        auto path=choose_output(&d,QString("%1 · %2 pages · First page %3").arg(pdf?"Publish proof":"Save editable copy").arg(ids.size()).arg(tabText(ids.front())),pdf?"Proof.pdf":"Project.ogbook",
+            pdf?"pdf":"ogbook");
         if(path.isEmpty())return;
         int source=master->currentData().toInt(),mode=scope->currentIndex();
         bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode)
@@ -398,6 +420,7 @@ void Workspace::pages_dialog(){
             for(int i:ids){
                 auto* w=page(i);
                 w->setProperty("bookGroup",key);
+                w->setProperty("bookFile",path);
                 w->setProperty("masterScope",i==source?QVariant(mode):QVariant());
                 w->setProperty("bookFooter",footer->text());
                 w->setProperty("bookStart",start->value());
@@ -406,6 +429,7 @@ void Workspace::pages_dialog(){
         owner->statusBar()->showMessage("Saved "+QFileInfo(path).fileName(),6000);
         d.accept();
     });
+    }
     d.resize(795,580);
     d.exec();
 }

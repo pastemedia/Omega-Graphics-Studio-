@@ -64,18 +64,20 @@ Large exports, OCR and some editing operations run on the UI thread. Test repres
 
 ## Creative workspace
 
-The first launch opens **Loktak**, a layered travel poster. The Creative library also offers **Frequency**, a geometric music poster. Click a starter to open a fresh editable copy. A saved project remains separate from its starter. Use **Ctrl+N** for a blank print or screen preset, custom pixel dimensions and resolution.
+The welcome panel offers blank designs, templates, editable samples and recent projects. Clear **Show at startup** to skip it. Reopen it from Help, or press **F1** for a searchable walkthrough. **Ctrl+N** accepts pixels, millimetres or inches and shows the resulting pixel dimensions. Search the gallery for an occasion such as “birthday” to find a suitable layout.
+
+**Export PDF for sharing** makes a single page without press marks or a printer profile. Use **Pages** for multipage proofs. Standalone tabs start with only the active page selected. Books start with their linked pages selected. Always check the page count and first page.
 
 - **Place artwork** by dropping a PNG, JPEG, BMP or WebP on the workspace or pressing **Ctrl+Shift+I**. Support depends on installed Qt image plugins. Images up to 64 megapixels are centred and scaled to fit. The layer retains its source pixels.
 - **Select and arrange** with **V**. Click visible vector, text or raster artwork to select its root layer. Alt-drag moves the current selection without changing it. In Layers, use the checkbox for visibility, F2 to rename and the arrows to reorder. The panel also lets you select groups and adjustments.
-- **Set type** with **T**, then click the canvas. Double-click a text layer to edit the wording, font file, size and tracking. Saved Character styles are available in the editor. Font files stay on the local system.
+- **Set type** with **T**, then click the canvas. Double-click a text layer to edit the wording, font, size and letter spacing. Fit text reduces oversized headlines, Wrap uses a text frame and Keep size preserves deliberate cropping. Check the result visually, especially after wrapping. The preflight check uses transformed glyph outlines including curve control points, so it can warn conservatively. Proof can overlay the page edge and a 5 mm safety margin. Saved Character styles are available in the editor. Font files stay on the local system.
 - **Build a palette** by choosing a built-in or saved colour set or selecting a custom colour from the top bar. A swatch sets the drawing colour. Apply to selected layer recolours text, fills or vector paths and can be undone.
 - **Reuse a layer** with My assets → Save layer. Insert makes an independent copy in the current project, preserving relative placement. Assets are local, single-layer .ogd files under the application data library directory. Groups and layers linked to a clipping base are excluded.
 - **Navigate** with pointer-centred wheel zoom, Ctrl+0 to fit, or a click in Navigator. Ctrl+K searches tools, starters, effects and exports. Window → Panels reopens hidden docks. Save and restore named panel layouts from Window.
 
 ## Protecting projects
 
-Save editable projects as `.ogd`. Closing a modified tab or quitting prompts you to save, discard or cancel. A cancelled or failed save keeps the current project open. Undo and redo belong to the current project and reset on reload. Recovered sessions prompt for a new save.
+Save editable projects as `.ogd`. Save and export dialogs supply missing extensions and reject conflicting ones. Use **Open → All files** for earlier extensionless projects and Save As to make a named copy. Exporting to open project paths is blocked. Closing a modified tab or quitting prompts you to save, discard or cancel. A cancelled or failed save keeps the current project open. Undo and redo belong to the current project and reset on reload. Recovered sessions prompt for a new save.
 
 The desktop writes a recovery checkpoint every minute when edits are pending. These checkpoints are local crash recovery data. A normal close or a deliberate discard removes them. Save important changes explicitly and keep backups. Checkpoints run on the UI thread and can pause large projects.
 

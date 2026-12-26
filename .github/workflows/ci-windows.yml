@@ -3,7 +3,7 @@ name: CI Windows x64 (MSVC)
 
 on:
   push:
-    branches: [main, feature/press-workspace, feature/release-validation, feature/studio-editions]
+    branches: [main, feature/press-workspace, feature/release-validation, feature/studio-editions, feature/first-use]
   pull_request:
     branches: [main]
 

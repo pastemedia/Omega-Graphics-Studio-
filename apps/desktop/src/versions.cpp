@@ -49,6 +49,14 @@ bool archive(const QString& source,const QString& folder,const QByteArray& expec
 }
 
 void MainWindow::remember_file(){
+    setProperty("projectFile",nameOf(current_path_));
+    if(!current_path_.empty()){
+        auto recent=QString::fromStdString(settings_.get_preference("recent.projects")).split('\n',Qt::SkipEmptyParts);
+        auto file=nameOf(current_path_);
+        recent.removeAll(file);
+        recent.prepend(file);
+        (void)settings_.set_preference("recent.projects",recent.mid(0,8).join('\n').toStdString());
+    }
     saved_digest_=current_path_.empty()?QByteArray{}:fingerprint(nameOf(current_path_));
 }
 

@@ -4,6 +4,11 @@
 #include "omega/prepress/pdf_writer.hpp"
 #include <QApplication>
 #include <QDialog>
+#include <QToolButton>
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QVBoxLayout>
 #include <QStatusBar>
 #include "omega/formats/zip_container.hpp"
 #include <QSpinBox>
@@ -23,6 +28,127 @@
 #include <qpdf/QPDFWriter.hh>
 
 namespace omega::ui {
+void Workspace::welcome(){
+    auto* w=page(currentIndex());
+    if(!w)return;
+    QDialog d(w);
+    d.setWindowTitle("Welcome to Omega Graphics Studio");
+    auto* layout=new QVBoxLayout(&d);
+    layout->setContentsMargins(24,20,24,20);
+    layout->setSpacing(12);
+    auto* heading=new QLabel("What would you like to make?");
+    heading->setStyleSheet("font-size:22px;font-weight:600;");
+    layout->addWidget(heading);
+    auto* choices=new QHBoxLayout;
+    layout->addLayout(choices);
+    int action=0;
+    auto add=[&](QString label,int index,QPixmap image={}){
+        auto* b=new QToolButton;
+        b->setText(label);
+        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        b->setIconSize({140,104});
+        b->setMinimumSize(155,145);
+        b->setIcon(image);
+        choices->addWidget(b);
+        connect(b,&QToolButton::clicked,&d,[&,index]{action=index;d.accept();});
+    };
+    QPixmap blank(76,102);
+    blank.fill(Qt::white);
+    add("Blank design",1,blank);
+    add("Browse templates",2,artwork_preview(catalogue_art(7,7,2),140));
+    add("Try a sample",3,artwork_preview(studio_art(0),140));
+    auto* open=new QPushButton("Open a project or book…");
+    layout->addWidget(open);
+    connect(open,&QPushButton::clicked,&d,[&]{action=4;d.accept();});
+    auto recent=QString::fromStdString(settings_.get_preference("recent.projects")).split('\n',Qt::SkipEmptyParts);
+    QString selected;
+    if(!recent.isEmpty()){
+        layout->addWidget(new QLabel("Recent projects"));
+        auto* list=new QListWidget;
+        list->setMaximumHeight(105);
+        for(auto path:recent){
+            auto* item=new QListWidgetItem(QFileInfo(path).fileName()+"    ·    "+QFileInfo(path).absolutePath(),list);
+            item->setToolTip(path);
+            item->setData(Qt::UserRole,path);
+        }
+        layout->addWidget(list);
+        auto pick=[&](QListWidgetItem* item){selected=item->data(Qt::UserRole).toString();action=5;d.accept();};
+        connect(list,&QListWidget::itemClicked,&d,pick);
+        connect(list,&QListWidget::itemActivated,&d,pick);
+    }
+    auto* guide=new QPushButton("First design walkthrough   ·   F1");
+    layout->addWidget(guide);
+    connect(guide,&QPushButton::clicked,&d,[&]{action=6;d.accept();});
+    auto* row=new QHBoxLayout;
+    layout->addLayout(row);
+    auto* show=new QCheckBox("Show at startup");
+    show->setChecked(settings_.get_preference("welcome.show")!="no");
+    row->addWidget(show,1);
+    auto* close=new QPushButton("Go to workspace");
+    row->addWidget(close);
+    connect(close,&QPushButton::clicked,&d,&QDialog::reject);
+    d.exec();
+    (void)settings_.set_preference("welcome.show",show->isChecked()?"yes":"no");
+    switch(action){
+    case 1:w->new_project_dialog();break;
+    case 2:w->show_catalogue();break;
+    case 3:w->start_art(0);break;
+    case 4:selected=QFileDialog::getOpenFileName(this,"Open project or book",{},"Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
+        if(!selected.isEmpty()&&!open_file(selected)&&!QFileInfo(selected).suffix().isEmpty()&&
+           !QStringList{"ogd","ogbook"}.contains(QFileInfo(selected).suffix().toLower()))
+            QMessageBox::information(this,"Open","Choose an Omega project. To use a photo, choose Place image.");
+        break;
+    case 5:open_file(selected);break;
+    case 6:guide_first_design();break;
+    }
+}
+
+void Workspace::guide_first_design(){
+    QDialog d(page(currentIndex()));
+    d.setWindowTitle("Your first design");
+    QVBoxLayout layout(&d);
+    QLineEdit search;
+    search.setPlaceholderText("Search help, for example photo or PDF");
+    search.setClearButtonEnabled(true);
+    layout.addWidget(&search);
+    QListWidget steps;
+    layout.addWidget(&steps);
+    auto step=[&](QString title,QString text){
+        auto* item=new QListWidgetItem(title,&steps);
+        item->setData(Qt::UserRole,text);
+    };
+    step("1   Choose a template","Click Gallery and search for birthday. Choose Flyer and click Use template. To start from scratch, click New and choose a size in pixels, mm or inches.");
+    step("2   Edit a headline","Select the headline and double-click it. Type your own words. Fit text shrinks long headlines. Wrap splits text across lines. Use Ctrl+Z to undo.");
+    step("3   Add a photo","Drop a picture onto the page or use Place image. Select the photo and open Image assistant (Ctrl+Alt+I). Try Remove border background for a plain background. Check the edges before applying.");
+    step("4   Keep your work","Use Ctrl+S to save an editable .ogd project. A dot on the tab means unsaved changes. Recovery copies update every minute while you work. They are temporary. Save before closing.");
+    step("5   Share or print","Use Export PNG for a picture or Export PDF for sharing. Proof shows an image preview. Pages combines checked tabs. PDF/X requires a printer profile. Keep important words inside the print safety margin.");
+    step("6   Find tools","Use Photo for pictures, Vector for shapes and Prepress for print checks. Look under Window for hidden panels. Press F1 to return to these steps.");
+    QLabel detail;
+    detail.setWordWrap(true);
+    detail.setMinimumHeight(95);
+    layout.addWidget(&detail);
+    connect(&steps,&QListWidget::currentRowChanged,&d,[&](int i){
+        detail.setText(i<0?"No matches. Clear the search to see all steps.":steps.item(i)->data(Qt::UserRole).toString());
+    });
+    connect(&search,&QLineEdit::textChanged,&d,[&](QString query){
+        int first=-1;
+        for(int i=0;i<steps.count();++i){
+            auto* item=steps.item(i);
+            item->setHidden(!(item->text()+" "+item->data(Qt::UserRole).toString()).contains(query.trimmed(),Qt::CaseInsensitive));
+            if(first<0&&!item->isHidden())first=i;
+        }
+        steps.setCurrentRow(first);
+    });
+    steps.setCurrentRow(0);
+    QDialogButtonBox buttons(QDialogButtonBox::Close);
+    auto* gallery=buttons.addButton("Browse templates",QDialogButtonBox::AcceptRole);
+    connect(gallery,&QPushButton::clicked,&d,&QDialog::accept);
+    connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    layout.addWidget(&buttons);
+    d.resize(480,410);
+    if(d.exec())page(currentIndex())->show_catalogue();
+}
+
 Workspace::Workspace(doc::Document doc,settings::SettingsStore& settings,
                      recovery::SessionRecoveryManager& recovery,std::filesystem::path library,bool recovered)
     :settings_(settings),recovery_(recovery),library_(std::move(library)) {
@@ -84,6 +210,11 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
         disconnect(action,nullptr,w,nullptr);
         connect(action,&QAction::triggered,this,&QWidget::close);
     }
+    for(auto* a:w->menuBar()->actions())if(a->text()=="&Help"){
+        a->menu()->addAction("First design walkthrough",this,&Workspace::guide_first_design,QKeySequence::HelpContents);
+        a->menu()->addAction("Welcome and recent projects…",this,&Workspace::welcome);
+    }
+    file->addAction("Welcome and recent projects…",this,&Workspace::welcome);
     file->addSeparator();
     file->addAction("Duplicate as new page",[this,w]{
         auto copy=w->doc_.snapshot();
@@ -284,6 +415,17 @@ bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
     QApplication::processEvents();
     if(count()!=3 || first->doc_.root_layer_ids.size()!=0)return false;
     setCurrentIndex(1);
+    bool isolated=false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+            auto* list=d->findChild<QListWidget*>();
+            isolated=list&&list->count()==3&&list->item(0)->checkState()==Qt::Unchecked&&
+                list->item(1)->checkState()==Qt::Checked&&list->item(2)->checkState()==Qt::Unchecked;
+            d->reject();
+        }
+    });
+    pages_dialog();
+    if(!isolated)return false;
     auto name=QString::fromStdU16String((sandbox/"book.pdf").u16string());
     auto original=first->doc_.snapshot();
     first->doc_=folio_master();
@@ -301,6 +443,7 @@ bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
         QTimer::singleShot(0,this,[&]{
             if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
                 auto* list=d->findChild<QListWidget*>();list->item(0)->setCheckState(Qt::Unchecked);
+                list->item(2)->setCheckState(Qt::Checked);
                 d->findChild<QComboBox*>("master")->setCurrentIndex(1);
                 d->grab().save(samples+"/Pages.png");d->reject();
             }

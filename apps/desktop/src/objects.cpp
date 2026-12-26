@@ -20,7 +20,16 @@ Rect2d object_box(const doc::Document& d,const doc::Layer& l) {
     Rect2d box{};
     using Kind=doc::LayerKind;
     switch(l.common.kind) {
-    case Kind::Raster: box=l.raster.tiles.compute_bounds();break;
+    case Kind::Raster:{
+        box=l.raster.tiles.compute_bounds();
+        auto* w=l.common.extra_metadata.find("placed_width");
+        auto* h=l.common.extra_metadata.find("placed_height");
+        if(w&&h&&w->as_number()>0&&h->as_number()>0&&box.x==0&&box.y==0&&
+           box.w==std::ceil(w->as_number()/doc::TileData::kSize)*doc::TileData::kSize&&
+           box.h==std::ceil(h->as_number()/doc::TileData::kSize)*doc::TileData::kSize)
+            box={0,0,w->as_number(),h->as_number()};
+        break;
+    }
     case Kind::SmartObject: box=l.smart_object.cached_proxy_tiles.compute_bounds();break;
     case Kind::Group:
         for(auto id:l.group.child_ids) if(auto* child=d.find_layer(id))box=box.united(object_box(d,*child));

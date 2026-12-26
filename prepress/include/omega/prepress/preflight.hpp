@@ -95,6 +95,8 @@ struct PreflightReport {
 class PreflightEngine {
 public:
     [[nodiscard]] static std::string_view severity_name(PreflightSeverity sev) noexcept;
+    static void check_text(PreflightReport&,const doc::Document&,const doc::TextPayload&,
+                           const Transform2d&,const std::string&,const SafeMargins& = {});
     [[nodiscard]] static PreflightReport run(const doc::Document& doc,
                                              const PreflightConfig& cfg = {});
 };
