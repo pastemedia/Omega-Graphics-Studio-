@@ -198,7 +198,9 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
     compositor::TiledCompositor comp;
     render::ViewportRenderRequest req;
     req.intent = render::RenderIntent::HighQualityExport;
-    if (auto r = comp.render(doc, req, backend, surface, shaper); !r) {
+    const auto clear=options.format==ExportFormat::Png && options.transparent_png
+        ? doc::ColorRgba{0,0,0,0} : doc::ColorRgba{1,1,1,1};
+    if (auto r = comp.render(doc, req, backend, surface, shaper,clear); !r) {
         return r;
     }
 

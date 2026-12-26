@@ -346,6 +346,7 @@ void MainWindow::build_menus_and_bars() {
     file_menu->addSeparator();
     file_menu->addAction("Export PDF for sharing…",[this]{on_export("share");});
     file_menu->addAction("Export &PNG...", [this] { on_export("png"); });
+    file_menu->addAction("Export transparent PNG…",this,[this]{on_export("alpha");});
     file_menu->addAction("Export &JPEG...", [this] { on_export("jpg"); });
     file_menu->addAction("Export &WebP...", [this] { on_export("webp"); });
     file_menu->addAction("Export &BMP...", [this] { on_export("bmp"); });
@@ -1326,6 +1327,7 @@ void MainWindow::build_command_palette() {
     }
     commands_.push_back({"Export PDF for sharing","Export",[this]{on_export("share");}});
     commands_.push_back({"Export PNG", "Export", [this] { on_export("png"); }});
+    commands_.push_back({"Export transparent PNG","Export",[this]{on_export("alpha");}});
     commands_.push_back({"Export JPEG", "Export", [this] { on_export("jpg"); }});
     commands_.push_back({"Export WebP", "Export", [this] { on_export("webp"); }});
     commands_.push_back({"Export PDF/X-4", "Export", [this] { on_export("pdf"); }});
@@ -1758,7 +1760,9 @@ void MainWindow::on_export(const std::string& ext) {
         review.exec();
         if(review.clickedButton()!=proceed)return;
     }
-    const QString file=choose_output(this,"Export a copy",{},QString::fromStdString(pdf||ext=="share"?"pdf":ext));
+    opts.transparent_png=ext=="alpha";
+    const auto extension=opts.transparent_png?"png":(pdf||ext=="share"?"pdf":ext);
+    const QString file=choose_output(this,opts.transparent_png?"Export transparent PNG":"Export a copy",{},QString::fromStdString(extension));
     if (file.isEmpty()) return;
     if(ext=="share"){
         prepress::PdfExportOptions options;

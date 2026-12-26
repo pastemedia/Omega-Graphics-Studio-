@@ -16,6 +16,7 @@ struct ExportOptions {
     int quality = 90;
     bool outline_text_in_svg = false;
     std::filesystem::path output_profile{};
+    bool transparent_png = false;
 };
 
 Result<void> export_document(const doc::Document& doc, const std::filesystem::path& path,

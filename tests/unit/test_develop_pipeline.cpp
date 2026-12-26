@@ -6,6 +6,8 @@
 #include "omega/compositor/photo_recipe.hpp"
 #include "omega/compositor/develop_pipeline.hpp"
 #include "omega/formats/ogd_format.hpp"
+#include "omega/formats/document_exporter.hpp"
+#include "omega/formats/png_codec.hpp"
 #include "omega/render/software_backend.hpp"
 #include "omega/typography/text_shaper.hpp"
 
@@ -185,6 +187,17 @@ int main() {
         OMEGA_CHECK(sample()==64);
         layer.raster_mask.emplace();
         OMEGA_CHECK(sample()==0);
+        layer.raster_mask->alpha_tiles.set_pixel(4,4,{128,128,128,128});
+        auto png=std::filesystem::temp_directory_path()/"omega-live-alpha.png";
+        formats::ExportOptions options;
+        options.transparent_png=true;
+        OMEGA_CHECK(formats::export_document(saved.value(),png,options).ok());
+        auto cut=formats::read_png_rgba(png);
+        OMEGA_CHECK(cut.ok()&&cut.value().get_pixel(0,0).a==0&&cut.value().get_pixel(4,4).a==128);
+        OMEGA_CHECK(formats::export_document(saved.value(),png).ok());
+        auto white=formats::read_png_rgba(png);
+        OMEGA_CHECK(white.ok()&&white.value().get_pixel(0,0).a==255);
+        std::filesystem::remove(png);
         std::filesystem::remove(path);
     }
     return omega_test::finish("unit.develop_pipeline");
