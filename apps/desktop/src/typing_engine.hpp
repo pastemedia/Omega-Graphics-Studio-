@@ -11,6 +11,7 @@ struct Choice {
 int detectScript(QStringView text);
 QString manipuri(QString input,bool toMayek);
 QString mayekReading(QString word);
+bool knownWord(int id,QStringView roman,QStringView displayed);
 QString convert(QStringView input,int id);
 QList<Choice> suggest(int id,QString roman,QString displayed,QString previous);
 QString validateWords(QString data,int id);

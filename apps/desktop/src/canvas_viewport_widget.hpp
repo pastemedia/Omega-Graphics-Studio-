@@ -107,7 +107,7 @@ public:
     void reset_document_state();
     void clear_selection();
     [[nodiscard]] bool has_selection() const noexcept;
-    enum class NodeAction { Next, All, Smooth, Corner, Split, Remove, Reverse, Toggle, Position, AlignX, AlignY, Nudge };
+    enum class NodeAction { Next, All, Smooth, Corner, Split, Remove, Reverse, Toggle, Position, AlignX, AlignY, DistributeX, DistributeY, Symmetric, Transform, SplitAt, Nudge };
     void edit_nodes(NodeAction action, double dx=0, double dy=0);
     void finish_pen_path(bool closed=false);
     void cancel_pen_path();
@@ -202,6 +202,7 @@ private:
     std::set<std::size_t> chosen_;
     std::size_t path_index_=0, contour_index_=0;
     tools::EditableBezierPath node_preview_, node_start_;
+    const doc::Document* transform_preview_=nullptr;
     doc::Revision drag_revision_{};
     void commit_nodes(const tools::EditableBezierPath& edit);
     void reset_nodes();

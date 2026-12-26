@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -21,6 +22,7 @@ struct PreflightFinding {
     std::string layer_name{};
     std::string message{};
     std::string remediation{};
+    std::optional<Uuid> layer_id{};
 };
 
 struct PreflightConfig {
@@ -82,6 +84,7 @@ struct PreflightReport {
                                         ? "info"
                                         : (f.severity == PreflightSeverity::Warning ? "warning"
                                                                                     : "error"));
+            if(f.layer_id)fj["layer_id"]=uuid_to_string(*f.layer_id);
             fj["layer_name"] = f.layer_name;
             fj["message"] = f.message;
             fj["remediation"] = f.remediation;

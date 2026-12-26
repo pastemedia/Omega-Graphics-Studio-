@@ -101,6 +101,7 @@ public:
 [[nodiscard]] std::vector<doc::VectorPath> generate_print_marks_paths(
     const PageBoxesPt& boxes, const PrintMarksConfig& marks);
 
+[[nodiscard]] double effective_dpi(const doc::Document& doc, const Transform2d& world);
 [[nodiscard]] double compute_layer_effective_dpi(const doc::Document& doc, const doc::Layer& layer);
 
 } // namespace omega::prepress

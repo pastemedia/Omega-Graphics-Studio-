@@ -162,3 +162,7 @@ foreach(target IN ITEMS test_phase5_pdfx test_phase6_cmyk_smart_retouch
                         test_phase6_sdk_plugins_ai test_phase6_stress_benchmarks)
     target_compile_definitions(${target} PRIVATE OMEGA_TEST_PROFILE="${test_profile}")
 endforeach()
+
+# Opt in explicitly so machine-dependent timings stay out of CI pass criteria.
+add_executable(benchmark_grades EXCLUDE_FROM_ALL ../tools/benchmark_grades.cpp)
+target_link_libraries(benchmark_grades PRIVATE omega_compositor omega_render_software)

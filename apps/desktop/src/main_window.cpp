@@ -4,6 +4,7 @@
 #include "omega/typography/bundled_fonts.hpp"
 #include <QPlainTextEdit>
 #include <QKeyEvent>
+#include <QInputMethodEvent>
 #include <QMouseEvent>
 #include "omega/tools/vector_shapes.hpp"
 #include "safe_output.hpp"
@@ -271,6 +272,7 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
         QPushButton#element {font-size:19px; padding:4px;}
         QPushButton#primary {background:#6a54db; border:1px solid #9f8afa; color:white; font-weight:600; padding:6px 16px;}
         QPushButton#primary:hover {background:#806aef;}
+        QListWidget {alternate-background-color:%3;}
         QListWidget::item {padding:6px; border-radius:4px;}
         QListWidget::item:selected {background:#514694; color:white;}
         QTabBar::tab:selected {border-top:2px solid %2; color:%2;}
@@ -286,6 +288,7 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
           QMainWindow, QMenu, QDialog, QToolBar, QDockWidget::title, QMenuBar, QStatusBar {background:#080b10;color:white;}
           QToolBar#Studio,QToolBar#Tools,QToolBar#Selection {background:#080b10;color:white;}
           QLineEdit,QSpinBox,QDoubleSpinBox,QComboBox,QPushButton,QListWidget,QToolButton {background:#10151d;color:white;border:1px solid #b3c7dd;}
+          QListWidget {alternate-background-color:#1b2533;}
           QPushButton:focus,QToolButton:focus,QLineEdit:focus,QComboBox:focus {border:2px solid #ffe56b;}
           QPushButton:checked,QToolButton:checked,QListWidget::item:selected {background:#122c80;color:white;}
           QLabel,QCheckBox,QGroupBox {color:white;}
@@ -550,7 +553,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC3\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC10\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1236,6 +1239,19 @@ void MainWindow::build_command_palette() {
     commands_.push_back({"Frequency", "Starter", [this]{start_art(1);}});
     for(auto* action:findChild<QToolBar*>("Tools")->actions())
         if(action->isCheckable()) commands_.push_back({action->toolTip(),"Tool",[action]{action->trigger();}});
+    const QStringList nativeNames={"ꯃꯩꯇꯩ ꯃꯌꯦꯛ","বাংলা","हिन्दी"};
+    for(int language=1;language<=3;++language){
+        const auto label="Type in "+typing_language_->itemText(language)+"  ·  "+nativeNames[language-1];
+        commands_.push_back({label,"Text",[this,language]{
+            typing_language_->setCurrentIndex(language);
+            for(auto* action:findChild<QToolBar*>("Tools")->actions()){
+                if(action->isCheckable()&&action->data().toInt()==int(ActiveTool::Text)){
+                    action->trigger();break;
+                }
+            }
+            statusBar()->showMessage("Click the page to type in "+typing_language_->currentText()+"  ·  F6 switches languages",5500);
+        }});
+    }
     commands_.push_back({"Pathfinder: Unite", "Vector", [this] { run_pathfinder(0); }});
     commands_.push_back({"Pathfinder: Intersect", "Vector", [this] { run_pathfinder(1); }});
     commands_.push_back({"Pathfinder: Subtract", "Vector", [this] { run_pathfinder(2); }});
@@ -1276,7 +1292,7 @@ void MainWindow::open_command_palette() {
             if(action->isSeparator()||action->menu()||!action->isVisible())continue;
             auto name=action->text().remove('&').remove("...").remove("…");
             if(name.isEmpty()||name.contains("Command Palette")||
-               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label.section(" · ",0,0)==name;}))continue;
+               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label.section(" · ",0,0).remove("...").remove("…").trimmed()==name;}))continue;
             entries.push_back({name,category->text().remove('&'),[action,this]{
                 if(action->isEnabled())action->trigger();
                 else statusBar()->showMessage("Select compatible artwork first.",4500);
@@ -1574,7 +1590,7 @@ void MainWindow::on_new_document() {
 }
 
 void MainWindow::on_open_ogd() {
-    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
+    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;Layered images (*.psd *.ora);;Place image (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)");
     if(file.isEmpty())return;
     if(open_any_){open_any_(file);return;}
     open_project(std::filesystem::path(file.toStdU16String()));
@@ -1688,21 +1704,37 @@ void MainWindow::on_export(const std::string& ext) {
         options.embed_fonts=ext=="share";
         options.bleed=prepress::BleedMargins::uniform(0);
         options.marks.crop_marks=options.marks.registration_marks=options.marks.page_info=false;
-        auto limited=std::make_shared<bool>(false);
-        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options,limited](const auto& stage)->Result<void>{
+        auto limited=std::make_shared<QStringList>();
+        auto coverage=std::make_shared<QString>();
+        bool declined=false;
+        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options,limited,coverage](const auto& stage)->Result<void>{
             auto pdf=prepress::PdfXWriter::export_pdf_bytes(snapshot,options);
             if(!pdf)return pdf.error();
             auto& summary=pdf.value().second;
-            *limited=options.embed_fonts&&(summary.searchable_layers<summary.text_layers_emitted||
-                                         summary.flattened_root_layers>0);
+            if(options.embed_fonts){
+                const auto total=summary.searchable_layers+summary.unsearchable_text.size();
+                if(total)*coverage=QString("%1 of %2 text layers searchable").arg(summary.searchable_layers).arg(total);
+                for(const auto& name:summary.unsearchable_text)*limited<<QString::fromStdString(name);
+            }
             return formats::atomic_write_file(stage,pdf.value().first);
-        },[]{return true;});
+        },[&]{
+            if(!limited->isEmpty()){
+                QMessageBox warning(QMessageBox::Warning,"Check PDF text",*coverage+"\n"+
+                    limited->mid(0,4).join("\n")+"\nSave this PDF anyway?",
+                    QMessageBox::Save|QMessageBox::Cancel,this);
+                warning.setTextFormat(Qt::PlainText);
+                warning.setDetailedText(limited->join("\n"));
+                warning.setDefaultButton(QMessageBox::Cancel);
+                declined=warning.exec()!=QMessageBox::Save;
+            }
+            return !declined;
+        });
         if(!result){
-            if(result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
+            if(declined||result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
             else QMessageBox::warning(this,"PDF",QString::fromStdString(result.error().message));
-        }else if(*limited)QMessageBox::information(this,"Check PDF text",
-            "Saved with outlined text or flattened artwork. Some words may not be searchable. Check the PDF before sharing.");
-        else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
+        }
+        else statusBar()->showMessage("Exported "+QFileInfo(file).fileName()+
+            (coverage->isEmpty()?QString{}:" · "+*coverage),8000);
         return;
     }
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
@@ -1865,14 +1897,62 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         if(commits!=2 || paths[0].segments.size()!=3)return false;
         key(Qt::Key_Delete);
         if(commits!=3 || paths[0].segments.size()!=2)return false;
+        click(110,100);
+        QTimer::singleShot(0,&probe,[]{
+            if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
+                input->setDoubleValue(25);
+                input->accept();
+            }
+        });
+        probe.edit_nodes(CanvasViewportWidget::NodeAction::SplitAt);
+        if(commits!=4 || paths[0].segments.size()!=3)return false;
+        key(Qt::Key_Delete);
+        if(commits!=5 || paths[0].segments.size()!=2)return false;
+        commits=0;
         paths.push_back(tools::make_rectangle({200,200,300,200}));
+        paths.back().fill=doc::FillStyle{{.12f,.52f,.72f,1.f}};
+        paths.back().stroke=doc::StrokeStyle{{.05f,.16f,.28f,1.f},6.};
         probe.edit_nodes(CanvasViewportWidget::NodeAction::Next);
         probe.edit_nodes(CanvasViewportWidget::NodeAction::All);
         key(Qt::Key_Up);
-        if(commits!=4 || !near(paths[1].segments[0].y1,199) || !near(paths[0].segments[0].y1,100))return false;
+        if(commits!=1 || !near(paths[1].segments[0].y1,199) || !near(paths[0].segments[0].y1,100))return false;
+        using Action=CanvasViewportWidget::NodeAction;
+        copy.layers.at(*id).common.transform=Transform2d::scale(2,1);
+        QTimer::singleShot(0,&probe,[]{
+            if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                if(auto* angle=dialog->findChild<QDoubleSpinBox*>("nodeAngle"))angle->setValue(35);
+                dialog->reject();
+            }
+        });
+        probe.edit_nodes(Action::Transform);
+        if(commits!=1||!near(paths[1].segments[0].x1,200))return false;
+        bool previewVerified=false;
+        QTimer::singleShot(0,&probe,[&]{
+            if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                auto* view=dialog->findChild<QLabel*>("renderedTransform");
+                const auto original=view->pixmap().toImage();
+                if(auto* angle=dialog->findChild<QDoubleSpinBox*>("nodeAngle"))angle->setValue(90);
+                QTimer::singleShot(90,dialog,[&,original,view,dialog]{
+                    auto rotated=view->pixmap().toImage();
+                    auto ink=[](QColor c){return c.blue()>c.red()+60;};
+                    previewVerified=commits==1&&near(paths[1].segments[0].x1,200)&&
+                        ink(original.pixelColor(157,79))&&ink(rotated.pixelColor(157,79))&&
+                        ink(original.pixelColor(218,79))&&!ink(rotated.pixelColor(218,79));
+                    const auto capture=qEnvironmentVariable("OMEGA_NODE_CAPTURE");
+                    if(!capture.isEmpty())dialog->grab().save(capture);
+                    dialog->accept();
+                });
+            }
+        });
+        probe.edit_nodes(Action::Transform);
+        if(!previewVerified || commits!=2 || !near(paths[1].segments[0].x1,400) || !near(paths[1].segments[0].y1,-1))return false;
+        probe.edit_nodes(Action::DistributeX);
+        probe.edit_nodes(Action::DistributeY);
+        probe.edit_nodes(Action::Symmetric);
+        if(commits!=5 || paths[1].segments[1].cmd!=doc::PathCmd::CubicTo)return false;
         copy.layers.at(*id).common.lock_flags=doc::LockPixels;
         key(Qt::Key_Left);
-        if(commits!=4)return false;
+        if(commits!=5)return false;
     }
     if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests() || !suite_tests()) return false;
     if (height()>1000 || width()>1540) return false;
@@ -1889,6 +1969,66 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     auto typeWord=[&](QString word){
         for(QChar c:word)key(c.toUpper().unicode(),QString(c));
     };
+    for(int language=1;language<=3;++language){
+        typing_language_->setCurrentIndex(language);
+        const QString cluster=QStringList{"ꯃꯤ","কি","कि"}.at(language-1);
+        QInputMethodEvent compose(cluster,{});
+        QApplication::sendEvent(inlineText,&compose);
+        QInputMethodEvent commit;
+        commit.setCommitString("X"+cluster);
+        QApplication::sendEvent(inlineText,&commit);
+        if(inlineText->toPlainText()!="X"+cluster)return false;
+        key(Qt::Key_Backspace);
+        if(inlineText->toPlainText()!="X")return false;
+        key(Qt::Key_Z,{},Qt::ControlModifier);
+        if(inlineText->toPlainText()!="X"+cluster)return false;
+        inlineText->selectAll();
+        typeWord("m");
+        auto* more=canvas_->findChild<QPushButton*>("moreSuggestions");
+        auto* option=canvas_->findChild<QPushButton*>("candidate0");
+        if(!more||!option||more->isHidden())return false;
+        auto initial=option->text();
+        key(Qt::Key_Right,{},Qt::AltModifier);
+        if(option->text()==initial)return false;
+        key(Qt::Key_Left,{},Qt::AltModifier);
+        if(option->text()!=initial)return false;
+        more->click();
+        auto next=option->text().mid(3).section("  ",0,0);
+        key(Qt::Key_1,"1",Qt::AltModifier);
+        if(inlineText->toPlainText()!=next)return false;
+        inlineText->selectAll();
+        for(QString sample:{"studio.co.in","omega.studio","SKU-123","hello@example.com","www.example.com","mailto:info@example.org"}){
+            typeWord(sample);
+            if(inlineText->toPlainText()!=sample)return false;
+            inlineText->selectAll();
+        }
+        typeWord(language==1?"mayek":language==2?"bangla":"hindi");
+        auto accepted=inlineText->toPlainText();
+        key(Qt::Key_Tab);
+        if(inlineText->toPlainText()!=accepted)return false;
+        inlineText->selectAll();
+    }
+    typing_language_->setCurrentIndex(1);
+    for(int i=0;i<100;++i){
+        const auto sample=QString(i%2?"studio.%1+jobs@example.com":"https://www.example.org/order/%1").arg(i);
+        typeWord(sample);
+        if(inlineText->toPlainText()!=sample)return false;
+        inlineText->selectAll();
+    }
+    for(QString sample:{"hello@example.com","www.example.com","https://omega.in/id/123","+919812345678","AB123"}){
+        typeWord(sample);
+        if(inlineText->toPlainText()!=sample)return false;
+        inlineText->selectAll();
+    }
+    typeWord("123");
+    key(Qt::Key_0,"0",Qt::AltModifier);
+    if(inlineText->toPlainText()!="123")return false;
+    inlineText->selectAll();
+    key(Qt::Key_F7);
+    typeWord("Order 123");
+    key(Qt::Key_F7);
+    if(inlineText->toPlainText()!="Order 123")return false;
+    inlineText->selectAll();
     typeWord("Omega");
     key(Qt::Key_0,"0",Qt::AltModifier);
     if(inlineText->toPlainText()!="Omega")return false;
@@ -1968,13 +2108,20 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     check->click();
     auto found=issues->findItems("Multilingual sample",Qt::MatchContains);
     if(found.isEmpty())return false;
+    auto* search=preflight_dock_->findChild<QLineEdit*>("findingSearch");
+    auto* reportButton=preflight_dock_->findChild<QPushButton*>("savePreflight");
+    if(!search||!reportButton||!reportButton->isEnabled())return false;
+    search->setText("no such finding 887");
+    if(!found.front()->isHidden())return false;
+    search->setText("multilingual");
+    if(found.front()->isHidden())return false;
     issues->setCurrentItem(found.front());
     canvas_->set_selected_layer(type_id);
     preflight_dock_->findChild<QPushButton*>("locateFinding")->click();
     if(canvas_->selected_layer()!=key2)return false;
     canvas_->select_objects({type_id,key2});refresh_panels();
     char_dock_->findChild<QPushButton*>("applyTextStyle")->click();
-    if(issues->count()||doc_.layers.at(key2).text.font_size_px!=previousSize||
+    if(reportButton->isEnabled()||issues->count()||doc_.layers.at(key2).text.font_size_px!=previousSize||
        doc_.layers.at(type_id).text.font_size_px!=previousSize||
        doc_.layers.at(key2).text.text_utf8!="ꯃꯩꯇꯩ বাংলা हिन्दी"||!undo_.undo(doc_)||
        doc_.layers.at(type_id).text.font_size_px!=54.5||doc_.layers.at(key2).text.font_size_px!=54.5||

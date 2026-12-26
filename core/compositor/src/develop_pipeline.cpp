@@ -215,8 +215,102 @@ HistogramData DevelopPipeline::compute_histogram(const render::RenderSurface& su
     return h;
 }
 
+void MaskSampler::Part::index(size_t begin,size_t end){
+    const auto& points=region.stroke;
+    auto p=points[begin];
+    const size_t slot=branches.size();
+    Branch box{p.x,p.y,p.x,p.y,begin,end,0};
+    for(size_t i=begin+1;i<=end;++i){
+        box.left=std::min(box.left,points[i].x);
+        box.right=std::max(box.right,points[i].x);
+        box.top=std::min(box.top,points[i].y);
+        box.bottom=std::max(box.bottom,points[i].y);
+    }
+    branches.push_back(box);
+    if(end-begin>6){
+        const auto mid=(begin+end)/2;
+        index(begin,mid);
+        index(mid,end);
+    }
+    branches[slot].next=branches.size();
+}
+
+MaskSampler::MaskSampler(const FilterMask* mask,Transform2d deviceToLayer){
+    if(!mask||!mask->active())return;
+    const auto frame=mask->frame;
+    auto append=[&](const MaskRegion& r){
+        auto& part=parts_.emplace_back();
+        part.region=r;
+        if(r.shape==4){
+            const double radius=std::max(1.e-6,std::min(frame.w,frame.h)*r.rx/100);
+            part.map=deviceToLayer.compose(Transform2d::translate(-frame.x,-frame.y))
+                .compose(Transform2d::scale(1/radius,1/radius));
+            auto& points=part.region.stroke;
+            for(auto& p:points){p.x*=frame.w/radius;p.y*=frame.h/radius;}
+            if(!points.empty())part.index(0,points.size()-1);
+        }else{
+            const auto origin=Transform2d::translate(-frame.x-frame.w*r.cx/100,-frame.y-frame.h*r.cy/100);
+            part.map=deviceToLayer.compose(origin).compose(Transform2d::rotate(-r.angle*std::acos(-1.)/180))
+                .compose(Transform2d::scale(100/(frame.w*r.rx),100/(frame.h*r.ry)));
+        }
+    };
+    append(*mask);
+    for(const auto& region:mask->additional)append(region);
+}
+
+double MaskSampler::Part::coverage(double x,double y) const {
+    const auto& r=region;
+    if(!r.shape)return 1;
+    const auto p=map.map_point(x,y);
+    double distance=p.x;
+    if(r.shape==1)distance=std::sqrt(p.x*p.x+p.y*p.y);
+    if(r.shape==2)distance=std::max(std::abs(p.x),std::abs(p.y));
+    if(r.shape==4){
+        if(branches.empty())return 0;
+        double best=1;
+        for(size_t i=0;i<branches.size()&&best>0;){
+            const auto& box=branches[i];
+            if(p.x<box.left-1||p.x>box.right+1||p.y<box.top-1||p.y>box.bottom+1){
+                i=box.next;continue;
+            }
+            if(++i!=box.next)continue;
+            for(size_t j=box.begin;j<std::max(box.end,box.begin+1);++j){
+                const auto a=r.stroke[j],b=r.stroke[std::min(j+1,box.end)];
+                const double dx=b.x-a.x,dy=b.y-a.y;
+                const double u=p.x-a.x,v=p.y-a.y;
+                const double t=std::clamp((u*dx+v*dy)/std::max(1e-16,dx*dx+dy*dy),0.,1.);
+                const double ex=u-t*dx,ey=v-t*dy;
+                best=std::min(best,ex*ex+ey*ey);
+            }
+        }
+        distance=std::sqrt(best);
+    }
+    const double width=r.soft/100.;
+    double v=width==0?(distance<1?1.:0.):std::clamp((1-distance)/width,0.,1.);
+    if(r.shape==3)v=std::clamp((1-distance)*.5,0.,1.);
+    v=v*v*(3-2*v);
+    return r.inverse?1-v:v;
+}
+
+double MaskSampler::coverage(double x,double y) const {
+    if(parts_.empty())return 1;
+    double value=parts_[0].coverage(x,y);
+    for(size_t i=1;i<parts_.size();++i){
+        const auto& part=parts_[i];
+        const double v=part.coverage(x,y);
+        switch(part.region.operation){
+        case 1:value*=1-v;break;
+        case 2:value*=v;break;
+        default:value=std::max(value,v);
+        }
+    }
+    return value;
+}
+
 void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSettings& settings,
-                            float opacity, const render::RenderSurface* mask) {
+                            float opacity, const render::RenderSurface* mask, int zone,
+                            const FilterMask* spatial, Transform2d deviceToLayer) {
+    const MaskSampler sampling(spatial,deviceToLayer);
     const float eff_op = clamp01(opacity);
     if (eff_op <= 0.0f || settings.is_identity() || surface.width <= 0 || surface.height <= 0) {
         return;
@@ -285,6 +379,18 @@ void DevelopPipeline::apply(render::RenderSurface& surface, const DevelopSetting
             if (a <= 0.0f) continue;
 
             float m = eff_op;
+            if(spatial){
+                m*=float(sampling.coverage(x+.5,y+.5));
+                if(m<=0)continue;
+            }
+            if (zone) {
+                const auto* p=surface.rgba8.data()+idx;
+                const double lum=std::min(1.,(54*p[0]+183*p[1]+19*p[2])/(256.*p[3]));
+                const double weight=zone==1?std::max(0.,1-2*lum):zone==3?std::max(0.,2*lum-1):1-std::abs(2*lum-1);
+                // Match the byte precision of the original separate mask pass.
+                m*=static_cast<float>(std::lround(255*weight*weight*(3-2*weight)))/255.0f;
+                if (m<=0) continue;
+            }
             if (mask && mask->width == w && mask->height == h && mask->rgba8.size() >= n * 4U) {
                 m *= static_cast<float>(mask->rgba8[idx + 3U]) / 255.0f;
                 if (m <= 0.0f) continue;

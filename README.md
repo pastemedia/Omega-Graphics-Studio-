@@ -2,6 +2,69 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 10
+
+**Paint a filter mask** — Select a photo and press Ctrl+Alt+P. Set an adjustment, open Mask and click + Brush. Drag across the preview. Each stroke is editable as a region. Combine up to 32 shapes and strokes per filter with Add, Subtract or Intersect. Use Show mask to see the combined coverage. Earlier builds can ignore the extra regions and brush paths. Keep a copy and send rendered exports to recipients using older versions.
+
+**Rendered node previews** — Press A on a vector, select anchors and choose Path → Transform selected anchors. Inspect fills, strokes and surrounding artwork on the canvas and in the dialog. Compare outlines adds the original and proposed geometry. Cancel discards the proposal. OK records one edit.
+
+[RC10 acceptance checks and limitations](docs/RC10-acceptance.md)
+
+## 1.0.0 release candidate 9
+
+**Per-filter masks** — Select a photo layer, press Ctrl+Alt+P and open Mask. Drag on the preview to place a mask. Choose an ellipse, rectangle or linear gradient. Invert the affected area or turn on Show mask to inspect coverage. Older releases ignore these masks and can apply the adjustment across the layer. Keep original files and share a rendered export with older clients.
+
+**Live node transforms** — Press A, select anchors with Shift-click and choose Path → Transform selected anchors. Compare the dashed original and cyan proposal in the dialog. Toggle the canvas outline and accept once or cancel.
+
+**Typing** — 260 additional dictionary entries cover regional names, publishing, events and everyday terms. Try thouramgi in Meitei Mayek, udbodhon in Bengali or udghatan in Hindi, followed by Space and Alt+1.
+
+[RC9 test notes and limitations](docs/RC9-acceptance.md)
+
+## 1.0.0 release candidate 8
+
+**Find and pin commands** — Press Ctrl+K and search by name, category or script. Ctrl+D pins the highlighted result. The menu includes Pinned and Recent. Type “Meitei”, “বাংলা” or “हिन्दी”, press Enter and click the canvas.
+
+**On-canvas suggestions** — Alt+Right and Alt+Left page through up to nine options. Alt+1 to Alt+3 picks a word from the visible page. Backspace edits the Roman input during composition. After commitment, supported Indic character clusters can be deleted as a unit.
+
+**Preflight** — Open Window → Preflight review. Check the preset, search by layer, code or remedy and save the full JSON report. Resolution checks account for parent transforms and shear. Reports may include local asset paths. Review warnings even when the report has no errors.
+
+[RC8 validation and limits](docs/RC8-acceptance.md) includes test steps, compatibility, scoring and the follow-up study.
+
+## 1.0.0 release candidate 7
+
+**Live colour stacks** — Select an unlocked raster layer and press Ctrl+Alt+P. Add up to 12 ordered adjustments. Each step has its own tonal range, strength and enable switch. Compare with the original, move a filter earlier or later, then Apply. Save as stores the stack locally for reuse. RC6 displays only the first step. Keep copies for older versions.
+
+**Precision nodes** — Press A on a vector layer, select anchors with Shift-click and open Path in the context bar. Distribute anchors, transform a selection in document space, make handles symmetric or split a segment at an exact curve parameter.
+
+**Performance and validation** — [RC7 test notes](docs/RC7-acceptance.md) cover preview caching, the measured change in tonal processing, compatibility and remaining field checks.
+
+## 1.0.0 release candidate 6
+
+**Linked campaigns** — Press Ctrl+Shift+N, choose Campaign sets and open a linked set. Use Studio → Sync campaign to preview shared copy, fit long headlines and apply a saved kit's palette. Select the fields and layouts to update. Changes take one undo per affected tab. Save the set with Pages → Save book. Previously independent RC5 layouts remain independent.
+
+**Creative tools** — In Path workshop try Twist around centre or Bulge / pinch on an unlocked vector. Image assistant adds Local clarity and Shadow recovery with a source-pixel radius and optional original backup.
+
+**Validation** — See [RC6 testing and scoring](docs/RC6-acceptance.md) for reproducible checks and the field study. Windows signing is opt-in on a trusted agent with an authorised certificate.
+
+## 1.0.0 release candidate 5
+
+- **Campaigns** — Press Ctrl+Shift+N and filter Campaign sets. Echo Field, Seed Swap and Moonrise each include three editable layouts. Open set creates three independent tabs. Pick one layout to use it alone. The gallery now contains 38 designs and filters for square, vertical, horizontal and Story sizes.
+- **Canvas typing** — Tab keeps recognized complete words by default. Click a suggestion or press Alt+1–3 for a variant. Ctrl+E opens the preference. F7 switches to system input for literal text. Common bare domains and mailto addresses are recognized. For uncommon identifiers or edits inside an address, use F7.
+- **Sharing PDF** — Eligible path lettering and opaque foreground text immediately below a single unmasked tone curve now retain Unicode mappings. Inspect named exceptions before saving. Pages → Review ZIP includes per-page totals in Preflight.txt. Check extraction in the intended viewer. Masks, clipping, opacity, complex stacking and incomplete text can still force raster or outline output.
+
+See [RC5 acceptance and scoring](docs/RC5-acceptance.md) for test cases and limitations.
+
+## 1.0.0 release candidate 4
+
+- **Books** — Each visit to Pages starts with the book membership. Proof selections expire. Saving with missing pages or masters requires a separate edition with a new filename. Overwriting the open book first creates a verified, adjacent `*.previous.ogbook` copy. Open it like a book to restore work. These copies retain all content and consume disk space. Manage them with the same privacy and retention practices as the originals.
+- **Contents** — Generated section headings and numbers follow output order and starting folio. Use Preview before publishing. Keep generated layer names and layout intact. Rebuild the publication if it needs additional rows. Custom tables, edited templates and arbitrary cross-references need manual checks. Extracts are renumbered.
+- **Typing** — F7 switches between phonetic and system input for literal fields. Alt+0 restores a contiguous token while typing. Common email addresses, www links, HTTP links and mixed product codes are protected automatically. Check unfamiliar patterns. A plus beside a suggestion indicates an extension. Try `nayi dilli` for नई दिल्ली.
+- **Brand kits** — New exports can carry family, style and PostScript identifiers. Older files use the filename. Missing or ambiguous faces retain the requested name until remapped. Choose local fonts and save the kit before applying those styles.
+- **Recovery** — Select all components of an interrupted RC4 book in Recover workspace to restore saved order and master assignments as a new group. Partial recovery opens loose copies. Choose Review versions to inspect individual checkpoints. Later preserves unchecked items. Dismiss selected permanently removes checked recovery copies after confirmation.
+- **Sharing and discovery** — Sharing PDF warns before committing limited searchable output. Ctrl+O can place supported raster images and import layered PSD or OpenRaster copies. Search the 29 gallery designs for visiting card, vertical, square or Instagram Story.
+
+See [RC4 acceptance and scoring](docs/RC4-acceptance.md) for test cases and remaining release gates.
+
 ## 1.0.0 release candidate 3
 
 ### Publish one book at a time
@@ -137,7 +200,7 @@ Select a single unlocked raster in Layers. Commands are available from Studio, t
 - Select one visible, unlocked, canvas-aligned raster before using Eraser, Clone, Heal or Magic Wand. The tool strip shows the target. Duplicate a raster or add a mask to protect the original.
 - Press **C** and choose a ratio before dragging. **Enter** applies the crop, **Esc** cancels, **Ctrl+Z** undoes it. Develop previews stay pending until applied or discarded. Cancel returns to editing.
 - **Prepress → Colour** can assign or convert a profile with undo. Conversion runs on a working copy. Built-in P3, Adobe RGB and linear RGB exports go through sRGB. The canvas targets an sRGB screen. CMYK simulation is approximate. Verify press files separately with your printer.
-- **Pages** remembers the last published proof layout for this set of open tabs. Use **Save book** to persist it before closing or changing tabs. Press export lists outstanding findings for the composed pages. Review them before choosing to proceed.
+- **Pages** starts fresh after a proof. Use **Save book** to commit a layout. Press export lists outstanding findings for the composed pages. Review them before choosing to proceed.
 - **Ctrl+K** finds share PDF, replace, typing lessons and menu commands. **Ctrl+Shift+N** includes Loktak journal, Handloom market, Tea label and Bilingual book fair.
 - Shift-click a suggested word while composing to store its spelling for that Roman key locally. This replaces any existing mapping. Edit or remove mappings in **My spellings**. Ordinary clicks accept once.
 

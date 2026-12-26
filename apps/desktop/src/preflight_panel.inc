@@ -15,22 +15,35 @@ void MainWindow::build_preflight_panel(){
     summary->setWordWrap(true);summary->setObjectName("checkSummary");
     auto* filter=new QComboBox;filter->setAccessibleName("Finding severity");
     filter->addItems({"All findings","Errors only","Warnings only","Info and passes"});
+    auto* search=new QLineEdit;
+    search->setObjectName("findingSearch");
+    search->setClearButtonEnabled(true);
+    search->setPlaceholderText("Find layer or issue");
+    search->setAccessibleName("Search findings and remedies");
+    auto* save=new QPushButton("Save JSON…");
+    save->setObjectName("savePreflight");
+    save->setToolTip("Save all findings, including hidden results and local file paths");
+    auto json=std::make_shared<QByteArray>();
     auto* list=new QListWidget;list->setObjectName("checkList");
     list->setWordWrap(true);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    list->setResizeMode(QListView::Adjust);list->setMinimumHeight(58);list->setMaximumHeight(128);
+    list->setResizeMode(QListView::Adjust);list->setMinimumHeight(58);list->setAlternatingRowColors(true);list->setAccessibleName("Preflight findings");
     auto* detail=new QLabel;detail->setTextFormat(Qt::PlainText);detail->setWordWrap(true);
     detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    detail->setMaximumWidth(420);
     auto* locate=new QPushButton("Go to layer");locate->setObjectName("locateFinding");
-    auto* copy=new QPushButton("Copy report");
+    auto* copy=new QPushButton("Copy all");
     run->setText("Check");run->setAccessibleName("Run preflight");
     auto* top=new QHBoxLayout;top->addWidget(preset,1);top->addWidget(run);
     layout->addLayout(top);layout->addWidget(summary);
-    layout->addWidget(filter);layout->addWidget(list,1);layout->addWidget(detail);
-    auto* actions=new QHBoxLayout;actions->addWidget(locate);actions->addWidget(copy);layout->addLayout(actions);layout->addStretch();
+    auto* filters=new QHBoxLayout;
+    filters->addWidget(filter);filters->addWidget(search,1);
+    layout->addLayout(filters);layout->addWidget(list,1);layout->addWidget(detail);
+    auto* actions=new QHBoxLayout;actions->addWidget(locate);actions->addWidget(copy);actions->addWidget(save);layout->addLayout(actions);
     preflight_dock_->setWidget(body);addDockWidget(Qt::RightDockWidgetArea,preflight_dock_);
     auto report=std::make_shared<QString>();
     auto targets=std::make_shared<std::vector<std::optional<Uuid>>>();
     auto clear=[=]{
+        json->clear();save->setEnabled(false);search->setEnabled(false);
         targets->clear();list->clear();detail->clear();locate->setEnabled(false);
         filter->setEnabled(false);copy->setEnabled(false);report->clear();
     };
@@ -49,15 +62,18 @@ void MainWindow::build_preflight_panel(){
     connect(list,&QListWidget::currentRowChanged,this,showRow);
     auto display=[=]{
         int first=-1;
+        const auto query=search->text().trimmed();
         for(int i=0;i<list->count();++i){
             auto* item=list->item(i);auto severity=Severity(item->data(Qt::UserRole).toInt());
             int category=severity==Severity::Error?1:severity==Severity::Warning?2:3;
             bool visible=!filter->currentIndex()||filter->currentIndex()==category;
+            if(!query.isEmpty())visible=visible&&(item->text()+" "+item->toolTip()+" "+item->data(Qt::UserRole+1).toString()).contains(query,Qt::CaseInsensitive);
             item->setHidden(!visible);if(visible&&first<0)first=i;
         }
         list->setCurrentRow(first);showRow(first);
-        if(first<0)detail->setText("No findings in this category.");
+        if(first<0)detail->setText("No matching findings. Change the search or severity.");
     };
+    connect(search,&QLineEdit::textChanged,this,display);
     connect(filter,&QComboBox::currentIndexChanged,this,display);
     connect(run,&QPushButton::clicked,this,[=,this]{
         clear();
@@ -72,12 +88,14 @@ void MainWindow::build_preflight_panel(){
         summary->setText(QString("Errors  %1     /     Warnings  %2").arg(checks.error_count()).arg(checks.warning_count()));
         *report=QString::fromStdString(doc_.title)+" — "+preset->currentText()+"\n"+summary->text()+"\n";
         std::stable_sort(checks.findings.begin(),checks.findings.end(),[](auto& a,auto& b){return a.severity>b.severity;});
-        // A finding only carries a layer name. Never guess between duplicate names.
-        std::map<std::string,std::optional<Uuid>> names;
-        for(const auto& [id,l]:doc_.layers){
-            auto [it,unique]=names.emplace(l.common.name,id);
-            if(!unique)it->second.reset();
-        }
+        auto record=checks.to_json();
+        record["document"]=doc_.title;
+        record["document_id"]=uuid_to_string(doc_.id);
+        record["revision"]=std::to_string(doc_.revision);
+        record["preset"]=p->id;
+        record["minimum_dpi"]=cfg.min_effective_dpi;
+        record["target_dpi"]=cfg.warn_effective_dpi;
+        *json=QByteArray::fromStdString(record.dump(2));
         std::set<Uuid> roots(doc_.root_layer_ids.begin(),doc_.root_layer_ids.end());
         for(const auto& finding:checks.findings){
             const auto sev=QString::fromStdString(std::string(prepress::PreflightEngine::severity_name(finding.severity))).toUpper();
@@ -90,11 +108,13 @@ void MainWindow::build_preflight_panel(){
             item->setData(Qt::UserRole,int(finding.severity));item->setData(Qt::UserRole+1,explanation);
             auto code=QString::fromStdString(finding.code);
             item->setToolTip(code);
+            if(finding.layer_id)item->setToolTip(code+" · "+QString::fromStdString(uuid_to_string(*finding.layer_id)));
             *report+="\n"+title+"  /  "+code+"\n"+explanation+"\n";
-            auto id=name.isEmpty()?std::optional<Uuid>{}:names[finding.layer_name];
+            auto id=finding.layer_id;
             if(id&&(!roots.contains(*id)||finding.code=="PREFLIGHT_PAGE_SIZE_MISMATCH"))id.reset();
             targets->push_back(id);
         }
+        search->clear();search->setEnabled(true);save->setEnabled(true);
         filter->setEnabled(true);copy->setEnabled(true);filter->setCurrentIndex(0);display();
     });
     connect(locate,&QPushButton::clicked,this,[=,this]{
@@ -106,6 +126,22 @@ void MainWindow::build_preflight_panel(){
         auto b=canvas_->bounds();if(!b.empty())canvas_->centre_on({b.x+b.w*.5,b.y+b.h*.5});
     });
     connect(list,&QListWidget::itemActivated,this,[locate](QListWidgetItem*){locate->click();});
+    connect(save,&QPushButton::clicked,this,[this,json]{
+        const auto snapshot=*json;
+        auto path=QFileDialog::getSaveFileName(this,"Save full preflight report","Preflight.json","JSON (*.json)");
+        if(path.isEmpty())return;
+        if(!path.endsWith(".json",Qt::CaseInsensitive)){
+            QMessageBox::warning(this,"Preflight","Choose a file ending in .json.");return;
+        }
+        if(snapshot.isEmpty()||*json!=snapshot){
+            QMessageBox::warning(this,"Preflight","The document changed. Run preflight again.");return;
+        }
+        QSaveFile file(path);
+        if(!file.open(QIODevice::WriteOnly)||file.write(snapshot)!=snapshot.size()||!file.commit()){
+            QMessageBox::warning(this,"Preflight","Could not save the report. "+file.errorString());return;
+        }
+        statusBar()->showMessage("Full preflight report saved",4000);
+    });
     connect(copy,&QPushButton::clicked,this,[=,this]{
         QApplication::clipboard()->setText(*report);statusBar()->showMessage("Full preflight report copied",4000);
     });

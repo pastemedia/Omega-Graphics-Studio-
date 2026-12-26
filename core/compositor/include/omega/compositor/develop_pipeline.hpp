@@ -5,6 +5,7 @@
 #include "omega/render/render_backend.hpp"
 
 #include <array>
+#include "omega/foundation/geometry.hpp"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -13,7 +14,41 @@
 
 namespace omega::compositor {
 
-// Lightroom-class non-destructive tonal, color, split-tone, and vignette parameters.
+struct MaskRegion {
+    static constexpr size_t pointLimit=512;
+    int shape=0; // full, ellipse, rectangle, linear gradient, brush
+    int operation=0; // add, subtract, intersect
+    double cx=50,cy=50,rx=35,ry=35,soft=30,angle=0;
+    bool inverse=false;
+    std::vector<DocumentCoord> stroke; // fractional positions in the source frame
+};
+
+struct FilterMask : MaskRegion {
+    static constexpr size_t limit=32;
+    Rect2d frame{0,0,1,1};
+    std::vector<MaskRegion> additional;
+    bool active() const {return shape||!additional.empty();}
+};
+
+// Prepared once per render pass. Branch bounds skip distant parts of a stroke.
+class MaskSampler {
+    struct Branch {
+        double left,top,right,bottom;
+        size_t begin,end,next;
+    };
+    struct Part {
+        MaskRegion region;
+        Transform2d map;
+        std::vector<Branch> branches;
+        void index(size_t begin,size_t end);
+        double coverage(double x,double y) const;
+    };
+    std::vector<Part> parts_;
+public:
+    MaskSampler(const FilterMask* mask,Transform2d deviceToLayer);
+    double coverage(double x,double y) const;
+};
+
 struct DevelopSettings {
     double temperature = 0.0;        // -100..+100 (cool blue .. warm amber)
     double tint = 0.0;               // -100..+100 (green .. magenta)
@@ -63,7 +98,8 @@ public:
 
     // Applies DevelopSettings non-destructively over a premultiplied RGBA8 surface.
     static void apply(render::RenderSurface& surface, const DevelopSettings& settings,
-                      float opacity = 1.0f, const render::RenderSurface* mask = nullptr);
+                      float opacity = 1.0f, const render::RenderSurface* mask = nullptr, int zone = 0,
+                      const FilterMask* spatial = nullptr, Transform2d deviceToLayer = {});
 };
 
 } // namespace omega::compositor

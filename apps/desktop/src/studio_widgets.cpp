@@ -2,6 +2,7 @@
 #include "studio_widgets.hpp"
 #include <QMouseEvent>
 #include <QShortcut>
+#include <QSettings>
 
 #include <QLabel>
 #include <QPainter>
@@ -130,11 +131,18 @@ void NavigatorWidget::paintEvent(QPaintEvent*) {
     p.drawRect(frame);
 }
 
+static QString commandKey(const StudioCommandEntry& entry){
+    return entry.category+" / "+entry.label;
+}
+
 CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> commands,
                                            QWidget* parent)
     : QDialog(parent), commands_(std::move(commands)) {
     setWindowTitle(QStringLiteral("Quick Command Palette (Ctrl+K)"));
-    resize(570, 410);
+    resize(610, 440);
+    QSettings settings;
+    pinned_=settings.value("commands/pins").toStringList();
+    recent_=settings.value("commands/recent").toStringList();
 
     auto* layout = new QVBoxLayout(this);
     search_edit_ = new QLineEdit(this);
@@ -146,9 +154,53 @@ CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> comma
     search_edit_->setMinimumHeight(36);
     search_edit_->setAccessibleName("Search commands and shortcuts");
     search_edit_->setPlaceholderText("Search tools, file actions and shortcuts");
-    layout->addWidget(search_edit_);
+    auto* top=new QHBoxLayout;
+    scope_=new QComboBox;
+    scope_->setAccessibleName("Filter commands");
+    scope_->addItems({"All commands","Pinned","Recent"});
+    QStringList groups;
+    for(const auto& entry:commands_)if(!groups.contains(entry.category))groups.append(entry.category);
+    groups.sort(Qt::CaseInsensitive);
+    scope_->addItems(groups);
+    scope_->setMinimumHeight(36);
+    top->addWidget(scope_);
+    top->addWidget(search_edit_,1);
+    layout->addLayout(top);
+    list_widget_->setAccessibleName("Matching commands");
+    list_widget_->setAlternatingRowColors(true);
+    list_widget_->setSpacing(1);
+    list_widget_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     layout->addWidget(list_widget_);
-    layout->addWidget(new QLabel("↑ ↓   Navigate         Enter   Run command         Esc   Close"));
+    auto* footer=new QHBoxLayout;
+    footer->addWidget(new QLabel("↑ ↓   Navigate      Enter   Run      Esc   Close"));
+    footer->addStretch();
+    pin_=new QPushButton("Pin");
+    pin_->setAutoDefault(false);
+    pin_->setShortcut(QKeySequence("Ctrl+D"));
+    footer->addWidget(pin_);
+    layout->addLayout(footer);
+    connect(scope_,&QComboBox::currentIndexChanged,this,[this]{
+        apply_filter(search_edit_->text());search_edit_->setFocus();
+    });
+    connect(list_widget_,&QListWidget::currentRowChanged,this,[this](int row){
+        bool valid=row>=0&&size_t(row)<filtered_indices_.size();
+        pin_->setEnabled(valid);
+        bool pinned=valid&&pinned_.contains(commandKey(commands_[filtered_indices_[size_t(row)]]));
+        pin_->setText(pinned?"Unpin   Ctrl+D":"Pin   Ctrl+D");
+        pin_->setShortcut(QKeySequence("Ctrl+D"));
+    });
+    connect(pin_,&QPushButton::clicked,this,[this]{
+        const int row=list_widget_->currentRow();
+        if(row<0||size_t(row)>=filtered_indices_.size())return;
+        const auto index=filtered_indices_[size_t(row)];
+        const auto key=commandKey(commands_[index]);
+        if(!pinned_.removeAll(key))pinned_.prepend(key);
+        QSettings().setValue("commands/pins",pinned_);
+        apply_filter(search_edit_->text());
+        auto it=std::find(filtered_indices_.begin(),filtered_indices_.end(),index);
+        if(it!=filtered_indices_.end())list_widget_->setCurrentRow(int(it-filtered_indices_.begin()));
+        search_edit_->setFocus();
+    });
 
     connect(search_edit_, &QLineEdit::textChanged, this,
             [this](const QString& q) { apply_filter(q); });
@@ -170,38 +222,52 @@ CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> comma
 void CommandPaletteDialog::apply_filter(const QString& query) {
     list_widget_->clear();
     filtered_indices_.clear();
-    const auto words=query.simplified().toLower().split(' ',Qt::SkipEmptyParts);
-    for (std::size_t i = 0; i < commands_.size(); ++i) {
-        const auto& cmd = commands_[i];
-        const QString full = QString("[%1] %2").arg(cmd.category, cmd.label);
-        if (std::all_of(words.begin(),words.end(),[&](const auto& word){return full.contains(word,Qt::CaseInsensitive);})) {
-            filtered_indices_.push_back(i);
-            list_widget_->addItem(full);
-        }
+    const auto term=query.simplified().toCaseFolded();
+    const auto words=term.split(' ',Qt::SkipEmptyParts);
+    const int scope=scope_->currentIndex();
+    struct Hit {size_t index;int rank;bool pinned;};
+    std::vector<Hit> matches;
+    for(size_t i=0;i<commands_.size();++i){
+        const auto& entry=commands_[i];
+        const auto key=commandKey(entry);
+        const bool pinned=pinned_.contains(key);
+        const int recent=int(recent_.indexOf(key));
+        if((scope==1&&!pinned)||(scope==2&&recent<0)||(scope>2&&entry.category!=scope_->currentText()))continue;
+        const auto full=key.toCaseFolded();
+        if(!std::all_of(words.begin(),words.end(),[&](const QString& word){return full.contains(word);}))continue;
+        const auto label=entry.label.toCaseFolded();
+        int rank=label==term?0:label.startsWith(term)?100:label.contains(term)?200:300;
+        rank+=pinned&&scope!=2?0:recent>=0?10+recent:30;
+        matches.push_back({i,rank,pinned});
     }
-    if(!list_widget_->count()){
-        for(std::size_t i=0;i<commands_.size();++i){
-            if(commands_[i].label=="First design walkthrough"){
-                filtered_indices_.push_back(i);
-                list_widget_->addItem("No matches · Open first design walkthrough  ↵");
-                break;
-            }
-        }
+    std::stable_sort(matches.begin(),matches.end(),[](auto a,auto b){return a.rank<b.rank;});
+    for(const auto& hit:matches){
+        const auto& entry=commands_[hit.index];
+        filtered_indices_.push_back(hit.index);
+        auto* item=new QListWidgetItem((hit.pinned?"★   ":"")+entry.label+"     ·     "+entry.category,list_widget_);
+        item->setToolTip(commandKey(entry));
+        item->setSizeHint(QSize(0,std::max(32,list_widget_->fontMetrics().height()+12)));
     }
-    if (list_widget_->count() > 0) {
-        list_widget_->setCurrentRow(0);
-    }
+    if(matches.empty()){
+        auto* empty=new QListWidgetItem(scope==1&&term.isEmpty()?"Pin commands with Ctrl+D in All commands.":
+            scope==2&&term.isEmpty()?"Commands you run here will appear in Recent.":"No matches. Try another word or category.",list_widget_);
+        empty->setFlags(Qt::NoItemFlags);
+        pin_->setEnabled(false);
+    }else list_widget_->setCurrentRow(0);
 }
 
 void CommandPaletteDialog::execute_selected() {
     const int row = list_widget_->currentRow();
     if (row >= 0 && static_cast<std::size_t>(row) < filtered_indices_.size()) {
         const std::size_t idx = filtered_indices_[static_cast<std::size_t>(row)];
+        const auto key=commandKey(commands_[idx]);
+        recent_.removeAll(key);
+        recent_.prepend(key);
+        recent_=recent_.mid(0,12);
+        QSettings().setValue("commands/recent",recent_);
         const auto cb = commands_[idx].action;
         accept();
         if (cb) cb();
-    } else {
-        reject();
     }
 }
 

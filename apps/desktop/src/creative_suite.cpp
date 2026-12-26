@@ -2,6 +2,10 @@
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QInputDialog>
+#include <QDirIterator>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <QStandardPaths>
 #include "studio_widgets.hpp"
 #include <QSpinBox>
 #include <QMouseEvent>
@@ -15,6 +19,7 @@
 #include "safe_output.hpp"
 #include "omega/formats/ogd_format.hpp"
 #include <QSaveFile>
+#include <QStackedWidget>
 #include <QTemporaryDir>
 #include "editions.hpp"
 #include "suite_paths.hpp"
@@ -42,6 +47,27 @@
 #include <numbers>
 
 namespace omega::ui {
+namespace {
+// Store face identity alongside the portable filename. Never follow a kit path.
+QJsonObject face_identity(const QString& path){
+    if(!QFileInfo(path).isAbsolute())return {};
+    QFile file(path);
+    if(!file.open(QIODevice::ReadOnly)||file.size()>64*1024*1024)return {};
+    auto data=file.readAll();
+    FT_Library library{};
+    if(FT_Init_FreeType(&library))return {};
+    FT_Face face{};
+    QJsonObject identity;
+    if(!FT_New_Memory_Face(library,reinterpret_cast<const FT_Byte*>(data.constData()),FT_Long(data.size()),0,&face)){
+        identity["family"]=QString::fromUtf8(face->family_name);
+        identity["style"]=QString::fromUtf8(face->style_name);
+        identity["postscript"]=QString::fromUtf8(FT_Get_Postscript_Name(face));
+        FT_Done_Face(face);
+    }
+    FT_Done_FreeType(library);
+    return identity;
+}
+}
 void MainWindow::build_suite(){
     auto* menu=menuBar()->addMenu("Studio");
     auto action=[&](QString name,void(MainWindow::*slot)(),QString shortcut){
@@ -56,7 +82,7 @@ void MainWindow::build_suite(){
     action("Bézier inspector…",&MainWindow::bezier_lab,"Ctrl+Alt+J");
     action("Type pairings…",&MainWindow::type_pairs,"Ctrl+Alt+T");
     auto* paths=action("Path workshop…",&MainWindow::vector_lab,"Ctrl+Alt+V");
-    auto* live=action("Live colour…",&MainWindow::photo_lab,"Ctrl+Alt+P");
+    auto* live=action("Live colour filter stack…",&MainWindow::photo_lab,"Ctrl+Alt+P");
     auto* masks=action("Mask studio…",&MainWindow::mask_lab,"Ctrl+Alt+M");
     context_->addAction("Live colour…",live,&QAction::trigger)->setObjectName("liveColour");
     context_->addAction("Mask studio…",masks,&QAction::trigger)->setObjectName("maskStudio");
@@ -97,6 +123,16 @@ doc::VectorPath warp(const doc::VectorPath& src,QRectF box,int op,double amount)
         double v=(p.y()-box.top())/box.height();
         if(op==5)p.ry()-=amount*4*u*(1-u);
         if(op==6)p.ry()+=amount*std::sin(2*std::numbers::pi*u);
+        if(op==8||op==9){
+            auto offset=p-box.center();
+            const double r=std::hypot(2*u-1,2*v-1);
+            const double falloff=std::pow(std::max(0.,1-.5*r*r),2);
+            if(op==8){
+                double angle=amount*falloff*std::numbers::pi/180;
+                double c=std::cos(angle),s=std::sin(angle);
+                p=box.center()+QPointF(c*offset.x()-s*offset.y(),s*offset.x()+c*offset.y());
+            }else p+=offset*(amount*.01*falloff);
+        }
         if(op==7)p.rx()+=amount*(2*u-1)*(2*v-1);
         return p;
     };
@@ -115,6 +151,13 @@ doc::VectorPath warp(const doc::VectorPath& src,QRectF box,int op,double amount)
         };
         if(cubic||cursor!=end){
             int n=op==6?8:3;
+            if(op>=8){
+                auto length=[&](QPointF v){return std::hypot(v.x()/box.width(),v.y()/box.height());};
+                const QPointF a(s.x1,s.y1),b(s.x2,s.y2);
+                const double span=cubic?length(a-cursor)+length(b-a)+length(end-b):length(end-cursor);
+                const double density=op==8?6+std::abs(amount)/10:9;
+                n=int(std::ceil(std::clamp(span*density,1.,32.)));
+            }
             double step=1./n;
             auto tangent=[&](double t){return (eval(t+.0001)-eval(t-.0001))*(step/.0006);};
             for(int i=0;i<n;++i){
@@ -176,7 +219,7 @@ void MainWindow::vector_lab(){
     size_t segments=0;
     for(const auto& p:src->vector.paths)segments+=p.segments.size();
     if(segments>5000){statusBar()->showMessage("Select artwork with at most 5,000 segments",5000);return;}
-    Workshop d(this,"Path workshop",{"Expand fill","Inset fill","Outline to filled path","Simplify paths","Round stroke","Arch warp","Wave warp","Perspective taper"});
+    Workshop d(this,"Path workshop",{"Expand fill","Inset fill","Outline to filled path","Simplify paths","Round stroke","Arch warp","Wave warp","Perspective taper","Twist around centre","Bulge / pinch"});
     const bool filled=std::all_of(src->vector.paths.begin(),src->vector.paths.end(),
         [](const auto& path){return bool(path.fill);});
     if(!filled){
@@ -193,17 +236,19 @@ void MainWindow::vector_lab(){
     auto refresh=[&]{
         layer=src->snapshot();
         bool ok=modify_paths(layer,d.mode.currentIndex(),d.value.value(),ink_);
-        d.buttons.button(QDialogButtonBox::Ok)->setEnabled(ok);
         size_t count=0;
         for(const auto& p:layer.vector.paths)count+=p.segments.size();
-        d.note.setText(ok?QString("%1 → %2 segments    ·    All paths on this layer will change.").arg(segments).arg(count):
+        d.buttons.button(QDialogButtonBox::Ok)->setEnabled(ok&&count<=5000);
+        d.note.setText(count>5000?"This result exceeds 5,000 segments. Reduce the warp or simplify the paths first.":
+            ok?QString("%1 → %2 segments    ·    All paths on this layer will change.").arg(segments).arg(count):
             "A filled shape is required for offsets. Try a smaller amount or a stroke operation.");
         d.preview.setPixmap(artwork_preview(draft,500).scaled(d.preview.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
     };
     connect(&d.mode,&QComboBox::currentIndexChanged,&d,[&](int op){
         QSignalBlocker block(&d.value);
-        d.value.setRange(op>=5?-1000.:.1,1000.);
-        d.value.setValue(op>=5?15.:op==3?1.:5.);
+        d.value.setSuffix(op==8?"°":op==9?"%":" px");
+        d.value.setRange(op==8?-180.:op==9?-90.:op>=5?-1000.:.1,op==8?180.:op==9?90.:1000.);
+        d.value.setValue(op>=8?45.:op>=5?15.:op==3?1.:5.);
         refresh();
     });
     connect(&d.value,&QDoubleSpinBox::valueChanged,&d,refresh);
@@ -236,6 +281,57 @@ QImage source_pixels(const doc::Layer& layer,QPoint& origin){
     if(right<left)return {};
     origin={int(bounds.x)+left,int(bounds.y)+top};
     return image.copy(left,top,right-left+1,bottom-top+1).convertToFormat(QImage::Format_RGBA8888);
+}
+
+// Sliding alpha-weighted luminance window. Work per pixel is independent of
+// radius. Transparent colour must never tint a neighbouring visible pixel.
+QImage local_tone(const QImage& src,int mode,double strength,int radius){
+    if(src.isNull()||strength<=0)return src;
+    auto dst=src.copy();
+    if(dst.isNull())return {};
+    struct Sum {
+        int64_t light=0,squared=0,weight=0;
+        void add(const Sum& s,int sign){light+=s.light*sign;squared+=s.squared*sign;weight+=s.weight*sign;}
+    };
+    const int width=src.width(),height=src.height();
+    radius=std::clamp(radius,1,256);
+    std::vector<Sum> columns(static_cast<size_t>(width));
+    auto lum=[](const uchar* p){return (54*p[0]+183*p[1]+19*p[2]+128)>>8;};
+    auto addRow=[&](int y,int sign){
+        auto* p=src.constScanLine(y);
+        for(auto& col:columns){
+            int weight=p[3]*sign;
+            const auto value=lum(p);
+            col.light+=value*weight;col.squared+=value*value*weight;
+            col.weight+=weight;p+=4;
+        }
+    };
+    for(int y=0;y<std::min(radius,height);++y)addRow(y,1);
+    for(int y=0;y<height;++y){
+        if(y>radius)addRow(y-radius-1,-1);
+        if(y+radius<height)addRow(y+radius,1);
+        Sum sum;
+        for(int x=0;x<std::min(width,radius);++x)sum.add(columns[size_t(x)],1);
+        auto* p=dst.scanLine(y);
+        for(int x=0;x<width;++x,p+=4){
+            if(x>radius)sum.add(columns[size_t(x-radius-1)],-1);
+            if(x+radius<width)sum.add(columns[size_t(x+radius)],1);
+            if(!p[3]||!sum.weight)continue;
+            const double mean=double(sum.light)/double(sum.weight);
+            const double light=lum(p),delta=light-mean;
+            // Suppress halos across high-contrast edges. For shadows lift
+            // dark neighbourhoods while anchoring true black and highlights.
+            const double variance=std::max(0.,double(sum.squared)/double(sum.weight)-mean*mean);
+            // Suppress the whole transition zone around a hard boundary.
+            const double edge=1+variance/400.;
+            double change=mode==6?delta/(edge*edge*(1+delta*delta/900.)):
+                68*std::pow(1-mean/255,2)*std::min(light/35.,1.)*std::pow(1-light/255,2);
+            double gain=strength*change;
+            gain=std::clamp(gain,-double(std::min({p[0],p[1],p[2]})),255.-std::max({p[0],p[1],p[2]}));
+            for(int c=0;c<3;++c)p[c]=uchar(p[c]+std::lround(gain));
+        }
+    }
+    return dst;
 }
 
 // Estimate channel limits from opaque pixels, ignoring the extreme one percent.
@@ -435,7 +531,7 @@ void MainWindow::image_lab(){
     auto img=source_pixels(*src,origin);
     if(img.isNull()){statusBar()->showMessage("Choose painted pixels within a 32 megapixel tile area",5000);return;}
     auto sample=img.scaled(500,306,Qt::KeepAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
-    Workshop d(this,"Image assistant",{"Auto contrast","Auto colour balance","Remove border background","Edge-aware denoise","Detail sharpening","Gradient map"});
+    Workshop d(this,"Image assistant",{"Auto contrast","Auto colour balance","Remove border background","Edge-aware denoise","Detail sharpening","Gradient map","Local clarity","Shadow recovery"});
     d.value.setRange(0,100);d.value.setDecimals(0);d.value.setValue(85);d.value.setSuffix("%");
     d.form.addRow("Strength",&d.value);
     QSpinBox feather;feather.setRange(0,64);feather.setSuffix(" px");
@@ -445,8 +541,13 @@ void MainWindow::image_lab(){
     for(int i=0;i<150;++i)look.addItem(editionName(i*2));
     look.setMaxVisibleItems(12);
     d.form.addRow("Colour grade",&look);
+    QSpinBox radius;
+    radius.setRange(1,256);radius.setValue(32);radius.setSuffix(" px");
+    d.form.addRow("Local radius",&radius);
     auto filter=[&](const QImage& source){
         double strength=d.value.value()/100;
+        if(d.mode.currentIndex()>=6)return local_tone(source,d.mode.currentIndex(),strength,
+            int(std::lround(radius.value()*double(source.width())/img.width())));
         return d.mode.currentIndex()==5?grade(source,look.currentIndex(),strength):enhance(source,d.mode.currentIndex(),strength);
     };
     QCheckBox isolate("Isolate largest connected subject"),backup("Keep original pixels in a hidden layer");
@@ -466,6 +567,7 @@ void MainWindow::image_lab(){
         d.form.setRowVisible(&backup,!cut);d.form.setRowVisible(&isolate,cut);
         d.form.setRowVisible(&feather,cut);d.form.setRowVisible(&invert,cut);
         d.form.setRowVisible(&look,d.mode.currentIndex()==5);
+        d.form.setRowVisible(&radius,d.mode.currentIndex()>=6);
         auto view=sample;
         if(!before.isChecked()){
             if(cut){
@@ -481,6 +583,8 @@ void MainWindow::image_lab(){
             painter.fillRect(x,y,12,12,(x/12+y/12)%2?QColor("#393d4c"):QColor("#242634"));
         painter.drawImage(0,0,view);painter.end();d.preview.setPixmap(preview);
         d.note.setText(cut?"Best for a flat background. Connected border colours become transparent through a layer mask. Preview is approximate.":
+            d.mode.currentIndex()==6?"Enhance fine contrast while limiting halos near strong edges. Radius is in source pixels.":
+            d.mode.currentIndex()==7?"Lift shadow detail using the surrounding brightness. Black and white stay anchored.":
             d.mode.currentIndex()==5?"Map shadows, midtones and highlights to a three-colour gradient. Strength blends the source back in.":
             d.mode.currentIndex()>=3?"Local filter on source pixels. Check the result at 100% zoom. Undo restores the original.":
             "Uses the layer histogram. Apply changes the selected raster pixels in one undo step.");
@@ -489,6 +593,7 @@ void MainWindow::image_lab(){
         static_cast<QLabel*>(d.form.labelForField(&d.value))->setText(i==2?"Tolerance":"Strength");
         d.value.setSuffix(i==2?"":"%");d.value.setMinimum(i==2?8:0);d.value.setValue(i==2?24:85);refresh();
     });
+    connect(&radius,&QSpinBox::valueChanged,&d,refresh);
     connect(&isolate,&QCheckBox::toggled,&d,refresh);
     connect(&feather,&QSpinBox::valueChanged,&d,refresh);
     connect(&invert,&QCheckBox::toggled,&d,refresh);
@@ -552,7 +657,8 @@ void MainWindow::brand_kits(){
     form.addRow("Logo from My assets",&logo);
     auto* tip=new QLabel("Save a logo layer to My assets before linking it here.");
     layout.addWidget(tip);
-    QString fonts[2];
+    QString fonts[2],requested[2];
+    QJsonObject identities[2];
     QPushButton* files[2];QDoubleSpinBox* sizes[2];QComboBox* inks[2];
     for(int i=0;i<2;++i){
         auto* line=new QHBoxLayout;
@@ -565,6 +671,8 @@ void MainWindow::brand_kits(){
         connect(files[i],&QPushButton::clicked,&d,[&,i]{
             auto file=QFileDialog::getOpenFileName(&d,"Choose a local font",{},"Fonts (*.ttf *.otf)");
             if(file.isEmpty())return;
+            requested[i]=QFileInfo(file).fileName();
+            identities[i]=face_identity(file);
             fonts[i]=file;files[i]->setText(QFileInfo(file).fileName());
         });
     }
@@ -595,7 +703,9 @@ void MainWindow::brand_kits(){
         for(int i=0;i<2;++i){
             QString prefix=i?"body":"heading";
             fonts[i]=obj[prefix+"Font"].toString(QString::fromStdString(typo::TextShaper::find_default_system_font()));
-            files[i]->setText(QFileInfo(fonts[i]).fileName());
+            requested[i]=obj[prefix+"Requested"].toString(QFileInfo(fonts[i]).fileName());
+            identities[i]=obj[prefix+"Face"].toObject();
+            files[i]->setText((QFileInfo(fonts[i]).isAbsolute()?QString{}:QString("Missing · "))+requested[i]);
             sizes[i]->setValue(obj[prefix+"Size"].toDouble(i?24:72));
             inks[i]->setCurrentIndex(std::clamp(obj[prefix+"Ink"].toInt(i),0,5));
         }
@@ -609,6 +719,8 @@ void MainWindow::brand_kits(){
         QJsonObject obj{{"colors",QJsonArray::fromStringList(colors)},{"logo",logo.currentData().toString()}};
         for(int i=0;i<2;++i){
             QString prefix=i?"body":"heading";
+            obj[prefix+"Requested"]=requested[i];
+            obj[prefix+"Face"]=identities[i];
             obj[prefix+"Font"]=fonts[i];obj[prefix+"Size"]=sizes[i]->value();obj[prefix+"Ink"]=inks[i]->currentIndex();
         }
         if(!logo.currentIndex()&&symbolIndex>=0)obj["symbol"]=symbolIndex;
@@ -635,7 +747,13 @@ void MainWindow::brand_kits(){
             if(!image.open(QIODevice::ReadOnly)||image.size()>16*1024*1024){status.setText("Cannot read logo. Limit 16 MiB.");return;}
             obj["logoData"]=QString::fromLatin1(image.readAll().toBase64());
         }
-        for(auto k:{"headingFont","bodyFont"})obj[k]=QFileInfo(obj[k].toString()).fileName();
+        for(QString role:{"heading","body"}){
+            auto path=obj[role+"Font"].toString();
+            auto face=obj[role+"Face"].toObject();
+            if(face.isEmpty())face=face_identity(path);
+            if(!face.isEmpty())obj[role+"Face"]=face;
+            obj[role+"Font"]=obj.take(role+"Requested").toString(QFileInfo(path).fileName());
+        }
         obj["version"]=1;obj["name"]=key;
         auto path=choose_output(&d,"Export kit with logo and style settings","Brand.ogkit","ogkit");
         if(path.isEmpty())return;
@@ -660,11 +778,42 @@ void MainWindow::brand_kits(){
         for(auto c:colours)if(!QColor(c.toString()).isValid())return;
         QJsonObject obj{{"colors",colours},{"symbol",src["symbol"].toInt(-1)}};
         QStringList missingFonts;
+        auto roots=QStandardPaths::standardLocations(QStandardPaths::FontsLocation);
+#ifdef Q_OS_WIN
+        roots<<qEnvironmentVariable("WINDIR")+"/Fonts"
+             <<qEnvironmentVariable("LOCALAPPDATA")+"/Microsoft/Windows/Fonts";
+#elif defined(Q_OS_MACOS)
+        roots<<"/System/Library/Fonts"<<"/Library/Fonts";
+#else
+        roots<<"/usr/share/fonts"<<"/usr/local/share/fonts"<<QDir::homePath()+"/.fonts";
+#endif
+        roots.removeDuplicates();
+        QMultiHash<QString,QString> installed;
+        for(const auto& dir:roots){
+            if(dir.isEmpty())continue;
+            QDirIterator it(dir,QDir::Files|QDir::Readable,QDirIterator::Subdirectories);
+            while(it.hasNext()){
+                const auto path=it.next();
+                const auto key=it.fileName().toCaseFolded();
+                if((key.endsWith(".ttf")||key.endsWith(".otf"))&&!installed.contains(key,path))installed.insert(key,path);
+            }
+        }
         for(QString role:{"heading","body"}){
-            auto basename=src[role+"Font"].toString();
-            QString resolved=QString::fromStdString(typo::TextShaper::find_default_system_font());
-            if(QFileInfo(resolved).fileName()!=basename){
-                missingFonts<<role+" · "+QFileInfo(basename).fileName().left(60);
+            const auto basename=src[role+"Font"].toString().replace('\\','/').section('/',-1);
+            const auto identity=src[role+"Face"].toObject();
+            auto candidates=installed.values(basename.toCaseFolded());
+            if(!identity.isEmpty()){
+                candidates.removeIf([&](const QString& path){return face_identity(path)!=identity;});
+                if(candidates.isEmpty()&&!identity["family"].toString().isEmpty()){
+                    for(const auto& path:installed)if(face_identity(path)==identity)candidates<<path;
+                }
+            }
+            auto resolved=candidates.size()==1?candidates.front():QString{};
+            obj[role+"Requested"]=basename;
+            obj[role+"Face"]=identity;
+            if(resolved.isEmpty()){
+                missingFonts<<role+" · "+basename.left(60);
+                resolved=basename;
             }
             obj[role+"Font"]=resolved;
             obj[role+"Size"]=std::clamp(src[role+"Size"].toDouble(24),1.,4096.);
@@ -688,7 +837,7 @@ void MainWindow::brand_kits(){
         if(!settings_.set_preference("studio.brandkits",QJsonDocument(next).toJson(QJsonDocument::Compact).toStdString()))return;
         kits=next;picker.addItem(key);picker.setCurrentText(key);
         status.setTextFormat(Qt::PlainText);
-        status.setText(missingFonts.isEmpty()?"Imported kit.":"Substituted "+missingFonts.join(", ")+". Choose local fonts and save.");
+        status.setText(missingFonts.isEmpty()?"Imported kit.":"Missing "+missingFonts.join(", ")+". Choose local fonts to remap. Export preserves unresolved names.");
         status.setWordWrap(true);
     });
     connect(&use,&QPushButton::clicked,&d,[&]{
@@ -711,7 +860,7 @@ void MainWindow::brand_kits(){
         if(!id||!doc_.find_layer(*id)||doc_.layers.at(*id).common.kind!=doc::LayerKind::Text||canvas_->objects().size()!=1){
             status.setText("Select one text layer before applying this style.");return;
         }
-        if(!QFileInfo::exists(fonts[i])){status.setText("Choose an installed font file first.");return;}
+        if(!QFileInfo(fonts[i]).isAbsolute()||!QFileInfo(fonts[i]).isFile()){status.setText("Choose an installed font file first.");return;}
         edit_layer(*id,[&](auto& layer){
             layer.text.font_path=fonts[i].toStdString();layer.text.font_size_px=sizes[i]->value();
             layer.text.fill_color=paint(QColor(colors[inks[i]->currentIndex()]));
@@ -767,7 +916,7 @@ bool MainWindow::suite_tests(){
     bezier_lab();
     if(doc_.layers.at(camera).vector.paths.front().segments.size()!=oldCount+1||!undo_.undo(doc_))return false;
     canvas_->set_selected_layer(camera);
-    for(int op=0;op<8;++op){
+    for(int op=0;op<10;++op){
         auto l=library_art(0,Qt::red,false);
         if(!modify_paths(l,op,1,Qt::blue)||l.vector.paths.empty())return false;
     }
@@ -835,19 +984,40 @@ bool MainWindow::suite_tests(){
                     for(auto* b:dialog->findChildren<QPushButton*>())if(b->text()==label)b->click();
                 };
                 press("Copy settings");ev->setValue(-1);press("Paste settings");
+                press("Duplicate");ev->setValue(-1);
+                dialog->findChild<QComboBox*>("filterShape")->setCurrentIndex(1);
+                dialog->findChild<QSpinBox*>("Feather %")->setValue(42);
+                dialog->findChild<QTabWidget*>()->setCurrentIndex(3);
+                press("+ Brush");
+                dialog->findChild<QComboBox*>("regionOperation")->setCurrentIndex(1);
+                auto* view=static_cast<PhotoView*>(dialog->findChild<QLabel*>("filterView"));
+                view->pointer({.2,.5},true);
+                view->pointer({.8,.5},false);
+                view->pointer({.5,.7},true);
+                press("Move up");
+                press("Delete");
+                dialog->findChild<QComboBox*>("filterRegions")->setCurrentIndex(0);
                 QTimer::singleShot(0,dialog,[]{
                     if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
                         input->setTextValue("ঊষা • ꯅꯣꯡ • रंग");input->accept();
                     }
                 });
                 dialog->findChild<QPushButton*>("saveLook")->click();
+
+                press("Earlier");press("Later");
+                press("Add");press("Remove");
                 capture(dialog,"LiveColour");
             }
             dialog->accept();
         }
     });
     photo_lab();
-    if(current_recipe(doc_.layers.at(uid)).grade.exposure_ev!=.5||
+    auto filters=current_stack(doc_.layers.at(uid));
+    if(filters.items.size()!=2||filters.items[0].grade.exposure_ev!=.5||
+       filters.items[1].grade.exposure_ev!=-1||filters.items[1].mask.shape!=1||
+       filters.items.front().mask.shape||filters.items[1].mask.soft!=42||
+       filters.items[1].mask.additional.size()!=1||filters.items[1].mask.additional[0].stroke.size()!=2||
+       filters.items[1].mask.additional[0].operation!=1||
        sourceTile!=doc_.layers.at(uid).raster.tiles.get_tile({0,0})||
        !undo_.undo(doc_)||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
     bool recalled=false;
@@ -857,7 +1027,16 @@ bool MainWindow::suite_tests(){
             int i=presets->findData(QString("ঊষা • ꯅꯣꯡ • रंग"));
             if(i>0){
                 presets->setCurrentIndex(i);presets->activated(i);
-                recalled=dialog->findChild<QDoubleSpinBox*>("Exposure")->value()==.5;
+                auto* exposure=dialog->findChild<QDoubleSpinBox*>("Exposure");
+                recalled=exposure->value()==.5;
+                for(auto* b:dialog->findChildren<QPushButton*>())if(b->text()=="Later")b->click();
+                recalled=recalled&&exposure->value()==.5;
+                for(auto* box:dialog->findChildren<QComboBox*>())if(box->accessibleName()=="Filter order"){
+                    recalled=recalled&&box->count()==2;
+                    box->setCurrentIndex(0);
+                    recalled=recalled&&dialog->findChild<QComboBox*>("filterRegions")->count()==2&&exposure->value()==-1&&
+                        dialog->findChild<QComboBox*>("filterShape")->currentIndex()==1;
+                }
             }
             dialog->reject();
         }
@@ -935,8 +1114,18 @@ bool MainWindow::suite_tests(){
     if(refine(edge,1,false).constScanLine(1)[2]!=85||refine(edge,1,true).constScanLine(1)[2]!=170)return false;
     QImage partial(2,1,QImage::Format_RGBA8888);partial.fill(QColor(104,118,211,96));
     if(grade(partial,149,1).pixelColor(0,0).alpha()!=96||grade(partial,0,0)!=partial)return false;
+    if(local_tone(partial,7,1,256).pixelColor(1,0).alpha()!=96||local_tone(partial,6,0,1)!=partial)return false;
+    QImage shadow(4,1,QImage::Format_RGBA8888);shadow.fill(QColor(48,48,48));
+    shadow.setPixelColor(0,0,Qt::black);shadow.setPixelColor(3,0,Qt::white);
+    auto lifted=local_tone(shadow,7,1,1);
+    if(lifted.pixelColor(0,0)!=Qt::black||lifted.pixelColor(3,0)!=Qt::white||lifted.pixelColor(1,0).red()<=48)return false;
+    QImage hard(128,1,QImage::Format_RGBA8888);
+    for(int x=0;x<128;++x)hard.setPixelColor(x,0,x<64?QColor(40,40,40):QColor(220,220,220));
+    auto safe=local_tone(hard,6,1,18);
+    for(int x=0;x<128;++x)if(std::abs(safe.pixelColor(x,0).red()-hard.pixelColor(x,0).red())>1)return false;
     QImage noisy(9,9,QImage::Format_RGBA8888);
     noisy.fill(QColor(120,120,120));noisy.setPixelColor(4,4,QColor(140,140,140));
+    if(local_tone(noisy,6,1,3).pixelColor(4,4).red()<=140)return false;
     if(enhance(noisy,3,1).pixelColor(4,4).red()>=140||enhance(noisy,4,1).pixelColor(4,4).red()<=140)return false;
     QImage image(100,1,QImage::Format_RGBA8888);
     for(int i=0;i<100;++i)image.setPixelColor(i,0,QColor(70+i,80+i,90+i));

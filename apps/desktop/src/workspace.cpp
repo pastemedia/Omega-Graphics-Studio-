@@ -62,7 +62,7 @@ void Workspace::welcome(){
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC3");
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC10");
     brand->setObjectName("eyebrow");
     layout->addWidget(brand);
     int action=0;
@@ -229,7 +229,7 @@ void Workspace::welcome(){
     case 1:w->new_project_dialog();break;
     case 2:w->show_catalogue();break;
     case 3:w->start_art(0);break;
-    case 4:selected=QFileDialog::getOpenFileName(this,"Open project or book",{},"Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
+    case 4:selected=QFileDialog::getOpenFileName(this,"Open project or book",{},"Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;Layered images (*.psd *.ora);;Place image (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)");
         if(!selected.isEmpty())open_file(selected);
         break;
     case 5:open_file(selected);break;
@@ -458,6 +458,9 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     };
     for(auto* a:w->menuBar()->actions())if(a->text()=="&Edit")
         a->menu()->addAction("Find and replace text…",this,&Workspace::replace_text,QKeySequence("Ctrl+H"));
+    for(auto* a:w->menuBar()->actions())if(a->text()=="Studio")
+        a->menu()->addAction("Sync campaign…",this,&Workspace::sync_campaign);
+    w->commands_.push_back({"Sync campaign · Copy and brand colours","Studio",[this]{sync_campaign();}});
     auto* file=w->menuBar()->actions().front()->menu();
     for(auto* action:file->actions()) if(action->text()=="E&xit") {
         disconnect(action,nullptr,w,nullptr);
@@ -674,7 +677,7 @@ static void extend_background(doc::Document& d,const prepress::BleedMargins& ble
     a[2].y1=a[3].y1=h+bleed.bottom_mm*d.dpi_y/25.4;
 }
 
-bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled,int alternate) {
+bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled,int alternate,QStringList* coverage) {
     if(cancelled)*cancelled=false;
     try {
         OutputGuard target(file);
@@ -687,7 +690,7 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
         int number=start;
         int position=0;
         for(int i:order) {
-            auto d=compose_page(i,master,scope,++position,int(order.size()),start,alternate);
+            auto d=compose_page(i,master,scope,++position,int(order.size()),start,alternate,order);
             if(start>0||!footer.isEmpty()){
                 doc::Layer label;
                 label.common.kind=doc::LayerKind::Text;
@@ -744,13 +747,23 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
                 press.emplace(key,std::move(result.value().first));
                 continue;
             }
+            const auto& summary=result.value().second;
+            if(coverage){
+                *coverage<<QString("Page %1    %2 of %3 text layers searchable").arg(position)
+                    .arg(summary.searchable_layers).arg(summary.searchable_layers+summary.unsearchable_text.size());
+            }
+            for(const auto& issue:summary.unsearchable_text){
+                concerns<<QString("Page %1 · ").arg(position)+QString::fromStdString(issue);
+                if(coverage)*coverage<<concerns.last();
+            }
             QPDF src;
             src.setImmediateCopyFrom(true);
             src.processMemoryFile("page",reinterpret_cast<const char*>(bytes.data()),bytes.size());
             book.addPage(src.getAllPages().at(0),false);
         }
         if(!profile.isEmpty()){
-            if(!concerns.isEmpty()&&isVisible()){
+            if(coverage)*coverage=concerns;
+            if(!concerns.isEmpty()&&isVisible()&&(!coverage||cancelled)){
                 QMessageBox review(QMessageBox::Warning,"Review composed pages",
                     QString("%1 preflight findings · %2\n").arg(concerns.size()).arg(QFileInfo(profile).fileName())+
                     concerns.mid(0,4).join("\n")+"\nVerify edge coverage and the printer profile before release.",
@@ -764,6 +777,16 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
             }
             auto zip=formats::build_zip_bytes(press);
             return zip&&target.write(zip.value());
+        }
+        if(!concerns.isEmpty()&&isVisible()&&cancelled){
+            QMessageBox warning(QMessageBox::Warning,"Check proof text",
+                QString("%1 text layers will not be searchable.\n").arg(concerns.size())+
+                concerns.mid(0,4).join("\n")+"\nSave this proof anyway?",
+                QMessageBox::Save|QMessageBox::Cancel,this);
+            warning.setTextFormat(Qt::PlainText);
+            warning.setDetailedText(concerns.join("\n"));
+            warning.setDefaultButton(QMessageBox::Cancel);
+            if(warning.exec()!=QMessageBox::Save){*cancelled=true;return false;}
         }
         QPDFWriter writer(book);
         writer.setMinimumPDFVersion("1.6");
@@ -815,8 +838,26 @@ bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
         if(QFileInfo::exists(example)||QFileInfo::exists(proof)||!save_book(example,{1,2},0,"",0)||
            !publish(proof,{1,2},0,"",0))return false;
         auto profile=qEnvironmentVariable("OMEGA_PRESS_PROFILE");
-        if(!profile.isEmpty()&&(QFileInfo::exists(samples+"/Press.zip")||
-           !publish(samples+"/Press.zip",{1,2},0,"",0,0,profile)))return false;
+        if(!profile.isEmpty()){
+            // The offscreen sample exporter has no operator to review findings.
+            // Record them alongside the fixtures for manual evaluation.
+            QStringList findings;
+            if(QFileInfo::exists(samples+"/Press.zip")||
+               !publish(samples+"/Press.zip",{1,2},0,"",0,0,profile,nullptr,-1,&findings))return false;
+            QSaveFile review(samples+"/Press-findings.txt");
+            const auto data=findings.join("\n").toUtf8();
+            if(!review.open(QIODevice::WriteOnly)||review.write(data)!=data.size()||!review.commit())return false;
+        }
+        for(int i:{29,32,35}){
+            const auto key=uuid_to_string(generate_uuid_v4());
+            std::vector<doc::Document> set;
+            for(int j=i;j<i+3;++j){
+                set.push_back(catalogue_art(j,0,0));
+                set.back().extra_metadata["campaignGroup"]=key;
+            }
+            auto path=samples+"/"+QString::fromStdString(set[0].title).chopped(7)+".ogbook";
+            if(QFileInfo::exists(path)||!write_book(path,{&set[0],&set[1],&set[2]},0,"",-1))return false;
+        }
         setTabText(0,"Folio master");
         QTimer::singleShot(0,this,[&]{
             if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
@@ -853,6 +894,58 @@ bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
         if(!grab().save(compact))return false;
     }
     close_tab(1);
+    // Exercise a complete linked set and an unrelated copy of the same template.
+    const int initial=count();
+    for(int n=0;n<4;++n){
+        auto design=catalogue_art(32+n%3,0,0);
+        design.extra_metadata["campaignGroup"]=n==3?"second":"first";
+        add_project(std::move(design));
+    }
+    setCurrentIndex(initial);
+    int campaignPages=0;
+    QTimer::singleShot(0,this,[&]{
+        auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!d)return;
+        if(auto* list=d->findChild<QListWidget*>()){
+            for(int r=0;r<list->count();++r)
+                if(list->item(r)->checkState()==Qt::Checked)++campaignPages;
+        }
+        d->reject();
+    });
+    pages_dialog();
+    if(campaignPages!=3)return false;
+    bool applied=false;
+    QTimer::singleShot(0,this,[&]{
+        auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!d)return;
+        auto* title=d->findChild<QLineEdit*>("headline");
+        auto* details=d->findChild<QLineEdit*>("details");
+        auto* buttons=d->findChild<QDialogButtonBox*>();
+        if(!buttons||!title||!details){d->reject();return;}
+        title->setText("Imphal Green Festival");
+        details->setText("Sunday at 10");
+        QTimer::singleShot(380,d,[&,buttons,d]{
+            auto* ok=buttons->button(QDialogButtonBox::Ok);
+            if(!ok->isEnabled()){d->reject();return;}
+            applied=true;ok->click();
+        });
+    });
+    sync_campaign();
+    if(!applied)return false;
+    for(int n=0;n<4;++n){
+        auto* w=page(initial+n);
+        auto& doc=w->doc_;
+        auto id=doc.root_layer_ids.at(doc.root_layer_ids.size()-2);
+        auto& title=doc.layers.at(id);
+        if(n<3){
+            if(title.text.text_utf8!="Imphal Green Festival"||object_box(doc,title).w>980||
+               doc.layers.at(doc.root_layer_ids.back()).text.text_utf8!="Sunday at 10"||
+               !w->undo_.undo(doc)||doc.layers.at(doc.root_layer_ids.back()).text.text_utf8=="Sunday at 10")return false;
+        }
+        if(doc.layers.at(id).text.text_utf8!="Seed Swap")return false;
+    }
+    while(count()>initial)close_tab(count()-1);
+    setCurrentIndex(0);
     first->launch_={};
     return first->run_smoke_test(sandbox);
 }

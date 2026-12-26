@@ -87,10 +87,47 @@ std::optional<Book> read_book(const QString& file){
 }
 }
 
+// RC3 generated fixed rows. Match its template geometry as well as names so
+// ordinary artwork with a layer called Page is left alone.
+QString Workspace::refresh_contents(doc::Document& out,const std::vector<int>& order,int start) const {
+    std::vector<doc::Layer*> labels,numbers;
+    bool generated=false;
+    for(auto id:out.root_layer_ids){
+        auto& l=out.layers.at(id);
+        if(l.common.kind!=doc::LayerKind::Text)continue;
+        if(l.common.name=="Title"&&l.text.text_utf8=="Contents"&&l.text.origin_y==526)generated=true;
+        if(l.common.name=="Section"&&l.text.origin_x==180)labels.push_back(&l);
+        if(l.common.name=="Page"&&l.text.origin_x==2140)numbers.push_back(&l);
+    }
+    if(!generated&&!out.extra_metadata.find("omegaContents"))return {};
+    if(labels.empty()||labels.size()!=numbers.size())return "Check the generated Contents rows or rebuild the publication.";
+    out.extra_metadata["omegaContents"]="1";
+    size_t row=0;
+    int folio=std::max(start,1);
+    for(int i:order){
+        const auto& source=page(i)->doc_;
+        for(auto id:source.root_layer_ids){
+            const auto& l=source.layers.at(id);
+            if(l.common.name!="Section heading"||!l.common.visible||!l.common.extra_metadata.find("storyId"))continue;
+            if(row>=labels.size())return "More headings than Contents rows. Rebuild the publication or exclude Contents.";
+            labels[row]->text.text_utf8=l.text.text_utf8;
+            numbers[row]->text.text_utf8=std::to_string(folio);
+            ++row;
+        }
+        ++folio;
+    }
+    for(size_t i=0;i<labels.size();++i){
+        labels[i]->common.visible=numbers[i]->common.visible=i<row;
+        if(i>=row){labels[i]->text.text_utf8.clear();numbers[i]->text.text_utf8.clear();}
+    }
+    return row?QString{}:QString("Contents has no included section headings. Include a section or exclude Contents.");
+}
+
 // Build an isolated publication snapshot. A duplicated page may share every
 // original layer ID with the master, so remap the entire master graph first.
-doc::Document Workspace::compose_page(int index,int master,int scope,int position,int total,int start,int alternate) const {
+doc::Document Workspace::compose_page(int index,int master,int scope,int position,int total,int start,int alternate,const std::vector<int>& order) const {
     auto out=page(index)->doc_.snapshot();
+    if(!order.empty())refresh_contents(out,order,start);
     if((scope==1 && position==1) ||
        (scope==2 && position%2==0) || (scope==3 && position%2==1))master=alternate;
     if(master<0||index==master)return out;
@@ -151,9 +188,16 @@ doc::Document Workspace::compose_page(int index,int master,int scope,int positio
 bool Workspace::save_book(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,int alternate){
     if(order.empty()||order.size()>max_pages)return false;
     std::vector<const doc::Document*> docs;
+    std::vector<doc::Document> refreshed;
+    refreshed.reserve(order.size());
     for(int i:order){
         if(i<0||i>=count()||i==master||i==alternate)return false;
-        docs.push_back(&page(i)->doc_);
+        const auto& source=page(i)->doc_;
+        if(source.extra_metadata.find("omegaContents")||source.title=="Contents"){
+            refreshed.push_back(source.snapshot());
+            if(!refresh_contents(refreshed.back(),order,start).isEmpty())return false;
+            docs.push_back(&refreshed.back());
+        }else docs.push_back(&source);
     }
     if(master>=0){
         if(master>=count()||scope<0||scope>3)return false;
@@ -210,7 +254,15 @@ bool Workspace::open_file(const QString& file){
     const QFileInfo info(file);
     if(info.suffix().compare("ogbook",Qt::CaseInsensitive)==0)return load_book(info.absoluteFilePath());
     if(!info.suffix().isEmpty()&&info.suffix().compare("ogd",Qt::CaseInsensitive)!=0){
-        QMessageBox::information(this,"Open","Choose a project or book. Use Place image for photos.");
+        auto ext=info.suffix().toLower();
+        if(QStringList{"png","jpg","jpeg","webp","bmp"}.contains(ext)&&currentIndex()>=0){
+            page(currentIndex())->place_image(info.absoluteFilePath());
+            return true;
+        }
+        if((ext=="psd"||ext=="ora")&&currentIndex()>=0)return page(currentIndex())->import_layered(file);
+        QMessageBox::information(this,"Open",ext=="pdf"?
+            "PDF is an export format. Open the original .ogd or .ogbook to edit, or place a rendered PNG.":
+            "This format cannot be opened as an editable project. Choose an Omega project or book, or place a raster image.");
         return false;
     }
     auto path=std::filesystem::path(info.absoluteFilePath().toStdU16String());
@@ -231,6 +283,56 @@ bool Workspace::open_file(const QString& file){
     return true;
 }
 
+// Keep links beside recovery checkpoints, never inside a portable artwork file.
+// Recovered groups have no output path and must be saved as new books.
+void Workspace::checkpoint_book_links(const QString& group){
+    if(group.isEmpty())return;
+    int position=0;
+    for(int i=0;i<count();++i){
+        auto* w=page(i);
+        if(w->property("bookGroup")!=group)continue;
+        const auto dir=recovery_.root_dir()/uuid_to_string(w->doc_.id);
+        QJsonObject link{{"group",group},{"position",position++},
+                         {"count",int(w->property("bookMembers").toMap().size())}};
+        for(auto k:{"masterScope","bookStart","bookFooter"})
+            if(w->property(k).isValid())link[k]=QJsonValue::fromVariant(w->property(k));
+        QSaveFile file(QString::fromStdU16String((dir/"book-link.json").u16string()));
+        const auto data=QJsonDocument(link).toJson();
+        if(!file.open(QIODevice::WriteOnly)||file.write(data)!=data.size()||!file.commit())
+            w->statusBar()->showMessage("Could not checkpoint book links. Save the book now.",15000);
+    }
+}
+
+void Workspace::restore_book_links(const QMap<QString,QVariantMap>& links){
+    QMap<QString,QMap<int,MainWindow*>> groups;
+    for(int i=0;i<count();++i){
+        auto* w=page(i);
+        auto link=links.value(QString::fromStdString(uuid_to_string(w->doc_.id)));
+        if(!link.isEmpty())groups[link["group"].toString()][link["position"].toInt()]=w;
+    }
+    for(const auto& tabs:groups){
+        auto key=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
+        QVariantMap members;
+        int first=count();
+        bool complete=true;
+        for(auto* w:tabs){
+            first=std::min(first,indexOf(w));
+            auto id=QString::fromStdString(uuid_to_string(w->doc_.id));
+            members[id]=tabText(indexOf(w));
+            complete&=links.value(id).value("count").toInt()==tabs.size();
+        }
+        if(!complete)continue;
+        for(auto* w:tabs){
+            auto link=links.value(QString::fromStdString(uuid_to_string(w->doc_.id)));
+            tabBar()->moveTab(indexOf(w),first++);
+            w->setProperty("bookGroup",key);
+            w->setProperty("bookMembers",members);
+            for(auto k:{"masterScope","bookStart","bookFooter"})w->setProperty(k,link.value(k));
+        }
+        checkpoint_book_links(key);
+    }
+}
+
 bool Workspace::load_book(const QString& file){
     const auto digest=book_digest(file);
     auto book=read_book(file);
@@ -246,6 +348,7 @@ bool Workspace::load_book(const QString& file){
     if(missing && QMessageBox::question(this,"Unavailable fonts",
         QString("%1 text layers reference missing fonts. Open copies with the system font and review line breaks before printing?").arg(missing))
         !=QMessageBox::Yes)return false;
+    QVariantMap members;
     for(auto& doc:book->pages){
         if(missing)for(auto& pair:doc.layers){
             auto& layer=pair.second;
@@ -256,14 +359,17 @@ bool Workspace::load_book(const QString& file){
         doc.id=generate_uuid_v4();
         add_project(std::move(doc));
         auto* w=page(currentIndex());
+        members.insert(QString::fromStdString(uuid_to_string(w->doc_.id)),tabText(currentIndex()));
         w->setProperty("bookGroup",group);
         w->setProperty("bookFile",file);
         w->setProperty("bookDigest",digest);
         w->setProperty("bookFooter",book->footer);
         w->setProperty("bookStart",book->start);
     }
+    for(int i=first;i<count();++i)page(i)->setProperty("bookMembers",members);
     if(book->scope>=0)page(count()-(book->paired?2:1))->setProperty("masterScope",book->scope);
     if(book->paired)page(count()-1)->setProperty("masterScope",-1);
+    checkpoint_book_links(group);
     setCurrentIndex(first);
     home::remember(settings_,file,page(first)->doc_);
     page(first)->statusBar()->showMessage("Book opened as editable copies. Use Pages to save an updated book.",9000);
@@ -275,8 +381,9 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
     OutputGuard target(path);
     QTemporaryDir dir;
     if(!target.valid()||!dir.isValid()||ids.empty()||ids.size()>max_pages)return false;
+    QStringList coverage;
     if(!save_book(dir.filePath("Source.ogbook"),ids,start,footer,source,scope,alternate)||
-       !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope,{},nullptr,alternate))return false;
+       !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope,{},nullptr,alternate,&coverage))return false;
     std::map<std::string,std::vector<uint8_t>> entries;
     QByteArray notes="OMEGA   /   Review copy\n\nReviewer, revision and date\n\n";
     for(size_t i=0;i<ids.size();++i)
@@ -285,7 +392,7 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
     QByteArray report="OMEGA   /   Artwork preflight\nCheck generated footers, final PDF and press conditions separately.\n";
     int position=0;
     for(int i:ids){
-        auto composed=compose_page(i,source,scope,++position,int(ids.size()),start,alternate);
+        auto composed=compose_page(i,source,scope,++position,int(ids.size()),start,alternate,ids);
         auto result=prepress::PreflightEngine::run(composed);
         report+="\nPage "+QByteArray::number(position)+"   "+QByteArray::fromStdString(composed.title)
             +"   errors "+QByteArray::number(int(result.error_count()))
@@ -296,6 +403,9 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
             if(report.size()>8*1024*1024)return false;
         }
     }
+    report+="\nPDF search coverage\n"+coverage.join("\n").toUtf8()+
+        "\nCounts reflect text mappings. Check reading order and extraction in the intended viewer.\n";
+    if(report.size()>8*1024*1024)return false;
     entries["Preflight.txt"]={report.begin(),report.end()};
     size_t remaining=max_book-size_t(notes.size()+report.size());
     for(const auto* name:{"Source.ogbook","Review.pdf"}){
@@ -313,7 +423,16 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
 void Workspace::pages_dialog(){
     auto* owner=page(currentIndex());
     const auto group=owner->property("bookGroup").toString();
-    auto belongs=[&](int i){return page(i)->property("bookGroup").toString()==group;};
+    auto campaign=[](const auto& doc){
+        auto* id=doc.extra_metadata.find("campaignGroup");
+        return id&&id->is_string()?id->as_string():std::string{};
+    };
+    const auto set=campaign(owner->doc_);
+    const bool linkedSet=group.isEmpty()&&!set.empty();
+    auto belongs=[&](int i){
+        return page(i)->property("bookGroup").toString()==group&&
+            (!linkedSet||campaign(page(i)->doc_)==set);
+    };
     for(int i=0;i<count();++i){
         if(!belongs(i))continue;
         auto* p=page(i);
@@ -372,7 +491,7 @@ void Workspace::pages_dialog(){
                 .arg(doc.pixel_dimensions.height).arg(doc.root_layer_ids.size()),list);
         item->setFlags(item->flags()&~Qt::ItemIsDropEnabled);
         item->setData(Qt::UserRole,i);
-        const bool selected=group.isEmpty()?i==currentIndex():w->property("bookGroup").toString()==group;
+        const bool selected=(group.isEmpty()&&!linkedSet)?i==currentIndex():belongs(i);
         item->setCheckState(selected&&!w->property("masterScope").isValid()?Qt::Checked:Qt::Unchecked);
     }
     list->setCurrentRow(currentIndex());
@@ -394,7 +513,7 @@ void Workspace::pages_dialog(){
         auto* item=list->currentItem();
         if(item&&!item->isHidden()&&list->count()<max_pages)list->insertItem(list->currentRow()+1,item->clone());
     });
-    for(bool all:{true,false})button(all?(group.isEmpty()?"All loose tabs":"All book pages"):"None",[&,all]{
+    for(bool all:{true,false})button(all?(linkedSet?"All linked layouts":group.isEmpty()?"All loose tabs":"All book pages"):"None",[&,all]{
         for(int i=0;i<list->count();++i){
             auto* row=list->item(i);
             row->setCheckState(all && belongs(row->data(Qt::UserRole).toInt())?Qt::Checked:Qt::Unchecked);
@@ -432,60 +551,6 @@ void Workspace::pages_dialog(){
     auto* start=new QSpinBox;start->setRange(0,9999);start->setSpecialValueText("No page numbers");
     start->setPrefix("Start at   ");start->setValue(owner->property("bookStart").toInt());
     tools=new QHBoxLayout;tools->addWidget(footer);tools->addWidget(start);layout->addLayout(tools);
-    // A proof is a snapshot, not a destructive book reorder. Restore the
-    // last published plan only while its exact tab identities are present.
-    QStringList identity;
-    for(int i=0;i<count();++i)identity<<QString::fromStdString(uuid_to_string(page(i)->doc_.id));
-    auto plan=owner->property("proofPlan").toMap();
-    auto* resetPlan=new QPushButton("Discard proof layout");
-    if(!plan.isEmpty()&&plan.value("tabs").toStringList()==identity){
-        QList<QListWidgetItem*> items;
-        while(list->count())items.append(list->takeItem(0));
-        for(auto code:plan.value("rows").toList()){
-            int n=code.toInt();
-            auto* item=items.at(n/2)->clone();
-            item->setCheckState(n%2?Qt::Checked:Qt::Unchecked);
-            list->addItem(item);
-        }
-        qDeleteAll(items);
-        auto restoreMaster=[&](QComboBox* combo,int idx){
-            combo->setCurrentIndex(idx>0 && idx<=count() && belongs(idx-1)?idx:0);
-        };
-        restoreMaster(master,plan.value("master").toInt());
-        scope->setCurrentIndex(plan.value("scope").toInt());
-        restoreMaster(alternate,plan.value("alternate").toInt());
-        footer->setText(plan.value("footer").toString());
-        start->setValue(plan.value("start").toInt());
-        for(int row=0;row<list->count();++row){
-            auto* item=list->item(row);
-            if(!belongs(item->data(Qt::UserRole).toInt()))item->setCheckState(Qt::Unchecked);
-            if(item->checkState()==Qt::Checked&&item->data(Qt::UserRole)!=master->currentData()&&item->data(Qt::UserRole)!=alternate->currentData()){
-                list->setCurrentRow(row);
-                break;
-            }
-        }
-        auto* planRow=new QHBoxLayout;
-        planRow->addWidget(new QLabel("Last proof layout · Choose Save book to keep it after closing."),1);
-        planRow->addWidget(resetPlan);
-        layout->addLayout(planRow);
-        connect(resetPlan,&QPushButton::clicked,&d,[&]{
-            for(int i=0;i<count();++i)if(page(i)->property("proofPlan")==plan)page(i)->setProperty("proofPlan",{});
-            d.reject();
-            QTimer::singleShot(0,this,[this]{pages_dialog();});
-        });
-    }else delete resetPlan;
-    auto remember=[&]{
-        QVariantList rows;
-        for(int i=0;i<list->count();++i){
-            auto* item=list->item(i);
-            rows.append(item->data(Qt::UserRole).toInt()*2+int(item->checkState()==Qt::Checked));
-        }
-        QVariantMap value{{"tabs",identity},{"rows",rows},{"master",master->currentIndex()},
-                          {"alternate",alternate->currentIndex()},{"scope",scope->currentIndex()},{"footer",footer->text()},{"start",start->value()}};
-        for(int i=0;i<count();++i)
-            if(page(i)==owner||(!group.isEmpty()&&page(i)->property("bookGroup").toString()==group))
-                page(i)->setProperty("proofPlan",value);
-    };
     auto* summary=new QLabel;
     auto other=[&]{
         int alt=alternate->currentData().toInt();
@@ -526,7 +591,7 @@ void Workspace::pages_dialog(){
             title.setText(QString("%1 / %2    %3%4").arg(pos+1).arg(ids.size())
                 .arg(tabText(tab),belongs(tab)?QString{}:QString("   ·   Added from tabs")));
             art.setPixmap(artwork_preview(compose_page(tab,master->currentData().toInt(),
-                scope->currentIndex(),pos+1,int(ids.size()),start->value(),other()),600)
+                scope->currentIndex(),pos+1,int(ids.size()),start->value(),other(),ids),600)
                 .scaled(art.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
             back.setEnabled(pos>0);next.setEnabled(pos+1<int(ids.size()));
         };
@@ -547,8 +612,11 @@ void Workspace::pages_dialog(){
         if(alternate->currentIndex()>0&&alternate->currentIndex()==master->currentIndex()){
             QSignalBlocker block(alternate);alternate->setCurrentIndex(0);
         }
-        int position=0,total=int(order().size());
-        auto first=total?tabText(order().front()):QString{};
+        const auto selectedOrder=order();
+        QString sequence;
+        for(int id:selectedOrder)sequence+="/"+QString::number(id);
+        int position=0,total=int(selectedOrder.size());
+        auto first=total?tabText(selectedOrder.front()):QString{};
         summary->setText(total?QString("%1 selected").arg(total):"Select pages");
         publishButton->setEnabled(total>0);
         publishButton->setText(QString("Publish PDF · %1 · %2…").arg(total).arg(first.left(18)));
@@ -566,11 +634,13 @@ void Workspace::pages_dialog(){
             if(included)++position;
             item->setToolTip(QString("Source tab %1 · %2").arg(i+1)
                 .arg(included?QString("Output page %1 of %2").arg(position).arg(total):"Excluded from output"));
-            const bool linked=source>=0&&included;
+            const auto& doc=page(i)->doc_;
+            const bool contents=doc.title=="Contents"||doc.extra_metadata.find("omegaContents");
+            const bool linked=(source>=0||contents)&&included;
             const QString key=linked?QString("%1/%2/%3/%4/%5").arg(source).arg(scope->currentIndex())
-                .arg(position).arg(total).arg(start->value())+"/"+QString::number(other()):QStringLiteral("base");
+                .arg(position).arg(total).arg(start->value())+"/"+QString::number(other())+(contents?sequence:QString{}):QStringLiteral("base");
             if(item->data(Qt::UserRole+1)==key)continue;
-            auto art=linked?artwork_preview(compose_page(i,source,scope->currentIndex(),position,total,start->value(),other()),120)
+            auto art=linked?artwork_preview(compose_page(i,source,scope->currentIndex(),position,total,start->value(),other(),selectedOrder),120)
                            :artwork_preview(page(i)->doc_,120);
             item->setIcon(art);
             item->setData(Qt::UserRole+1,key);
@@ -602,12 +672,22 @@ void Workspace::pages_dialog(){
         confirm.setDefaultButton(QMessageBox::Cancel);
         return confirm.exec()==QMessageBox::Yes;
     };
+    auto validContents=[&](const std::vector<int>& ids){
+        for(int i:ids){
+            const auto& source=page(i)->doc_;
+            if(!source.extra_metadata.find("omegaContents")&&source.title!="Contents")continue;
+            auto copy=source.snapshot();
+            auto issue=refresh_contents(copy,ids,start->value());
+            if(!issue.isEmpty()){QMessageBox::warning(&d,"Contents",issue);return false;}
+        }
+        return true;
+    };
     auto checkPages=[&](const std::vector<int>& ids){
-        if(!confirmAdded(ids))return false;
+        if(!validContents(ids)||!confirmAdded(ids))return false;
         QStringList problems;
         int number=0;
         for(int i:ids){
-            auto doc=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++number,int(ids.size()),start->value(),other());
+            auto doc=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++number,int(ids.size()),start->value(),other(),ids);
             for(auto line:text_warnings(doc,true))problems<<QString("Page %1 · ").arg(number)+line;
         }
         return confirm_text(&d,problems);
@@ -618,7 +698,10 @@ void Workspace::pages_dialog(){
         QStringList report;
         int pos=0,errors=0,warnings=0;
         for(int i:ids){
-            auto art=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++pos,int(ids.size()),start->value(),other());
+            auto art=compose_page(i,master->currentData().toInt(),scope->currentIndex(),++pos,int(ids.size()),start->value(),other(),ids);
+            auto issue=refresh_contents(art,ids,start->value());
+            if(!issue.isEmpty()){++errors;report<<issue;}
+            else if(art.extra_metadata.find("omegaContents"))report<<"Contents updated for this output order.";
             auto result=prepress::PreflightEngine::run(art);
             errors+=int(result.error_count());warnings+=int(result.warning_count());
             report<<QString("PAGE %1    /    %2    /    %3 errors, %4 warnings").arg(pos).arg(QString::fromStdString(art.title))
@@ -673,7 +756,6 @@ void Workspace::pages_dialog(){
             QMessageBox::warning(&d,"PDF/X-4","Export failed. Check CMYK profile, artwork, output permissions and 256 MiB limit.");
             return;
         }
-        remember();
         QMessageBox::information(&d,"Press set saved","One file per page. Verify bleed artwork, ink limits and PDF/X conformance with your printer.");
         d.accept();
     });
@@ -685,27 +767,57 @@ void Workspace::pages_dialog(){
         if(ids.empty()||(!pdf&&ids.size()>max_pages)){
             QMessageBox::information(&d,"Pages","Choose at least one page. Editable books support up to 50 pages.");return;
         }
-        if(!(pdf ? checkPages(ids) : confirmAdded(ids)))return;
+        if(!(pdf ? checkPages(ids) : validContents(ids)&&confirmAdded(ids)))return;
         const QString original=owner->property("bookFile").toString();
+        auto omitted=owner->property("bookMembers").toMap();
+        auto include=[&](int i){
+            if(i>=0)omitted.remove(QString::fromStdString(uuid_to_string(page(i)->doc_.id)));
+        };
+        for(int i:ids)include(i);
+        include(master->currentData().toInt());
+        include(other());
+        const bool edition=!pdf&&!omitted.isEmpty();
+        if(edition){
+            QStringList names;
+            for(auto name:omitted)names<<name.toString();
+            QMessageBox ask(QMessageBox::Question,"Save a separate edition?",
+                "Excluded pages or masters — "+names.join(", ")+
+                "\nChoose a new filename. The open book and unsaved edits will stay unchanged.",
+                QMessageBox::Save|QMessageBox::Cancel,&d);
+            ask.setTextFormat(Qt::PlainText);
+            ask.setDefaultButton(QMessageBox::Cancel);
+            if(ask.exec()!=QMessageBox::Save)return;
+        }
         auto path=choose_output(&d,QString("%1 · %2 %3 · First page %4").arg(pdf?"Publish proof":"Save book")
             .arg(ids.size()).arg(ids.size()==1?"page":"pages").arg(tabText(ids.front())),
-            pdf?"Proof.pdf":original.isEmpty()?QString("Project.ogbook"):original,
+            pdf?"Proof.pdf":edition?"Edition.ogbook":original.isEmpty()?QString("Project.ogbook"):original,
             pdf?"pdf":"ogbook");
         if(path.isEmpty())return;
         int source=master->currentData().toInt(),mode=scope->currentIndex();
+        if(edition&&QFileInfo::exists(path)){
+            QMessageBox::warning(&d,"Choose a new file","A reduced edition needs a new filename.");return;
+        }
         QLockFile lock(path+".omega-lock");
         lock.setStaleLockTime(0);
         if(!pdf&&(!lock.tryLock()||(same_file(original,path)&&
            (owner->property("bookDigest").toByteArray().isEmpty()||book_digest(path)!=owner->property("bookDigest").toByteArray())))){
             QMessageBox::warning(&d,"Save stopped","This book is busy or changed on disk. Save under another name.");return;
         }
-        bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode,{},nullptr,other())
+        if(!pdf&&same_file(original,path)){
+            const auto digest=owner->property("bookDigest").toByteArray();
+            const auto backup=path+"."+QString::fromLatin1(digest.toHex().left(16))+".previous.ogbook";
+            if(QFileInfo(backup).isSymLink()||(!QFileInfo::exists(backup)&&!QFile::copy(path,backup))||
+               book_digest(backup)!=digest){
+                QMessageBox::warning(&d,"Save stopped","Could not verify the previous version. Save under another name.");return;
+            }
+        }
+        bool cancelled=false;
+        bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode,{},&cancelled,other())
                    :save_book(path,ids,start->value(),footer->text(),source,mode,other());
+        if(cancelled)return;
         if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not verify or save the book. Check for outside edits, free space and the 256 MiB limit.");return;}
-        if(pdf)remember();
-        if(!pdf){
+        if(!pdf&&!edition){
             home::remember(settings_,path,page(ids.front())->doc_);
-            owner->setProperty("proofPlan",{});
             const auto digest=book_digest(path);
             const auto key=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
             auto* masterTab=source<0?nullptr:page(source);
@@ -723,7 +835,7 @@ void Workspace::pages_dialog(){
             if(masterTab)ordered.push_back(masterTab);
             if(alternateTab)ordered.push_back(alternateTab);
             // The workspace order is the order Pages will see on its next visit.
-            // Detach excluded tabs without discarding their edits.
+            // Partial editions leave the original group intact.
             if(!group.isEmpty())for(int i=0;i<count();++i){
                 auto* w=page(i);
                 if(w->property("bookGroup").toString()==group){
@@ -733,10 +845,28 @@ void Workspace::pages_dialog(){
             }
             int first=count();
             for(auto* w:ordered)first=std::min(first,indexOf(w));
+            // Reflect regenerated rows in the live canvas as undoable edits.
+            for(int index:ids){
+                auto* w=page(index);
+                if(w->doc_.title!="Contents"&&!w->doc_.extra_metadata.find("omegaContents"))continue;
+                auto updated=w->doc_.snapshot();
+                if(!refresh_contents(updated,ids,start->value()).isEmpty())continue;
+                for(auto id:updated.root_layer_ids){
+                    const auto& row=updated.layers.at(id);
+                    const auto& old=w->doc_.layers.at(id);
+                    if(old.text.text_utf8==row.text.text_utf8&&old.common.visible==row.common.visible)continue;
+                    w->edit_layer(id,[&](auto& l){
+                        l.text.text_utf8=row.text.text_utf8;
+                        l.common.visible=row.common.visible;
+                    },"Refresh contents");
+                }
+            }
+            QVariantMap members;
+            for(auto* w:ordered)members.insert(QString::fromStdString(uuid_to_string(w->doc_.id)),tabText(indexOf(w)));
             int position=first;
             for(auto* w:ordered){
                 tabBar()->moveTab(indexOf(w),position++);
-                w->setProperty("proofPlan",{});
+                w->setProperty("bookMembers",members);
                 w->setProperty("bookGroup",key);
                 w->setProperty("bookFile",path);
                 w->setProperty("bookDigest",digest);
@@ -749,10 +879,11 @@ void Workspace::pages_dialog(){
                     w->refresh_panels();
                 }
             }
+            checkpoint_book_links(key);
             setCurrentWidget(ordered.front());
         }
         owner->statusBar()->showMessage("Saved "+QFileInfo(path).fileName()+
-            (pdf?" · Layout retained for these tabs. Choose Save book to keep it.":""),9000);
+            (pdf?" · Proof selection cleared.":edition?" · Original book unchanged.":""),9000);
         d.accept();
     });
     }
@@ -782,6 +913,8 @@ bool Workspace::book_test(const QString& file){
         {4,max_book,max_book});
     if(!bundle||!bundle.value().contains("Preflight.txt")||!bundle.value().contains("Feedback.txt")||!bundle.value().contains("Review.pdf")||
        !bundle.value().contains("Source.ogbook"))return false;
+    const auto& report=bundle.value().at("Preflight.txt");
+    if(std::string(report.begin(),report.end()).find("PDF search coverage")==std::string::npos)return false;
     auto linked=read_book(file);
     if(!linked||linked->scope!=2||linked->pages.size()!=3||linked->pages.back().title!="Folio master")return false;
     // Exercise the same dispatch used by Explorer and prove the restored link is live.

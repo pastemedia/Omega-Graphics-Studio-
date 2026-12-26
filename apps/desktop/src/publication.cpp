@@ -218,6 +218,7 @@ Edition compose(const QString& source,const Recipe& r,QProgressDialog* progress=
         links.push_back(layer);
     };
     if(r.contents){
+        pages.front().extra_metadata["omegaContents"]="1";
         label(pages.front(),"Title","Contents",86,263,96,1068,dark);
         rule(pages.front(),88,320,1064,7,accent);
         if(r.illustrate&&sections.size()<=7)vignette(pages.front(),0,accent);
@@ -565,6 +566,21 @@ bool Workspace::publication_test(const QString& folder){
     items.clear();
     for(int i=old;i<count();++i)items.push_back(&page(i)->doc_);
     if(readStory(items,recipe)!=draft())return false;
+    for(int iteration=0;iteration<50;++iteration){
+        std::vector<int> selected{old,old+2,old+3};
+        if(iteration%2)std::swap(selected[1],selected[2]);
+        if(iteration%3==0)selected.push_back(selected[1]);
+        auto contents=compose_page(old,old+4,0,1,int(selected.size()),iteration+1,-1,selected);
+        size_t entry=1,number=1;
+        for(auto id:contents.root_layer_ids){
+            const auto& l=contents.layers.at(id);
+            if(!l.common.visible)continue;
+            if(l.common.name=="Section"&&(entry>=selected.size()||l.text.text_utf8!=page(selected[entry++])->doc_.title))return false;
+            if(l.common.name=="Page"&&l.text.text_utf8!=std::to_string(size_t(iteration+1)+number++))return false;
+        }
+        if(entry!=selected.size()||number!=selected.size())return false;
+        if(!save_book(folder+"/cycle.ogbook",selected,iteration+1,"",old+4,0))return false;
+    }
     auto proof=compose_page(old+1,old+4,0,2,4,0);
     if(proof.layers.at(proof.root_layer_ids.back()).text.text_utf8!="02")return false;
     if(!samples.isEmpty()){

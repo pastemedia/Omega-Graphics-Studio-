@@ -55,6 +55,34 @@ int main() {
     rlayer.common.transform = Transform2d::scale(2.0, 2.0);
     OMEGA_CHECK_NEAR(compute_layer_effective_dpi(doc, rlayer), 150.0, 0.1);
 
+    {
+        auto job=PrintPresetCatalog::create_document_from_preset(a4,"Grouped");
+        doc::Layer group,photo;
+        group.common.kind=doc::LayerKind::Group;
+        photo.common.kind=doc::LayerKind::Raster;
+        group.common.name=photo.common.name="Duplicate";
+        auto gid=group.common.id,pid=photo.common.id;
+        group.group.child_ids.push_back(pid);
+        group.common.transform=Transform2d::scale(2,1);
+        job.root_layer_ids.push_back(gid);
+        job.layers.emplace(gid,std::move(group));
+        job.layers.emplace(pid,std::move(photo));
+        auto checks=PreflightEngine::run(job,{});
+        bool targeted=false;
+        for(const auto& f:checks.findings)
+            if(f.code=="PREFLIGHT_LOW_DPI"&&f.layer_id==pid)targeted=true;
+        OMEGA_CHECK(targeted);
+        OMEGA_CHECK(checks.to_json().dump().find(uuid_to_string(pid))!=std::string::npos);
+        job.layers.at(gid).common.visible=false;
+        OMEGA_CHECK(!PreflightEngine::run(job,{}).has_code("PREFLIGHT_LOW_DPI"));
+        job.layers.at(gid).common.visible=true;
+        job.layers.at(gid).common.transform=Transform2d::scale(1.1,1);
+        OMEGA_CHECK(PreflightEngine::run(job,{}).has_code("PREFLIGHT_SUBOPTIMAL_DPI"));
+        Transform2d shear;
+        shear.b=1;
+        OMEGA_CHECK_NEAR(effective_dpi(job,shear),185.41,0.01);
+    }
+
     // 5. Preflight clean passing document
     {
         doc::Layer clean_text;

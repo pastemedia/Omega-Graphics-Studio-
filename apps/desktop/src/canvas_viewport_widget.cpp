@@ -6,6 +6,10 @@
 #include <QFormLayout>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QInputDialog>
+#include <QCheckBox>
+#include <QTimer>
+#include <QLabel>
 #include <QColorSpace>
 #include "omega/color/color_manager.hpp"
 
@@ -380,9 +384,159 @@ void CanvasViewportWidget::edit_nodes(NodeAction action,double dx,double dy) {
             if (count-chosen_.size()<(edit.closed?3u:2u)) return hint("Keep three nodes on closed paths or two on open ones.");
             for (auto i=chosen_.rbegin();i!=chosen_.rend();++i) tools::NodeEditor::delete_node(edit,*i);
             chosen_.clear();
-        } else if (action==NodeAction::Split) {
-            if (chosen_.size()!=1 || count>=5000 || !tools::NodeEditor::insert_node_at(edit,first,.5))
+        } else if (action==NodeAction::DistributeX || action==NodeAction::DistributeY) {
+            if (chosen_.size()<3) return hint("Select three or more anchors to distribute.");
+            const bool horizontal=action==NodeAction::DistributeX;
+            auto axis=[&](size_t i){auto p=world(i);return horizontal?p.x:p.y;};
+            std::vector<size_t> order(chosen_.begin(),chosen_.end());
+            std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return axis(a)<axis(b);});
+            const double start=axis(order.front());
+            const double spacing=(axis(order.back())-start)/double(order.size()-1);
+            if (!spacing) return hint("Selected anchors already share this coordinate.");
+            for (size_t k=1;k+1<order.size();++k) {
+                auto i=order[k];
+                auto p=world(i);
+                (horizontal?p.x:p.y)=start+spacing*double(k);
+                auto target=inv->map_point(p.x,p.y);
+                auto a=edit.nodes[i].anchor;
+                tools::NodeEditor::move_anchor(edit,i,target.x-a.x,target.y-a.y);
+            }
+        } else if (action==NodeAction::Transform) {
+            QDialog dialog(this);
+            dialog.setWindowTitle("Transform anchors");
+            QFormLayout form(&dialog);
+            QDoubleSpinBox angle,sx,sy,x,y;
+            for (auto* box:{&angle,&sx,&sy,&x,&y}) {
+                box->setDecimals(3);
+                box->setRange(-1.e6,1.e6);
+            }
+            for(auto* scale:{&sx,&sy}){scale->setValue(100);scale->setSuffix(" %");}
+            angle.setSuffix("°");
+            angle.setObjectName("nodeAngle");
+            QLabel preview;
+            preview.setFixedSize(314,158);
+            preview.setAccessibleName("Rendered transform preview");
+            preview.setObjectName("renderedTransform");
+            form.addRow(&preview);
+            QCheckBox live("Show on canvas");
+            live.setChecked(true);
+            QCheckBox outlines("Compare outlines");
+            auto* switches=new QHBoxLayout;
+            switches->addWidget(&live);switches->addWidget(&outlines);
+            form.addRow(switches);
+            form.addRow(new QLabel("Pivot at mean of selected anchors"));
+            form.addRow("Width",&sx);form.addRow("Height",&sy);
+            form.addRow("Clockwise",&angle);
+            form.addRow("Offset X (px)",&x);form.addRow("Offset Y (px)",&y);
+            QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+            connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+            connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+            form.addRow(&buttons);
+            const auto before=doc_.revision;
+            DocumentCoord pivot{};
+            for (auto i:chosen_) {auto p=world(i);pivot.x+=p.x;pivot.y+=p.y;}
+            pivot.x/=double(chosen_.size());pivot.y/=double(chosen_.size());
+            const auto selected=chosen_;
+            // The same snapshot feeds both preview sizes. The real document
+            // stays available to autosave and undo for the entire modal edit.
+            auto proposal=doc_.snapshot();
+            auto& proposed=proposal.layers.at(*id).vector.paths.at(path_index_);
+            const auto original=proposed;
+            const auto oldPath=to_qpainter_path(tools::to_vector_path(edit),xf,viewport_);
+            auto recalculate=[&]{
+                auto result=edit;
+                const double rad=angle.value()*std::acos(-1.)/180.;
+                const double c=std::cos(rad),s=std::sin(rad);
+                auto transformPoint=[&](DocumentCoord& a){
+                    auto p=xf.map_point(a.x,a.y);
+                    double u=(p.x-pivot.x)*sx.value()/100.,v=(p.y-pivot.y)*sy.value()/100.;
+                    auto target=inv->map_point(pivot.x+c*u-s*v+x.value(),pivot.y+s*u+c*v+y.value());
+                    a={target.x,target.y};
+                };
+                for (auto i:selected) {
+                    auto& n=result.nodes[i];
+                    transformPoint(n.anchor);
+                    if (n.handle_in) transformPoint(*n.handle_in);
+                    if (n.handle_out) transformPoint(*n.handle_out);
+                }
+                proposed=original;
+                tools::replace_contour(proposed,*range,result);
+                proposed.stroke=result.stroke;
+                node_preview_=std::move(result);
+            };
+            auto renderPreview=[&]{
+                const auto path=to_qpainter_path(tools::to_vector_path(node_preview_),xf,viewport_);
+                const auto box=oldPath.boundingRect().united(path.boundingRect());
+                const double fit=std::min(288./std::max(1.,box.width()),132./std::max(1.,box.height()));
+                const auto camera=Transform2d::translate(-box.center().x(),-box.center().y())
+                    .compose(Transform2d::scale(fit,fit)).compose(Transform2d::translate(157,79));
+                render::ViewportRenderRequest request;
+                request.doc_to_device=viewport_.doc_to_viewport_transform().compose(camera);
+                request.zoom_factor=viewport_.zoom*fit;
+                if(auto inverse=request.doc_to_device.invert())
+                    request.visible_doc_rect=inverse->map_rect({0,0,314,158});
+                render::RenderSurface surface(314,158);
+                render::QPainterRenderBackend backend;
+                compositor::TiledCompositor compositor;
+                if(compositor.render(proposal,request,backend,surface,shaper_,{1,1,1,1}).ok()){
+                    QImage pixels(surface.rgba8.data(),314,158,QImage::Format_RGBA8888_Premultiplied);
+                    auto frame=QPixmap::fromImage(pixels);
+                    if(outlines.isChecked()){
+                        QPainter painter(&frame);
+                        painter.setRenderHint(QPainter::Antialiasing);
+                        painter.translate(157.,79.);
+                        painter.scale(fit,fit);
+                        painter.translate(-box.center());
+                        painter.setPen(QPen(QColor("#6342bb"),1.5/fit,Qt::DashLine));
+                        painter.drawPath(oldPath);
+                        painter.setPen(QPen(QColor("#00827b"),2./fit));
+                        painter.drawPath(path);
+                    }
+                    preview.setPixmap(frame);
+                }else preview.setText("Preview unavailable");
+                transform_preview_=live.isChecked()?&proposal:nullptr;
+                update();
+            };
+            QTimer redraw;
+            redraw.setSingleShot(true);
+            connect(&redraw,&QTimer::timeout,&dialog,renderPreview);
+            for(auto* box:{&angle,&sx,&sy,&x,&y})
+                connect(box,&QDoubleSpinBox::valueChanged,&dialog,[&]{
+                    recalculate();
+                    if(!redraw.isActive())redraw.start(25);
+                });
+            connect(&live,&QCheckBox::toggled,&dialog,renderPreview);
+            connect(&outlines,&QCheckBox::toggled,&dialog,renderPreview);
+            recalculate();
+            renderPreview();
+            const int answer=dialog.exec();
+            redraw.stop();
+            transform_preview_=nullptr;
+            update();
+            if(answer!=QDialog::Accepted || before!=doc_.revision || id!=find_target_vector_layer() || chosen_!=selected)return;
+            if(angle.value()==0&&sx.value()==100&&sy.value()==100&&x.value()==0&&y.value()==0)return;
+            edit=std::move(node_preview_);
+        } else if (action==NodeAction::Symmetric) {
+            for (auto i:chosen_) {
+                if (!edit.closed && (!i || i+1==count)) continue;
+                auto& n=edit.nodes[i];
+                if (!n.handle_out && !n.handle_in) tools::sculpt_node(edit,i,true);
+                auto mirror=[&](DocumentCoord p){return DocumentCoord{2*n.anchor.x-p.x,2*n.anchor.y-p.y};};
+                if (n.handle_out) n.handle_in=mirror(*n.handle_out);
+                else if (n.handle_in) n.handle_out=mirror(*n.handle_in);
+                n.mode=tools::HandleMode::Symmetric;
+            }
+        } else if (action==NodeAction::Split || action==NodeAction::SplitAt) {
+            if (chosen_.size()!=1 || count>=5000 || (!edit.closed && first+1==count))
                 return hint("Choose one anchor with a following segment (limit 5,000 nodes).");
+            double t=.5;
+            if (action==NodeAction::SplitAt) {
+                const auto before=doc_.revision;
+                bool ok=false;
+                t=QInputDialog::getDouble(this,"Split segment","Curve parameter (%)",50,.01,99.99,2,&ok)/100;
+                if (!ok || before!=doc_.revision || id!=find_target_vector_layer()) return;
+            }
+            if (!tools::NodeEditor::insert_node_at(edit,first,t)) return;
             chosen_={first+1};
         } else if (action==NodeAction::Corner || action==NodeAction::Smooth) {
             for (auto i:chosen_) tools::sculpt_node(edit,i,action==NodeAction::Smooth);
@@ -586,7 +740,18 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         if(!background)background.emplace(doc_.snapshot());
         apply_gradient(background->layers.at(*selected_layer_id_));
     }
-    const bool rendered = comp.render(background?*background:doc_, req, backend, base_surface, shaper_,
+    if(!transform_preview_&&dragging_node_idx_&&node_changed_){
+        if(const auto* layer=doc_.find_layer(node_layer_)){
+            if(auto range=active_range(*layer)){
+                if(!background)background.emplace(doc_.snapshot());
+                auto& path=background->layers.at(node_layer_).vector.paths.at(path_index_);
+                tools::replace_contour(path,*range,node_preview_);
+                path.stroke=node_preview_.stroke;
+            }
+        }
+    }
+    const auto& scene=transform_preview_?*transform_preview_:(background?*background:doc_);
+    const bool rendered = comp.render(scene, req, backend, base_surface, shaper_,
                                       doc::ColorRgba{1,1,1,1})
                               .ok();
     const bool has_develop = !live_develop_.is_identity();
@@ -760,13 +925,13 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         }
     }
 
-    // Node Edit anchor overlay for selected Vector layer
-    if (active_tool_ == ActiveTool::NodeEdit) {
+    // Keep the rendered transform unobstructed while the dialog is open.
+    if (!transform_preview_ && active_tool_ == ActiveTool::NodeEdit) {
         if (const auto vid = find_target_vector_layer()) {
             if (const auto* vl = doc_.find_layer(*vid); vl && !vl->vector.paths.empty()) {
                 const auto range=active_range(*vl);
                 if (range && vl->common.visible) {
-                    auto ed=dragging_node_idx_&&node_layer_==*vid?node_preview_:
+                    auto ed=(transform_preview_||(dragging_node_idx_&&node_layer_==*vid))?node_preview_:
                         tools::read_contour(vl->vector.paths[path_index_],*range);
                     const auto vp=tools::to_vector_path(ed);
                     p.setPen(QPen(QColor(96, 165, 250), 1.2));

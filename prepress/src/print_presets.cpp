@@ -241,13 +241,17 @@ std::vector<doc::VectorPath> generate_print_marks_paths(const PageBoxesPt& boxes
     return out;
 }
 
+double effective_dpi(const doc::Document& doc, const Transform2d& t) {
+    if (!(doc.dpi_x>0 && doc.dpi_y>0)) return 0;
+    // Largest singular value of the pixel-to-inch map, including shear.
+    const double a=t.a/doc.dpi_x, b=t.b/doc.dpi_x;
+    const double c=t.c/doc.dpi_y, d=t.d/doc.dpi_y;
+    const double pitch=(std::hypot(a+d,b-c)+std::hypot(a-d,b+c))/2;
+    return std::isfinite(pitch)&&pitch>0 ? 1/pitch : 0;
+}
+
 double compute_layer_effective_dpi(const doc::Document& doc, const doc::Layer& layer) {
-    const double base_dpi = std::min(doc.dpi_x, doc.dpi_y);
-    const Transform2d& t = layer.common.transform;
-    const double sx = std::hypot(t.a, t.c);
-    const double sy = std::hypot(t.b, t.d);
-    const double max_scale = std::max({sx, sy, 1e-6});
-    return base_dpi / max_scale;
+    return effective_dpi(doc,layer.common.transform);
 }
 
 } // namespace omega::prepress

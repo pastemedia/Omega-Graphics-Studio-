@@ -32,6 +32,7 @@
 #include <QSettings>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextBoundaryFinder>
 #include <QTimer>
 #include <QGridLayout>
 #include <QKeyEvent>
@@ -267,24 +268,61 @@ bool test_script_input(){
 namespace {
 class CanvasText final : public QPlainTextEdit {
     QComboBox* mode_;
-    QString roman_;
+    QString roman_,rawToken_;
+    int tokenStart_=0;
+    bool literal_=false;
+    bool protectWords_=QSettings().value("typing/protectWords",true).toBool();
+    bool keepOnTab_=false;
+    int returnMode_=1;
+
+    void keepLiteral(){
+        auto cursor=textCursor();
+        if(!cursor.hasSelection())cursor.setPosition(tokenStart_,QTextCursor::KeepAnchor);
+        composing_=true;
+        cursor.insertText(rawToken_);
+        setTextCursor(cursor);
+        composing_=false;
+        literal_=true;
+        roman_.clear();
+        choices_.clear();
+        strip_->hide();
+        remember();
+    }
+
     int start_=0;
     bool composing_=false;
     bool finished_=false;
 
     QFrame* strip_;
     QLabel* reading_;
+    QPushButton* more_;
+    int offset_=0;
+    bool nativePreedit_=false;
     QPushButton* candidates_[3]{};
     QList<typing::Choice> choices_;
     int from_=0;
     int until_=0;
     bool predictions_=true;
 
-    struct Reading {QString roman; int start,language;};
+    struct Reading {
+        QString roman;
+        int start=0,language=0;
+        QString token,rendered;
+        int tokenStart=0;
+        bool literal=false;
+    };
     QMap<int,Reading> history_;
     void remember(){
         int index=document()->availableUndoSteps();
-        history_[index]={roman_,start_,mode_->currentIndex()};
+        Reading saved;
+        saved.roman=roman_;saved.start=start_;saved.language=mode_->currentIndex();
+        if(!rawToken_.isEmpty()&&rawToken_.size()<=512){
+            auto c=textCursor();
+            c.setPosition(tokenStart_,QTextCursor::KeepAnchor);
+            saved.token=rawToken_;saved.rendered=c.selectedText();
+            saved.tokenStart=tokenStart_;saved.literal=literal_;
+        }
+        history_[index]=std::move(saved);
         while(history_.size()>256)history_.erase(history_.begin());
     }
     void history(bool backward){
@@ -293,6 +331,14 @@ class CanvasText final : public QPlainTextEdit {
         composing_=false;
         resetComposition();
         auto last=history_.value(document()->availableUndoSteps());
+        if(!last.token.isEmpty()&&last.language==mode_->currentIndex()&&!textCursor().hasSelection()&&
+           last.tokenStart+last.rendered.size()==textCursor().position()){
+            auto c=textCursor();
+            c.setPosition(last.tokenStart,QTextCursor::KeepAnchor);
+            if(c.selectedText()==last.rendered){
+                rawToken_=last.token;tokenStart_=last.tokenStart;literal_=last.literal;
+            }
+        }
         if(!last.roman.isEmpty()&&last.language==mode_->currentIndex()&&!textCursor().hasSelection()){
             auto word=convert(last.roman,last.language-1);
             if(last.start+word.size()==textCursor().position()&&toPlainText().mid(last.start,word.size())==word){
@@ -443,6 +489,7 @@ public:
             a->setCheckable(true);a->setChecked(value);
             connect(a,&QAction::triggered,&menu,[&value,key](bool on){value=on;QSettings().setValue(key,on);});
         };
+        toggle("Tab keeps a completed word",protectWords_,"typing/protectWords");
         toggle("Native digits instead of 0123",nativeDigits_,"typing/nativeDigits");
         toggle("Detect script on paste",detect_,"typing/detect");
         menu.exec(where);
@@ -457,6 +504,8 @@ public:
 
 private:
     void resetComposition(){
+        rawToken_.clear();
+        literal_=false;
         roman_.clear();
         choices_.clear();
         strip_->hide();
@@ -465,8 +514,8 @@ private:
     void positionStrip(){
         if(choices_.isEmpty()||finished_)return;
         auto* canvas=parentWidget();
-        int needed=reading_->sizeHint().width()+24;
-        for(int i=0;i<choices_.size();++i){
+        int needed=reading_->sizeHint().width()+28+(choices_.size()>3?more_->sizeHint().width()+6:0);
+        for(int i=0;i<3 && i+offset_<choices_.size();++i){
             int natural=candidates_[i]->sizeHint().width()+12;
             needed+=natural;
             static_cast<QHBoxLayout*>(strip_->layout())->setStretch(i+1,natural);
@@ -485,7 +534,7 @@ private:
         choices_.clear();
         strip_->hide();
         auto cursor=textCursor();
-        if(finished_||!predictions_||mode_->currentIndex()==0||cursor.hasSelection())return;
+        if(nativePreedit_||finished_||!predictions_||mode_->currentIndex()==0||cursor.hasSelection())return;
         const int id=mode_->currentIndex()-1;
         const auto block=cursor.block().text();
         until_=cursor.position();
@@ -506,20 +555,41 @@ private:
         prefix.setPosition(std::max(0,prefix.position()-2048),QTextCursor::KeepAnchor);
         choices_=typing::suggest(id,roman_,block.mid(begin,end-begin),prefix.selectedText());
         if(choices_.isEmpty())return;
-        auto reason=choices_.front().reason;
-        reading_->setText(scripts[id].name+"\n"+(roman_.isEmpty()?reason:roman_.left(14)));
+        keepOnTab_=protectWords_&&typing::knownWord(id,roman_,block.mid(begin,end-begin));
+        offset_=0;
+        showChoices();
+    }
+
+    void showChoices(){
+        if(choices_.isEmpty())return;
+        const int id=mode_->currentIndex()-1;
+        if(id<0)return;
+        const auto current=textCursor().block().text().mid(from_-textCursor().block().position(),until_-from_);
+        more_->setVisible(choices_.size()>3);
+        more_->setText(QString("%1/%2 ›").arg(offset_/3+1).arg((choices_.size()+2)/3));
+        auto reason=choices_[offset_].reason;
+        reading_->setText(scripts[id].name+"\n"+(keepOnTab_?QString("Tab · Keep"):roman_.isEmpty()?reason:roman_.left(14)));
         for(int i=0;i<3;++i){
             auto* button=candidates_[i];
-            button->setVisible(i<choices_.size());
-            if(i>=choices_.size())continue;
-            auto choice=choices_[i];
-            button->setText(QString::number(i+1)+"  "+choice.word);
+            button->setVisible(i+offset_<choices_.size());
+            if(i+offset_>=choices_.size())continue;
+            auto choice=choices_[i+offset_];
+            if(!current.isEmpty()&&choice.word.startsWith(current)&&choice.word!=current)choice.reason="Extend";
+            button->setText(QString::number(i+1)+"  "+choice.word+
+                (choice.reason=="Extend"?"  +":choice.reason=="Spelling"?"  ✓":""));
             auto label=QString("%1  %2  ·  Alt+%3").arg(choice.reason,choice.word).arg(i+1);
             button->setAccessibleName(label);
             button->setToolTip(label+(roman_.isEmpty()?QString():"\nShift-click to remember this spelling locally"));
         }
         strip_->show();
         positionStrip();
+    }
+
+    void pageChoices(int direction){
+        if(choices_.size()<=3)return;
+        const int pages=(int(choices_.size())+2)/3;
+        offset_=3*((offset_/3+pages+direction)%pages);
+        showChoices();
     }
 
     void choose(int index,bool learn=false){
@@ -572,16 +642,18 @@ private:
         if(event->type()==QEvent::KeyPress && (!choices_.isEmpty()||!roman_.isEmpty())){
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier){
-                if(choices_.isEmpty())resetComposition();
-                else choose(0);
+                if(choices_.isEmpty()||keepOnTab_)resetComposition();
+                else choose(offset_);
                 return true;
             }
         }
         if(event->type()==QEvent::ShortcutOverride){
             auto* key=static_cast<QKeyEvent*>(event);
-            if(key->matches(QKeySequence::Undo)||key->matches(QKeySequence::Redo)||
+            if((key->modifiers()==Qt::AltModifier&&choices_.size()>3&&
+                (key->key()==Qt::Key_Right||key->key()==Qt::Key_Left))||
+               key->matches(QKeySequence::Undo)||key->matches(QKeySequence::Redo)||
                (key->key()==Qt::Key_E&&key->modifiers()==Qt::ControlModifier)||
-               (key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_0 && !roman_.isEmpty()) ||
+               (key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_0 && (!roman_.isEmpty()||!rawToken_.isEmpty())) ||
                (key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_M && mode_->currentIndex()==1 && !roman_.isEmpty()) ||
                (key->modifiers()==Qt::AltModifier && key->key()>=Qt::Key_1 && key->key()<=Qt::Key_3 && !choices_.isEmpty()) ||
                (key->key()==Qt::Key_Space && key->modifiers()==Qt::ControlModifier && mode_->currentIndex()>0) ||
@@ -619,12 +691,23 @@ private:
     }
     void inputMethodEvent(QInputMethodEvent* e) override {
         resetComposition();
+        nativePreedit_=!e->preeditString().isEmpty();
         QPlainTextEdit::inputMethodEvent(e);
         if(e->preeditString().isEmpty()&&!e->commitString().isEmpty())predict(true);
     }
     void keyPressEvent(QKeyEvent* e) override {
+        if(nativePreedit_){QPlainTextEdit::keyPressEvent(e);return;}
+        if(choices_.size()>3&&e->modifiers()==Qt::AltModifier&&
+           (e->key()==Qt::Key_Right||e->key()==Qt::Key_Left)){
+            pageChoices(e->key()==Qt::Key_Right?1:-1);
+            return;
+        }
         if(e->key()==Qt::Key_Shift||e->key()==Qt::Key_Alt||e->key()==Qt::Key_Control||
            e->key()==Qt::Key_Meta||e->key()==Qt::Key_AltGr)return;
+        if(e->modifiers()==Qt::AltModifier && e->key()==Qt::Key_0 && !rawToken_.isEmpty()){
+            keepLiteral();
+            return;
+        }
         if(e->modifiers()==Qt::AltModifier && e->key()==Qt::Key_0 && !roman_.isEmpty()){
             choices_={{roman_,"Roman"}};
             from_=start_;
@@ -658,12 +741,20 @@ private:
             return;
         }
         if(!choices_.isEmpty()&&e->modifiers()==Qt::AltModifier&&e->key()>=Qt::Key_1&&e->key()<=Qt::Key_3){
-            choose(e->key()-Qt::Key_1);
+            choose(offset_+e->key()-Qt::Key_1);
             return;
         }
         if(e->key()==Qt::Key_Escape){finish(false);return;}
         if((e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter) && e->modifiers()&Qt::ControlModifier){
             finish(true);return;
+        }
+        if(e->key()==Qt::Key_F7){
+            resetComposition();
+            if(mode_->currentIndex()>0){
+                returnMode_=mode_->currentIndex();
+                mode_->setCurrentIndex(0);
+            }else mode_->setCurrentIndex(returnMode_);
+            return;
         }
         if(e->key()==Qt::Key_F6){
             resetComposition();
@@ -673,10 +764,74 @@ private:
         if(mode_->currentIndex()>0 && !(e->modifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))){
             if(e->key()==Qt::Key_Backspace && !roman_.isEmpty()){
                 roman_.chop(1);
+                rawToken_.chop(1);
                 replaceWord();
                 return;
             }
+            // Edit committed Indic clusters as units. Active phonetic input
+            // above still removes one Roman keystroke at a time.
+            if(e->modifiers()==Qt::NoModifier&&!literal_&&!textCursor().hasSelection()&&
+               (e->key()==Qt::Key_Backspace||e->key()==Qt::Key_Delete)){
+                auto c=textCursor();
+                const auto block=c.block().text();
+                const int pos=c.positionInBlock();
+                QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme,block);
+                finder.setPosition(pos);
+                const bool back=e->key()==Qt::Key_Backspace;
+                const int start=back||!finder.isAtBoundary()?int(finder.toPreviousBoundary()):pos;
+                finder.setPosition(pos);
+                const int end=!back||!finder.isAtBoundary()?int(finder.toNextBoundary()):pos;
+                if(start>=0&&end>start+1&&typing::detectScript(block.mid(start,end-start))>=0){
+                    resetComposition();
+                    const int origin=c.block().position();
+                    c.setPosition(origin+start);
+                    c.setPosition(origin+end,QTextCursor::KeepAnchor);
+                    c.removeSelectedText();
+                    setTextCursor(c);
+                    return;
+                }
+            }
             const auto typed=e->text();
+            if(literal_&&typed.size()==1&&typed.front().unicode()>32&&typed.front().unicode()<127){
+                // Once protected, append directly rather than replacing the whole URL.
+                composing_=true;
+                insertPlainText(typed);
+                composing_=false;
+                rawToken_+=typed;
+                remember();
+                return;
+            }
+            if(e->key()==Qt::Key_Backspace&&literal_&&rawToken_.size()>1){
+                rawToken_.chop(1);
+                keepLiteral();
+                return;
+            }
+            const bool ascii=typed.size()==1&&typed.front().unicode()>32&&typed.front().unicode()<127;
+            if(ascii&&(literal_||typed.front().isLetterOrNumber()||QString("._+-@:/").contains(typed))){
+                if(rawToken_.isEmpty()){
+                    tokenStart_=textCursor().selectionStart();
+                    if(!roman_.isEmpty()){tokenStart_=start_;rawToken_=roman_;}
+                }
+                rawToken_+=typed;
+                const auto lower=rawToken_.toLower();
+                static const QRegularExpression domain(
+                    R"(^[a-z0-9][a-z0-9.-]*\.(?:com|org|net|edu|gov|co\.in|in|io|biz|info|studio)$)");
+                if(literal_||typed=="@"||lower=="mailto:"||domain.match(lower).hasMatch()||lower=="www."||lower=="https:"||lower=="http:"||
+                   (typed.front().isDigit()&&(rawToken_.front()=='+'||
+                    (rawToken_.front().isLetter()&&rawToken_.contains('-'))))||
+                   (typed.front().isDigit()&&rawToken_.size()>1&&rawToken_.at(rawToken_.size()-2).isLetter())||
+                   (typed.front().isLetter()&&rawToken_.size()>1&&rawToken_.at(rawToken_.size()-2).isDigit())){
+                    keepLiteral();
+                    return;
+                }
+                if(!typed.front().isLetter()&&!(nativeDigits_&&typed.front().isDigit())){
+                    composing_=true;
+                    insertPlainText(typed);
+                    composing_=false;
+                    roman_.clear();choices_.clear();strip_->hide();remember();
+                    return;
+                }
+            }else rawToken_.clear();
             if(typed.size()==1 && typed.front().unicode()<128 &&
                 (typed.front().isLetter()||(nativeDigits_&&typed.front().isDigit())||typed=="~"||typed=="|"||typed=="'")){
                 if(roman_.isEmpty())start_=textCursor().selectionStart();
@@ -718,8 +873,17 @@ public:
             b->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             b->setMinimumWidth(42);
             row->addWidget(b);
-            connect(b,&QPushButton::clicked,this,[this,i]{choose(i,QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier));});
+            connect(b,&QPushButton::clicked,this,[this,i]{choose(offset_+i,QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier));});
         }
+        more_=new QPushButton;
+        more_->setObjectName("moreSuggestions");
+        more_->setFocusPolicy(Qt::NoFocus);
+        more_->setFocusProxy(this);
+        more_->setAccessibleName("Next suggestions");
+        more_->setToolTip("More suggestions · Alt+Right or Alt+Left");
+        more_->setCursor(Qt::PointingHandCursor);
+        row->addWidget(more_);
+        connect(more_,&QPushButton::clicked,this,[this]{pageChoices(1);});
         setObjectName("canvasText");
         setAccessibleName("On-canvas text");
         setLineWrapMode(NoWrap);
@@ -938,8 +1102,8 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     if(hit)field->selectAll();
     auto hint=[this]{
         int id=typing_language_->currentIndex()-1;
-        QString example=id<0?"System keyboard":QString("Try %1 → %2").arg(scripts[id].example,convert(scripts[id].example,id));
-        if(id>=0)example+="   Alt+0  Keep Roman";
+        QString example=id<0?"System keyboard   F7  Resume phonetic input":QString("Try %1 → %2").arg(scripts[id].example,convert(scripts[id].example,id));
+        if(id>=0)example+="   Alt+0  Latin token   F7  Literal mode";
         if(id==0)example+="   Alt+M  Mayek AI reading";
         statusBar()->showMessage("Editing  ·  "+example+"   Ctrl+E  Tools   F6  Language   Ctrl+Enter  Done   Esc  Cancel");
     };

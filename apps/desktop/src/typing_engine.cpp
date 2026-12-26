@@ -307,6 +307,14 @@ static QString derivedWord(const Dictionary& d,QStringView key,int id){
     return {};
 }
 
+bool knownWord(int id,QStringView roman,QStringView displayed){
+    if(id<0||id>2||displayed.isEmpty())return false;
+    const auto& d=dictionary(id);
+    if(roman.isEmpty())return d.preferred.values().contains(displayed.toString());
+    const auto key=roman.toString().toLower();
+    return d.preferred.value(key)==displayed||derivedWord(d,key,id)==displayed;
+}
+
 QString convert(QStringView input,int id){
     const auto& d=dictionary(id);
     QString result;
@@ -427,7 +435,7 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
     if(!recent.isEmpty())context.prepend(recent);
     QList<Choice> output;
     auto add=[&](QString text,QString reason){
-        if(text.isEmpty()||text==displayed||output.size()>=3)return;
+        if(text.isEmpty()||text==displayed||output.size()>=9)return;
         for(auto& c:output)if(c.word==text)return;
         output.append(Choice{text,reason});
     };
@@ -461,6 +469,7 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
     std::stable_sort(matches.begin(),matches.end(),[](const Match& a,const Match& b){return a.rank<b.rank;});
     const auto reading=id==0&&!native?mayekReading(roman):QString();
     for(const auto& match:matches){
+        if(output.size()>=9)break;
         if(output.size()==2)add(reading,"Mayek AI");
         add(match.text,match.reason);
     }
@@ -515,6 +524,8 @@ bool checkEngine(){
             for(auto& key:e.followers)if(!dictionary(id).preferred.contains(key))return false;
         }
     }
+    if(!knownWord(0,u"mayek",u"ꯃꯌꯦꯛ")||!knownWord(1,u"bangla",u"বাংলা")||
+       !knownWord(2,u"hindi",u"हिन्दी")||knownWord(0,u"mei",u"ꯃꯩꯇꯩ"))return false;
     if(convert(u"bishnupur",0)!="ꯕꯤꯁ꯭ꯅꯨꯄꯨꯔ"||convert(u"upohar",1)!="উপহার"||convert(u"sabhi",2)!="सभी")return false;
     if(convert(u"mahan",2)!="महान" || convert(u"mahaan",2)!="महान" ||
        convert(u"bhalobashi",1)!="ভালোবাসি" ||
@@ -528,6 +539,9 @@ bool checkEngine(){
        !first(0,"mayke","ꯃꯌꯦꯛ")||!first(1,"bangl","বাংলা")||!first(2,"namas","नमस्ते"))return false;
     if(!first(2,"","स्वागत है","आप सभी का")||!first(1,"","ভালোবাসি","আমি বাংলা")||
        convert(u"chhapakhana",1)!="ছাপাখানা"||convert(u"nishulk",2)!="निःशुल्क")return false;
+    if(convert(u"thouramgi",0)!="ꯊꯧꯔꯝꯒꯤ"||convert(u"udbodhon",1)!="উদ্বোধন"||
+       convert(u"udghatan",2)!="उद्घाटन"||!first(0,"","ꯃꯇꯝ","ꯊꯧꯔꯝꯒꯤ")||
+       !first(1,"","অনুষ্ঠান","উদ্বোধন")||!first(2,"","समारोह","उद्घाटन"))return false;
     auto native=suggest(2,{},"नमसते",{});
     if(native.isEmpty()||native.front().word!="नमस्ते")return false;
     if(validateWords("test wrong",2).isEmpty()||validateWords("same घर\nsame राम",2).isEmpty())return false;
