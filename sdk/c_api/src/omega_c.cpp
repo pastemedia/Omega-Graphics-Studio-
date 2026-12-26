@@ -78,7 +78,7 @@ omega_status_t omega_doc_open_ogd(const char* path_utf8, omega_doc_t** out_doc) 
     if (!path_utf8 || !out_doc) {
         return set_err(OMEGA_STATUS_INVALID_ARGUMENT, "path and out_doc must be non-null");
     }
-    auto res = omega::formats::load_ogd(path_utf8);
+    auto res = omega::formats::load_ogd(std::filesystem::u8path(path_utf8));
     if (!res) return map_error(res.error());
     auto* handle = new omega_doc_t();
     handle->doc = std::move(res.value());
@@ -91,7 +91,7 @@ omega_status_t omega_doc_save_ogd(const omega_doc_t* doc, const char* path_utf8)
     if (!doc || !path_utf8) {
         return set_err(OMEGA_STATUS_INVALID_ARGUMENT, "doc and path must be non-null");
     }
-    auto res = omega::formats::save_ogd(doc->doc, path_utf8);
+    auto res = omega::formats::save_ogd(doc->doc, std::filesystem::u8path(path_utf8));
     if (!res) return map_error(res.error());
     g_last_error.clear();
     return OMEGA_STATUS_OK;

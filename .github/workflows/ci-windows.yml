@@ -3,7 +3,7 @@ name: CI Windows x64 (MSVC)
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/press-workspace]
   pull_request:
     branches: [main]
 
@@ -85,6 +85,16 @@ jobs:
 
       - name: Generate CycloneDX SBOM
         run: python installer/generate_sbom.py --output build/win-msvc-x64/sbom.cdx.json
+
+      - name: Verify isolated Windows distribution
+        shell: pwsh
+        run: ./installer/stage-windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Omega-Windows-x64-test
+          path: build/win-msvc-x64/portable
+          if-no-files-found: error
 
       - name: Save vcpkg binary cache
         if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'

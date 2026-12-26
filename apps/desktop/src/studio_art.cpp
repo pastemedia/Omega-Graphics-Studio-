@@ -132,6 +132,16 @@ void rhythm(Artwork& a) {
 }
 } // namespace
 
+doc::Document folio_master() {
+    Artwork art{doc::Document::create_from_physical("Folio master",
+        {1440,1080,PhysicalUnit::Pixels},144,144)};
+    art.layer("Folio panel");
+    art.box(1040,57,340,64,0x102535);
+    art.box(1040,57,9,64,0xff683d);
+    art.type("OMEGA     /     {page}   OF   {pages}",1064,97,23,0xfff4df);
+    return std::move(art.page);
+}
+
 doc::Document studio_art(int index) {
     Artwork art{doc::Document::create_from_physical(index ? "Frequency" : "Loktak",
         {1440,1080,PhysicalUnit::Pixels}, 144,144)};

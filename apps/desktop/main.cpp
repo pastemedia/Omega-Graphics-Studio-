@@ -31,7 +31,10 @@ int main(int argc, char** argv) {
             QStandardPaths::AppDataLocation)).toStdU16String());
 
     omega::settings::SettingsStore settings;
-    (void)settings.open(data_dir / "settings.sqlite");
+    if (!settings.open(data_dir / "settings.sqlite")) {
+        if (smoke_test) return 1;
+        QMessageBox::warning(nullptr, "Settings", "Cannot open your settings database. Changes to preferences may be lost.");
+    }
     (void)settings.seed_default_shortcuts();
 
     omega::recovery::SessionRecoveryManager recovery(data_dir / "recovery");

@@ -32,7 +32,8 @@ Result<void> SettingsStore::open(const std::filesystem::path& db_path) {
         std::error_code ec;
         std::filesystem::create_directories(db_path.parent_path(), ec);
     }
-    const int rc = sqlite3_open(db_path.string().c_str(), &db_);
+    const auto utf8 = db_path.u8string();
+    const int rc = sqlite3_open(reinterpret_cast<const char*>(utf8.c_str()), &db_);
     if (rc != SQLITE_OK) {
         const std::string msg = db_ ? sqlite3_errmsg(db_) : "sqlite3_open failed";
         close();

@@ -16,8 +16,9 @@ class Workspace final : public QTabWidget {
     void pages_dialog();
     bool book_test(const QString& file);
     void open_book();
-    bool publish(const QString& file, const std::vector<int>& order, int start, const QString& footer);
-    bool save_book(const QString& file, const std::vector<int>& order, int start, const QString& footer);
+    doc::Document compose_page(int index, int master, int scope, int position, int total, int start) const;
+    bool publish(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0, const QString& profile={});
+    bool save_book(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0);
 public:
     void add_project(doc::Document doc, std::filesystem::path path={}, bool recovered=false);
     Workspace(doc::Document doc, settings::SettingsStore& settings,

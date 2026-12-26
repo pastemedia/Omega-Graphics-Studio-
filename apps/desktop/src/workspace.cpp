@@ -4,6 +4,8 @@
 #include "omega/prepress/pdf_writer.hpp"
 #include <QApplication>
 #include <QDialog>
+#include <QStatusBar>
+#include "omega/formats/zip_container.hpp"
 #include <QSpinBox>
 #include <QCloseEvent>
 #include <QFileDialog>
@@ -88,6 +90,11 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
         copy.title+=" copy";
         add_project(std::move(copy),{},true);
     });
+    file->addAction("New transparent master",this,[this]{
+        const auto& base=page(currentIndex())->doc_;
+        add_project(doc::Document::create_from_physical("Master",base.physical_size,base.dpi_x,base.dpi_y));
+        page(currentIndex())->statusBar()->showMessage("Add artwork, then choose this tab as the master in Pages.",9000);
+    });
     file->addAction("Open editable book…",this,&Workspace::open_book);
     file->addAction("Pages and publishing…",this,&Workspace::pages_dialog);
     w->findChild<QToolBar*>("Studio")->addAction("Pages",this,&Workspace::pages_dialog);
@@ -150,6 +157,9 @@ void Workspace::close_tab(int i) {
     if(count()==1){close();return;}
     setCurrentIndex(i);
     auto* w=page(i);
+    if(w->property("masterScope").isValid() && QMessageBox::question(this,"Close master",
+        "Closing this tab disconnects the master from this workspace. Save the book first to keep the link. Close anyway?",
+        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
     if(!w->confirm_unsaved())return;
     (void)recovery_.end_session_clean(w->doc_.id);
     removeTab(i);
@@ -166,13 +176,37 @@ void Workspace::closeEvent(QCloseEvent* e) {
     e->accept();
 }
 
-bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer) {
+// Only extend an untransformed, solid, canvas-sized background rectangle.
+// Never scale type, crop a photograph or invent missing edge content.
+static void extend_background(doc::Document& d,const prepress::BleedMargins& bleed) {
+    if(d.root_layer_ids.empty())return;
+    auto& layer=d.layers.at(d.root_layer_ids.front());
+    const auto& t=layer.common.transform;
+    if(layer.common.kind!=doc::LayerKind::Vector||layer.vector.paths.empty()||
+       t.a!=1||t.d!=1||t.b||t.c||t.tx||t.ty||layer.vector_mask||layer.raster_mask)return;
+    auto& path=layer.vector.paths.front();
+    auto& a=path.segments;
+    if(!path.fill||path.fill->kind!=doc::PaintKind::Solid||path.stroke||a.size()!=5||
+       a[0].cmd!=doc::PathCmd::MoveTo||a[4].cmd!=doc::PathCmd::Close)return;
+    for(int i=1;i<=3;++i)if(a[size_t(i)].cmd!=doc::PathCmd::LineTo)return;
+    const double w=double(d.pixel_dimensions.width),h=double(d.pixel_dimensions.height);
+    if(a[0].x1||a[0].y1||a[1].x1!=w||a[1].y1||a[2].x1!=w||a[2].y1!=h||a[3].x1||a[3].y1!=h)return;
+    a[0].x1=a[3].x1=-bleed.left_mm*d.dpi_x/25.4;
+    a[1].x1=a[2].x1=w+bleed.right_mm*d.dpi_x/25.4;
+    a[0].y1=a[1].y1=-bleed.top_mm*d.dpi_y/25.4;
+    a[2].y1=a[3].y1=h+bleed.bottom_mm*d.dpi_y/25.4;
+}
+
+bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile) {
     try {
         QPDF book;
         book.emptyPDF();
+        std::map<std::string,std::vector<uint8_t>> press;
+        size_t remaining=256u*1024*1024;
         int number=start;
+        int position=0;
         for(int i:order) {
-            auto d=page(i)->doc_.snapshot();
+            auto d=compose_page(i,master,scope,++position,int(order.size()),start);
             if(start>0||!footer.isEmpty()){
                 doc::Layer label;
                 label.common.kind=doc::LayerKind::Text;
@@ -207,14 +241,27 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
                 d.layers.emplace(label.common.id,std::move(label));
             }
             prepress::PdfExportOptions options;
-            options.standard=prepress::PdfStandard::Pdf16;
+            options.standard=profile.isEmpty()?prepress::PdfStandard::Pdf16:prepress::PdfStandard::PdfX4;
+            options.output_profile=profile.toStdU16String();
+            if(!profile.isEmpty())extend_background(d,options.bleed);
             auto result=prepress::PdfXWriter::export_pdf_bytes(d,options);
             if(!result)return false;
             const auto& bytes=result.value().first;
+            if(!profile.isEmpty()){
+                if(bytes.size()>remaining||!prepress::PdfXWriter::validate_pdf_bytes(bytes).valid)return false;
+                remaining-=bytes.size();
+                auto key=QString("Page-%1.pdf").arg(position,3,10,QChar('0')).toStdString();
+                press.emplace(key,std::move(result.value().first));
+                continue;
+            }
             QPDF src;
             src.setImmediateCopyFrom(true);
             src.processMemoryFile("page",reinterpret_cast<const char*>(bytes.data()),bytes.size());
             book.addPage(src.getAllPages().at(0),false);
+        }
+        if(!profile.isEmpty()){
+            auto zip=formats::build_zip_bytes(press);
+            return zip&&formats::atomic_write_file(file.toStdU16String(),zip.value()).ok();
         }
         QPDFWriter writer(book);
         writer.setMinimumPDFVersion("1.6");
@@ -237,22 +284,29 @@ bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
     if(count()!=3 || first->doc_.root_layer_ids.size()!=0)return false;
     setCurrentIndex(1);
     auto name=QString::fromStdU16String((sandbox/"book.pdf").u16string());
+    auto original=first->doc_.snapshot();
+    first->doc_=folio_master();
     if(!book_test(QString::fromStdU16String((sandbox/"project.ogbook").u16string())))return false;
     auto samples=qEnvironmentVariable("OMEGA_SUITE_SAMPLES");
     if(!samples.isEmpty()){
         auto example=samples+"/Studio.ogbook";
         auto proof=samples+"/Studio.pdf";
-        if(QFileInfo::exists(example)||QFileInfo::exists(proof)||!save_book(example,{1,2},1,"OMEGA")||
-           !publish(proof,{1,2},1,"OMEGA"))return false;
+        if(QFileInfo::exists(example)||QFileInfo::exists(proof)||!save_book(example,{1,2},0,"",0)||
+           !publish(proof,{1,2},0,"",0))return false;
+        auto profile=qEnvironmentVariable("OMEGA_PRESS_PROFILE");
+        if(!profile.isEmpty()&&(QFileInfo::exists(samples+"/Press.zip")||
+           !publish(samples+"/Press.zip",{1,2},0,"",0,0,profile)))return false;
+        setTabText(0,"Folio master");
         QTimer::singleShot(0,this,[&]{
             if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
                 auto* list=d->findChild<QListWidget*>();list->item(0)->setCheckState(Qt::Unchecked);
-                d->findChild<QLineEdit*>()->setText("OMEGA");d->findChild<QSpinBox*>()->setValue(1);
+                d->findChild<QComboBox*>("master")->setCurrentIndex(1);
                 d->grab().save(samples+"/Pages.png");d->reject();
             }
         });
         pages_dialog();
     }
+    first->doc_=std::move(original);
     if(!publish(name,{0,1,2},1,"Proof"))return false;
     QFile file(name);
     if(!file.open(QIODevice::ReadOnly))return false;

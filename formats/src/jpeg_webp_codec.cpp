@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "path_text.hpp"
 #include "omega/formats/jpeg_webp_codec.hpp"
 
 #include "omega/formats/zip_container.hpp"
@@ -28,16 +29,16 @@ namespace {
 [[maybe_unused]] Result<std::vector<uint8_t>> read_all_bytes(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        return Error{ErrorCode::IoError, "Failed to open image file: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open image file: " + path_text(path)};
     }
     const auto sz = in.tellg();
     if (sz <= 0) {
-        return Error{ErrorCode::ParseError, "Image file is empty: " + path.string()};
+        return Error{ErrorCode::ParseError, "Image file is empty: " + path_text(path)};
     }
     in.seekg(0, std::ios::beg);
     std::vector<uint8_t> buf(static_cast<std::size_t>(sz));
     if (!in.read(reinterpret_cast<char*>(buf.data()), sz)) {
-        return Error{ErrorCode::IoError, "Failed to read image file: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to read image file: " + path_text(path)};
     }
     return buf;
 }

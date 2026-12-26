@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "path_text.hpp"
 #include "omega/formats/png_codec.hpp"
 
 #include <png.h>
@@ -121,7 +122,7 @@ Result<void> write_png_rgba(const std::filesystem::path& path,
     }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) {
-        return Error{ErrorCode::IoError, "Failed to open PNG output path: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open PNG output path: " + path_text(path)};
     }
     out.write(reinterpret_cast<const char*>(encoded.value().data()),
               static_cast<std::streamsize>(encoded.value().size()));
@@ -133,9 +134,13 @@ Result<void> write_png_rgba(const std::filesystem::path& path,
 }
 
 Result<render::RenderSurface> read_png_rgba(const std::filesystem::path& path) {
-    FILE* fp = std::fopen(path.string().c_str(), "rb");
+#ifdef _WIN32
+    FILE* fp = _wfopen(path.c_str(), L"rb");
+#else
+    FILE* fp = std::fopen(path.c_str(), "rb");
+#endif
     if (!fp) {
-        return Error{ErrorCode::IoError, "Failed to open PNG file: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open PNG file: " + path_text(path)};
     }
 
     png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "path_text.hpp"
 #include "omega/formats/ogd_format.hpp"
 
 #include "omega/compositor/compositor.hpp"
@@ -349,7 +350,7 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                                const ZipSecurityLimits& limits) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        return Error{ErrorCode::IoError, "Failed to open .ogd archive: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open .ogd archive: " + path_text(path)};
     }
     const auto sz = in.tellg();
     if (sz <= 0) {

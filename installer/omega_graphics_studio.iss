@@ -9,7 +9,7 @@
 #define AppURL "https://github.com/pastemedia/Omega-Graphics-Studio-"
 #define AppExeName "omega-desktop.exe"
 #ifndef DistDir
-  #define DistDir "..\build\win-msvc-x64\Release"
+  #define DistDir "..\build\win-msvc-x64\portable"
 #endif
 
 [Setup]
@@ -57,7 +57,7 @@ Source: "{#DistDir}\imageformats\*"; DestDir: "{app}\imageformats"; Flags: ignor
 ; Governance, license, and SBOM artifacts (mandatory GPL-3.0-or-later compliance)
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\NOTICE.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "..\build\sbom.cdx.json"; DestDir: "{app}\licenses"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#DistDir}\sbom.cdx.json"; DestDir: "{app}\licenses"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
