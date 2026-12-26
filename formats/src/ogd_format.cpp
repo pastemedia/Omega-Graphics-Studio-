@@ -202,6 +202,13 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
             tj["tracking_em"] = layer.text.tracking_em;
             tj["leading_multiplier"] = layer.text.leading_multiplier;
             tj["path_start_offset"] = layer.text.path_start_offset;
+            if (layer.text.guide_path) {
+                JsonValue::Array segments;
+                for (const auto& s : layer.text.guide_path->segments) {
+                    segments.emplace_back(JsonValue::Array{int(s.cmd),s.x1,s.y1,s.x2,s.y2,s.x3,s.y3});
+                }
+                tj["guide_path"] = std::move(segments);
+            }
             JsonValue ff = JsonValue::make_array();
             for (const auto& f : layer.text.fallback_fonts) {
                 ff.as_array().push_back(f);
@@ -567,6 +574,20 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                             if (const auto* cg = tj.find("column_gap_px")) layer.text.column_gap_px = cg->as_number(16.0);
                             if (const auto* tr = tj.find("tracking_em")) layer.text.tracking_em = tr->as_number(0.0);
                             if (const auto* ld = tj.find("leading_multiplier")) layer.text.leading_multiplier = ld->as_number(1.25);
+                            if (const auto* guide = tj.find("guide_path"); guide && guide->is_array()) {
+                                doc::VectorPath path_data;
+                                for (const auto& segment : guide->as_array()) {
+                                    if (!segment.is_array() || segment.as_array().size()!=7)
+                                        return Error{ErrorCode::InvalidArgument,"Invalid text guide segment"};
+                                    const auto& v = segment.as_array();
+                                    auto command = v[0].as_int64(-1);
+                                    if (command<0 || command>int(doc::PathCmd::Close))
+                                        return Error{ErrorCode::InvalidArgument,"Invalid text guide command"};
+                                    path_data.segments.push_back({doc::PathCmd(command),v[1].as_number(),v[2].as_number(),
+                                        v[3].as_number(),v[4].as_number(),v[5].as_number(),v[6].as_number()});
+                                }
+                                layer.text.guide_path = std::move(path_data);
+                            }
                             if (const auto* po = tj.find("path_start_offset")) layer.text.path_start_offset = po->as_number(0.0);
                             if (const auto* ff = tj.find("fallback_fonts"); ff && ff->is_array()) {
                                 for (const auto& f : ff->as_array()) {

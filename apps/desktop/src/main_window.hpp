@@ -12,6 +12,7 @@
 #include <QComboBox>
 #include <QDockWidget>
 #include <QLabel>
+#include <QVBoxLayout>
 #include <QLineEdit>
 #include <QToolButton>
 #include <QListWidget>
@@ -40,6 +41,10 @@ private:
     std::function<bool(const std::filesystem::path&)> path_busy_;
     void build_menus_and_bars();
     void build_production();
+    void build_effects(QVBoxLayout* layout);
+    void effect_dialog(std::string key,std::optional<Uuid> id={});
+    void layout_dialog();
+    bool studio_tests();
     void build_context();
     void update_context();
     void repeat_dialog();

@@ -176,6 +176,15 @@ int main() {
             if (std::abs(pg.rotation_rad) > 0.05) saw_angle = true;
         }
         OMEGA_CHECK(saw_angle);
+        auto overset = typo::TextLayoutEngine::layout("No room", ch, para,
+            doc::TextLayoutMode::OnPath, 0, 0, &arc, 10000, shaper, fallback);
+        OMEGA_CHECK(overset && overset.value().has_overflow && overset.value().glyphs.empty());
+        auto oneLine = typo::TextLayoutEngine::layout("Single",ch,para,
+            doc::TextLayoutMode::Frame, 200, 21, nullptr, 0, shaper, fallback);
+        OMEGA_CHECK(oneLine && !oneLine.value().has_overflow);
+        auto tooWide = typo::TextLayoutEngine::layout("Overflow",ch,para,
+            doc::TextLayoutMode::Frame, 10, 40, nullptr, 0, shaper, fallback);
+        OMEGA_CHECK(tooWide && tooWide.value().has_overflow);
     }
 
     // 5. IME composition state (preedit / preview / commit / cancel)

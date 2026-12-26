@@ -106,6 +106,10 @@ public:
     [[nodiscard]] static std::vector<Rect2d> selection_rects_for_range(
         const LaidOutText& laid_out, std::size_t start_byte, std::size_t end_byte);
 
+    static Result<LaidOutText> layout_payload(const doc::TextPayload& text, TextShaper& shaper,
+                                              FontFallbackChain fonts);
+    static std::vector<doc::VectorPath> outlines(const LaidOutText& laid, doc::ColorRgba color);
+
     // Non-destructive conversion: creates a new Vector layer containing transformed glyph outlines
     // and commits it in a single undoable TransactionCommand (optionally hiding the source layer).
     static Result<Uuid> convert_text_layer_to_outlines(

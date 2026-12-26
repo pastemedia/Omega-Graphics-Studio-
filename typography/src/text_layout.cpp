@@ -87,17 +87,16 @@ bool sample_arc_length(const std::vector<PolyPoint>& pts, double s, double& out_
         return false;
     }
     const double clamped_s = std::clamp(s, 0.0, pts.back().s);
-    for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
-        if (clamped_s <= pts[i + 1].s || i + 2 == pts.size()) {
-            const double seg_len = std::max(1e-6, pts[i + 1].s - pts[i].s);
-            const double t = std::clamp((clamped_s - pts[i].s) / seg_len, 0.0, 1.0);
-            out_x = pts[i].x + t * (pts[i + 1].x - pts[i].x);
-            out_y = pts[i].y + t * (pts[i + 1].y - pts[i].y);
-            out_angle = std::atan2(pts[i + 1].y - pts[i].y, pts[i + 1].x - pts[i].x);
-            return true;
-        }
-    }
-    return false;
+    const auto end = std::lower_bound(pts.begin()+1,pts.end(),clamped_s,
+        [](const PolyPoint& point,double value){return point.s<value;});
+    if(end==pts.end())return false;
+    const auto& start=*(end-1);
+    const double length=std::max(1e-6,end->s-start.s);
+    const double t=std::clamp((clamped_s-start.s)/length,0.,1.);
+    out_x=std::lerp(start.x,end->x,t);
+    out_y=std::lerp(start.y,end->y,t);
+    out_angle=std::atan2(end->y-start.y,end->x-start.x);
+    return true;
 }
 
 doc::VectorPath transform_path(const doc::VectorPath& src, const Transform2d& xf) {
@@ -310,7 +309,13 @@ Result<LaidOutText> TextLayoutEngine::layout(std::string_view utf8_text, const C
         for (const auto& para_atoms : paragraphs) {
             for (const auto& atom : para_atoms) {
                 double px = 0.0, py = 0.0, angle = 0.0;
+                if (poly.size()<2 || pen+atom.advance>poly.back().s) {
+                    result.has_overflow = true;
+                    break;
+                }
                 if (sample_arc_length(poly, pen + atom.advance * 0.5, px, py, angle)) {
+                    px -= std::cos(angle)*atom.advance*.5;
+                    py -= std::sin(angle)*atom.advance*.5;
                     PositionedGlyph pg;
                     pg.glyph = atom.glyph;
                     pg.font_path = atom.font_path;
@@ -343,7 +348,9 @@ Result<LaidOutText> TextLayoutEngine::layout(std::string_view utf8_text, const C
         double baseline_y = 0.0;
 
         auto emit_line = [&](std::vector<InlineGlyphAtom>& line_atoms, bool is_last_line_of_para) {
-            // Trim trailing spaces width for alignment
+            // Exclude trailing word separators from frame alignment and overflow checks.
+            if (mode==doc::TextLayoutMode::Frame)
+                while(!line_atoms.empty() && line_atoms.back().is_space)line_atoms.pop_back();
             double line_w = 0.0;
             std::size_t space_count = 0;
             for (const auto& a : line_atoms) {
@@ -351,6 +358,9 @@ Result<LaidOutText> TextLayoutEngine::layout(std::string_view utf8_text, const C
                 if (a.is_space) ++space_count;
             }
 
+            if (mode == doc::TextLayoutMode::Frame &&
+                ((frame_h>0 && baseline_y>frame_h) || line_w>col_width))
+                result.has_overflow = true;
             const double col_origin_x =
                 (std::isfinite(col_width) && col_idx > 0)
                     ? (static_cast<double>(col_idx) * (col_width + col_gap))
@@ -404,8 +414,6 @@ Result<LaidOutText> TextLayoutEngine::layout(std::string_view utf8_text, const C
                 if (col_idx + 1 < col_count) {
                     ++col_idx;
                     baseline_y = 0.0;
-                } else {
-                    result.has_overflow = true;
                 }
             }
         };
@@ -595,6 +603,47 @@ std::vector<Rect2d> TextLayoutEngine::selection_rects_for_range(const LaidOutTex
     return rects;
 }
 
+Result<LaidOutText> TextLayoutEngine::layout_payload(const doc::TextPayload& text, TextShaper& shaper,
+                                                      FontFallbackChain fallback) {
+    CharacterStyle ch;
+    ch.font_path = text.font_path;
+    ch.font_size_px = text.font_size_px;
+    ch.tracking_em = text.tracking_em;
+    ch.leading_multiplier = text.leading_multiplier;
+    ch.fill_color = text.fill_color;
+
+    ParagraphStyle para;
+    para.align = text.align;
+    para.column_count = text.column_count;
+    para.column_gap_px = text.column_gap_px;
+
+    for (const auto& f : text.fallback_fonts) {
+        fallback.add_font(f);
+    }
+
+    return layout(text.text_utf8, ch, para, text.layout_mode, text.frame_width,
+                       text.frame_height,
+                       text.guide_path ? &(*text.guide_path) : nullptr,
+                       text.path_start_offset, shaper, fallback);
+}
+
+std::vector<doc::VectorPath> TextLayoutEngine::outlines(const LaidOutText& laid, doc::ColorRgba color) {
+    std::vector<doc::VectorPath> paths;
+    for (const auto& pg : laid.glyphs) {
+        if (pg.glyph.outline.segments.empty()) continue;
+        Transform2d gx = Transform2d::translate(pg.glyph.x_offset, -pg.glyph.y_offset);
+        if (std::abs(pg.rotation_rad) > 1e-6) {
+            gx = gx.compose(Transform2d::rotate(pg.rotation_rad));
+        }
+        gx = gx.compose(Transform2d::translate(pg.x, pg.y));
+        doc::VectorPath vp = transform_path(pg.glyph.outline, gx);
+        vp.fill = doc::FillStyle{color, doc::FillRule::NonZero};
+        paths.push_back(std::move(vp));
+    }
+
+    return paths;
+}
+
 Result<Uuid> TextLayoutEngine::convert_text_layer_to_outlines(
     doc::Document& doc, history::CommandDispatcher& dispatcher, Uuid text_layer_id,
     TextShaper& shaper, const FontFallbackChain& fallback, bool hide_source_text) {
@@ -606,27 +655,7 @@ Result<Uuid> TextLayoutEngine::convert_text_layer_to_outlines(
         return Error{ErrorCode::InvalidArgument, "Layer is not a Text layer"};
     }
 
-    CharacterStyle ch;
-    ch.font_path = src->text.font_path;
-    ch.font_size_px = src->text.font_size_px;
-    ch.tracking_em = src->text.tracking_em;
-    ch.leading_multiplier = src->text.leading_multiplier;
-    ch.fill_color = src->text.fill_color;
-
-    ParagraphStyle para;
-    para.align = src->text.align;
-    para.column_count = src->text.column_count;
-    para.column_gap_px = src->text.column_gap_px;
-
-    FontFallbackChain effective_fallback = fallback;
-    for (const auto& f : src->text.fallback_fonts) {
-        effective_fallback.add_font(f);
-    }
-
-    auto laid = layout(src->text.text_utf8, ch, para, src->text.layout_mode, src->text.frame_width,
-                       src->text.frame_height,
-                       src->text.guide_path ? &(*src->text.guide_path) : nullptr,
-                       src->text.path_start_offset, shaper, effective_fallback);
+    auto laid = layout_payload(src->text,shaper,fallback);
     if (!laid) {
         return laid.error();
     }
@@ -639,17 +668,7 @@ Result<Uuid> TextLayoutEngine::convert_text_layer_to_outlines(
     outline_layer.common.transform =
         Transform2d::translate(src->text.origin_x, src->text.origin_y).compose(src->common.transform);
 
-    for (const auto& pg : laid.value().glyphs) {
-        if (pg.glyph.outline.segments.empty()) continue;
-        Transform2d gx = Transform2d::translate(pg.glyph.x_offset, -pg.glyph.y_offset);
-        if (std::abs(pg.rotation_rad) > 1e-6) {
-            gx = gx.compose(Transform2d::rotate(pg.rotation_rad));
-        }
-        gx = gx.compose(Transform2d::translate(pg.x, pg.y));
-        doc::VectorPath vp = transform_path(pg.glyph.outline, gx);
-        vp.fill = doc::FillStyle{src->text.fill_color, doc::FillRule::NonZero};
-        outline_layer.vector.paths.push_back(std::move(vp));
-    }
+    outline_layer.vector.paths = outlines(laid.value(),src->text.fill_color);
 
     const Uuid new_id = outline_layer.common.id;
     std::vector<std::unique_ptr<cmd::ICommand>> steps;

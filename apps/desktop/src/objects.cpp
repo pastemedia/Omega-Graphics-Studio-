@@ -337,7 +337,7 @@ void MainWindow::build_context(){
             edit_type({},id);
         else statusBar()->showMessage("Select a text layer first",4000);
     });
-    context_->addAction("Columns…",this,[this]{generate_layout(6);});
+    context_->addAction("Layout…",this,&MainWindow::layout_dialog);
     section("type");
     auto* guide=new QLabel;
     guide->setStyleSheet("padding:0 10px; color:#9994d9;");

@@ -13,6 +13,7 @@
 #include "omega/prepress/pdf_writer.hpp"
 #include "omega/render/software_backend.hpp"
 #include "omega/typography/text_shaper.hpp"
+#include "omega/typography/text_layout.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -47,10 +48,10 @@ std::string hex_rgb(doc::ColorRgba c) {
     return std::string(buf);
 }
 
-void write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc::Layer& layer,
+Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc::Layer& layer,
                      typo::TextShaper& shaper, bool outline_text, std::size_t& grad_idx) {
     if (!layer.common.visible || layer.common.opacity <= 0.0f) {
-        return;
+        return {};
     }
     const Transform2d& t = layer.common.transform;
     os << "  <g opacity=\"" << layer.common.opacity << "\" transform=\"matrix(" << t.a << " "
@@ -60,7 +61,7 @@ void write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc
     case doc::LayerKind::Group:
         for (const auto& cid : layer.group.child_ids) {
             if (const auto* child = doc.find_layer(cid)) {
-                write_svg_layer(os, doc, *child, shaper, outline_text, grad_idx);
+                if(auto r=write_svg_layer(os, doc, *child, shaper, outline_text, grad_idx);!r)return r;
             }
         }
         break;
@@ -74,28 +75,16 @@ void write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc
         os << svg_path_fragment(layer.vector.paths,grad_idx);
         break;
     case doc::LayerKind::Text:
-        if (outline_text) {
-            if (auto shaped = shaper.shape(layer.text.text_utf8, layer.text.font_path,
-                                           layer.text.font_size_px, true)) {
-                double pen_x = layer.text.origin_x;
-                for (const auto& g : shaped.value().glyphs) {
-                    if (!g.outline.segments.empty()) {
-                        os << "    <g transform=\"translate(" << pen_x << " " << layer.text.origin_y
-                           << ")\"><path d=\"";
-                        for (std::size_t i = 0; i < g.outline.segments.size(); ++i) {
-                            if (i > 0) os << ' ';
-                            const auto& s = g.outline.segments[i];
-                            if (s.cmd == doc::PathCmd::MoveTo) os << "M " << s.x1 << ' ' << s.y1;
-                            else if (s.cmd == doc::PathCmd::LineTo) os << "L " << s.x1 << ' ' << s.y1;
-                            else if (s.cmd == doc::PathCmd::CubicTo)
-                                os << "C " << s.x1 << ' ' << s.y1 << ' ' << s.x2 << ' ' << s.y2
-                                   << ' ' << s.x3 << ' ' << s.y3;
-                            else os << 'Z';
-                        }
-                        os << "\" fill=\"" << hex_rgb(layer.text.fill_color) << "\"/></g>\n";
-                    }
-                    pen_x += static_cast<double>(g.x_advance);
-                }
+        if (outline_text || layer.text.layout_mode!=doc::TextLayoutMode::Point ||
+            layer.text.align!=doc::TextAlign::Left || layer.text.tracking_em!=0 ||
+            layer.text.text_utf8.find('\n')!=std::string::npos) {
+            auto laid = typo::TextLayoutEngine::layout_payload(layer.text,shaper,
+                typo::FontFallbackChain::system_default());
+            if (!laid) return laid.error();
+            {
+                auto paths = typo::TextLayoutEngine::outlines(laid.value(),layer.text.fill_color);
+                os << "    <g transform=\"translate(" << layer.text.origin_x << " " << layer.text.origin_y
+                   << ")\">\n" << svg_path_fragment(paths,grad_idx) << "    </g>\n";
             }
         } else {
             os << "    <text x=\"" << layer.text.origin_x << "\" y=\"" << layer.text.origin_y
@@ -112,6 +101,7 @@ void write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc
     }
 
     os << "  </g>\n";
+    return {};
 }
 
 } // namespace
@@ -143,7 +133,7 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
         std::size_t grad_idx=0;
         for (const auto& rid : doc.root_layer_ids) {
             if (const auto* layer = doc.find_layer(rid)) {
-                write_svg_layer(os, doc, *layer, shaper, options.outline_text_in_svg, grad_idx);
+                if(auto r=write_svg_layer(os, doc, *layer, shaper, options.outline_text_in_svg, grad_idx);!r)return r;
             }
         }
         os << "</svg>\n";

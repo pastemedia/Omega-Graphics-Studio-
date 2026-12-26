@@ -568,7 +568,7 @@ void MainWindow::build_docks() {
     ll->addLayout(blend_row);
 
     layers_list_ = new QListWidget(lw);
-    layers_list_->setToolTip("Tick to show or hide · Double-click text to edit · F2 to rename");
+    layers_list_->setToolTip("Tick to show or hide · Double-click text or an effect to edit · F2 to rename");
     ll->addWidget(layers_list_);
     connect(layers_list_,&QListWidget::itemChanged,this,[this](QListWidgetItem* item){
         if(syncing_layers_ui_) return;
@@ -581,7 +581,10 @@ void MainWindow::build_docks() {
     });
     connect(layers_list_,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
         auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
-        if(id) edit_type({},id);
+        if(!id)return;
+        const auto* l=doc_.find_layer(*id);
+        if(l&&l->common.kind==doc::LayerKind::Adjustment)effect_dialog(l->adjustment.filter_id,id);
+        else edit_type({},id);
     });
 
     auto* btn_row = new QHBoxLayout();
@@ -706,37 +709,11 @@ void MainWindow::build_docks() {
     });
 
     connect(opacity_slider_,&QSlider::sliderReleased,this,&MainWindow::refresh_panels);
-    // 4. Adjustments Dock (1-click non-destructive layers)
+    // Editable adjustments
     adjustments_dock_ = new QDockWidget("Adjustments", this);
     auto* adj_w = new QWidget(adjustments_dock_);
     auto* adj_l = new QVBoxLayout(adj_w);
-    auto add_adj_btn = [&](const char* label, const char* filter_id, JsonValue params) {
-        auto* b = new QPushButton(label, adj_w);
-        adj_l->addWidget(b);
-        connect(b, &QPushButton::clicked, this, [this, label, filter_id, params] {
-            doc::Layer al;
-            al.common.name = label;
-            al.common.kind = doc::LayerKind::Adjustment;
-            al.adjustment.filter_id = filter_id;
-            al.adjustment.parameters = params;
-            canvas_->set_selected_layer(al.common.id);
-            (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(al)));
-            refresh_panels();
-            canvas_->update();
-        });
-    };
-    JsonValue bc = JsonValue::make_object();
-    bc["brightness"] = 0.08;
-    bc["contrast"] = 0.15;
-    add_adj_btn("Brightness / Contrast", "brightness_contrast", bc);
-    JsonValue ex = JsonValue::make_object();
-    ex["stops"] = 0.35;
-    add_adj_btn("Exposure (+0.35 EV)", "exposure", ex);
-    JsonValue hs = JsonValue::make_object();
-    hs["saturation"] = 0.25;
-    add_adj_btn("Hue / Saturation", "hue_saturation", hs);
-    add_adj_btn("Levels", "levels", JsonValue::make_object());
-    add_adj_btn("Invert", "invert", JsonValue::make_object());
+    build_effects(adj_l);
     adj_l->addStretch();
     adjustments_dock_->setWidget(adj_w);
     addDockWidget(Qt::RightDockWidgetArea, adjustments_dock_);
@@ -1445,6 +1422,16 @@ bool MainWindow::on_save_ogd() {
 }
 
 void MainWindow::on_export(const std::string& ext) {
+    if(ext=="svg"){
+        for(const auto& [id,layer]:doc_.layers){
+            if(layer.common.visible && layer.common.kind==doc::LayerKind::Adjustment){
+                if(QMessageBox::question(this,"Export vector artwork",
+                    "SVG omits adjustment layers. Use PNG or PDF to keep the effects. Continue with SVG?",
+                    QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+                break;
+            }
+        }
+    }
     const bool pdf = ext == "pdf" || ext == "pdfx1a";
     formats::ExportOptions opts;
     if (pdf) {
@@ -1474,7 +1461,7 @@ void MainWindow::on_export(const std::string& ext) {
 
 bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     start_art(0);
-    if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests()) return false;
+    if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests()) return false;
     if (height()>1000 || width()>1540) return false;
     const auto type_id = *canvas_->selected_layer();
     save_asset();

@@ -2,13 +2,23 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Type and effects
+
+**Text layout** is available from Create and the Text toolbar. Select a text layer, open Layout, and choose point text, a column frame, an arch or a wave. For a custom baseline, select a text layer and a single-path vector together, then open Create → Text layout. The vector stays on the page as a separate layer. Hide it if you only want the lettering. The text stores a copy of the guide. Changes to the source vector do not update it automatically.
+
+Use Start to move lettering along a path and Bend to change the direction of an arch or wave. The dialog warns when the text exceeds the frame or path. Adjust the dimensions, offset or type size to enable Apply. Save the editable project in OGD. SVG exports curved, framed, tracked and multiline text as vector outlines. Earlier builds cannot restore the new guide data.
+
+**Effects** adds an adjustment layer above the existing artwork. Drag the comparison slider to see the page before and after your changes. Apply commits one undo step. Cancel leaves the document unchanged. Double-click an adjustment in Layers to revise the settings. Strength controls layer opacity. Reorder the layer to change which artwork sits below it.
+
+The editor includes brightness and contrast, exposure, hue and saturation, levels, a three-control tone curve, black and white, sepia, posterize, threshold, invert and Develop grade. Use PNG for a flattened digital image or PDF for a proof that includes adjustments. SVG omits adjustment layers and raster images. Previews are scaled and may differ at full resolution.
+
 ## Studio controls
 
 Choose a tool from the active tool button above the canvas. Its four menus include all 32 tools. The controls next to the button change with the tool. Ctrl+K also finds tools and commands by name.
 
 - **Move (V)** — Arrange centres the selection, moves it to page edges, flips it or rotates it by a quarter turn. Repeat grid creates independent copies with a shared spacing value in pixels. The first cell is the original. The diagram shows where copies will land, including anything outside the page. Use unlocked layers without grouping or clipping. The grid limit is 200 layers including originals. Undo removes the copies together.
 - **Shape (U)** — Choose a shape, set the stroke width and choose fill and stroke colours. Stars and polygons accept 3–100 points. Hold Shift for equal width and height while drawing shapes or rectangular and elliptical selections.
-- **Text (T)** — Select a text layer to edit its size, tracking and leading in the toolbar. Edit text opens the wording and font dialog. Columns sets up a text frame.
+- **Text (T)** — Select a text layer to edit its size, tracking and leading in the toolbar. Edit text opens the wording and font dialog. Layout sets up frames and curved text.
 - **Paint** — Adjust size with the bracket keys. Use the hardness and opacity controls for brushes and local retouching. The selection toolbar includes feather, expand, contract and mask commands.
 - **Layers** — Filter by layer name or type, such as “text” or “vector”. Filtering preserves selected layers. Check the hidden selection count before transforming or deleting. In short windows the Photo workspace collapses Properties and History to leave more room for layers. Use Window → Panels to reopen them.
 - **Colour palettes** — Open the menu beside the palette name to extract six swatches from a small rendered preview. The colours are approximate. A design with fewer than six sampled colours repeats its first colour. Right-click a swatch to edit a custom copy. Save palette as stores it locally for use in other tabs. Switch tabs to refresh the list.

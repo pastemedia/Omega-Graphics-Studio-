@@ -59,6 +59,7 @@ void MainWindow::build_production(){
         if(path.endsWith(".psd",Qt::CaseInsensitive))load(formats::import_psd(path.toStdU16String()));
         else load(formats::import_ora(path.toStdU16String()));
     });
+    action("Text layout…",[this]{layout_dialog();});
     action("Gradient fill…",[this]{gradient_dialog();});
     m->addSeparator();
     QStringList labels={"Table grid","Carton wrap & folds","Rosette","QR code","EAN-13 barcode","Extract English text (OCR)","Text columns"};
@@ -414,6 +415,84 @@ bool MainWindow::pro_tests(){
     QFile proof(svg);
     if(!proof.open(QIODevice::ReadOnly)||!proof.readAll().contains("<radialGradient"))return false;
     doc_=std::move(orig);undo_.reset(doc_.id);saved_revision_=rev;
+    canvas_->set_selected_layer(selected);refresh_panels();return true;
+}
+}
+
+namespace omega::ui {
+bool MainWindow::studio_tests(){
+    const auto selected=canvas_->selected_layer();
+    auto saved=doc_.snapshot();
+    auto rev=saved_revision_;
+    auto capture=[](QDialog* dialog,const char* name){
+        auto file=qEnvironmentVariable(name);
+        if(!file.isEmpty()&&!QFileInfo::exists(file))dialog->grab().save(file);
+    };
+    auto dialog=[](){return qobject_cast<QDialog*>(QApplication::activeModalWidget());};
+    QTimer::singleShot(0,this,[&]{if(auto* d=dialog())d->reject();});
+    effect_dialog("posterize");
+    if(doc_.revision!=saved.revision)return false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=dialog()){
+            d->findChild<QDoubleSpinBox*>("shadow")->setValue(.1);
+            d->findChild<QSlider*>()->setValue(40);
+            QTimer::singleShot(175,d,[&,d]{capture(d,"OMEGA_EFFECT_CAPTURE");d->accept();});
+        }
+    });
+    effect_dialog("curves");
+    const auto effect=doc_.root_layer_ids.back();
+    if(doc_.layers.at(effect).adjustment.filter_id!="curves")return false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=dialog()){d->findChild<QDoubleSpinBox*>("strength")->setValue(75);d->accept();}
+    });
+    effect_dialog("curves",effect);
+    if(doc_.layers.at(effect).common.opacity!=.75f||!undo_.undo(doc_)||
+       doc_.layers.at(effect).common.opacity!=1||!undo_.redo(doc_))return false;
+    auto title=std::find_if(doc_.root_layer_ids.begin(),doc_.root_layer_ids.end(),
+        [this](auto uid){return doc_.layers.at(uid).text.text_utf8=="LOKTAK";});
+    if(title==doc_.root_layer_ids.end())return false;
+    auto type=*title;
+    if(doc_.layers.at(type).common.kind!=doc::LayerKind::Text)return false;
+    canvas_->set_selected_layer(type);
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=dialog()){
+            d->findChild<QComboBox*>("layoutMode")->setCurrentIndex(2);
+            d->findChild<QDoubleSpinBox*>("width")->setValue(770);
+            d->findChild<QDoubleSpinBox*>("rise")->setValue(-86);
+            d->findChild<QDoubleSpinBox*>("offset")->setValue(12);
+            QTimer::singleShot(200,d,[&,d]{capture(d,"OMEGA_TYPE_CAPTURE");d->accept();});
+        }
+    });
+    layout_dialog();
+    QTemporaryDir tmp;
+    if(!tmp.isValid()||!doc_.layers.at(type).text.guide_path)return false;
+    auto file=std::filesystem::path(tmp.path().toStdU16String())/"curve.ogd";
+    if(!formats::save_ogd(doc_,file))return false;
+    auto reopened=formats::load_ogd(file);
+    if(!reopened)return false;
+    const auto& text=reopened.value().layers.at(type).text;
+    auto* lut=reopened.value().layers.at(effect).adjustment.parameters.find("lut");
+    if(!lut||lut->as_array().size()!=256||!text.guide_path||text.path_start_offset!=12||
+       text.guide_path->segments.size()!=2||text.guide_path->segments.back().x3!=770)return false;
+    bool editable=false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=dialog()){
+            editable=d->findChild<QComboBox*>("layoutMode")->currentIndex()==2 &&
+                     d->findChild<QDoubleSpinBox*>("rise")->value()==-86;
+            d->reject();
+        }
+    });
+    layout_dialog();
+    if(!editable)return false;
+    auto png=tmp.filePath("layout.png");
+    if(!formats::export_document(reopened.value(),png.toStdU16String())||QImage(png).size()!=QSize(1440,1080))return false;
+    auto svg=tmp.filePath("layout.svg");
+    if(!formats::export_document(reopened.value(),svg.toStdU16String(),{formats::ExportFormat::Svg}))return false;
+    QFile proof(svg);
+    if(!proof.open(QIODevice::ReadOnly)||proof.readAll().contains(">LOKTAK</text>"))return false;
+    auto example=qEnvironmentVariable("OMEGA_TYPE_EXAMPLE");
+    if(!example.isEmpty()&&!QFileInfo::exists(example)&&!QFile::copy(QString::fromStdU16String(file.u16string()),example))return false;
+    doc_=std::move(saved);undo_.reset(doc_.id);saved_revision_=rev;
     canvas_->set_selected_layer(selected);refresh_panels();return true;
 }
 }

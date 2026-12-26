@@ -102,6 +102,8 @@ void apply_adjustment(render::RenderSurface& surface, const doc::AdjustmentPaylo
     const float sat_delta = static_cast<float>(std::clamp(param_num(adj.parameters, "saturation", 0.0), -1.0, 1.0));
     const float light_delta = static_cast<float>(std::clamp(param_num(adj.parameters, "lightness", 0.0), -1.0, 1.0));
 
+    const auto cutoff = float(std::clamp(param_num(adj.parameters,"cutoff",.5),0.,1.));
+    const auto steps = float(std::round(std::clamp(param_num(adj.parameters,"levels",6.),2.,256.))-1.);
     std::array<float, 256> curve_lut{};
     bool has_lut = false;
     if (id == "curves") {
@@ -168,6 +170,17 @@ void apply_adjustment(render::RenderSurface& surface, const doc::AdjustmentPaylo
             s = clamp01(s * (1.0f + sat_delta));
             l = clamp01(l + light_delta);
             hsl_to_rgb(h, s, l, r, g, b);
+        } else if (id == "monochrome" || id == "threshold") {
+            float y = 0.2126f*r + 0.7152f*g + 0.0722f*b;
+            if (id == "threshold") y = y>=cutoff ? 1.f : 0.f;
+            r=g=b=y;
+        } else if (id == "posterize") {
+            auto quantize = [steps](float c){return std::round(c*steps)/steps;};
+            r=quantize(r);g=quantize(g);b=quantize(b);
+        } else if (id == "sepia") {
+            r = clamp01(.393f*orig_r+.769f*orig_g+.189f*orig_b);
+            g = clamp01(.349f*orig_r+.686f*orig_g+.168f*orig_b);
+            b = clamp01(.272f*orig_r+.534f*orig_g+.131f*orig_b);
         } else if (id == "invert") {
             r = 1.0f - r;
             g = 1.0f - g;

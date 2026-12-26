@@ -358,6 +358,7 @@ if(OMEGA_HAS_QT6_WIDGETS)
         apps/desktop/src/workspace.cpp
         apps/desktop/src/objects.cpp
         apps/desktop/src/production.cpp
+        apps/desktop/src/studio_dialogs.cpp
         apps/desktop/src/pixel_tools.cpp
     )
     target_include_directories(omega-desktop PRIVATE apps/desktop/src)
