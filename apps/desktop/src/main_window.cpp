@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <set>
+#include <map>
 #include "omega/typography/bundled_fonts.hpp"
 #include <QPlainTextEdit>
 #include <QKeyEvent>
@@ -8,6 +10,7 @@
 #include "workspace.hpp"
 #include "staged_output.hpp"
 #include <QSaveFile>
+#include <QClipboard>
 #include "main_window.hpp"
 #include "studio_icons.hpp"
 #include "theme_manager.hpp"
@@ -136,7 +139,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     if(!update_recovery(true))QMessageBox::warning(this,"Recovery","Could not start crash recovery. Save frequently.");
     else if(recovered)recovery_status_->setText("Recovered · Save a copy");
     undo_.on_commit=[this](const doc::Document& changed){
-        if(&changed==&doc_)update_recovery(false);
+        if(&changed==&doc_){if(invalidate_preflight_)invalidate_preflight_();update_recovery(false);}
     };
     auto* checkpoint = new QTimer(this);
     connect(checkpoint, &QTimer::timeout, this, [this] {
@@ -474,6 +477,24 @@ void MainWindow::build_menus_and_bars() {
     auto inspect=[this]{props_dock_->show();props_dock_->raise();if(refresh_inspector_)refresh_inspector_();};
     window_menu->addAction("Selection inspector",this,inspect,QKeySequence("F4"));
     commands_.push_back({"Selection inspector","Window",inspect});
+    auto panel=[this,window_menu](QString title,auto show){
+        window_menu->addAction(title,this,show);
+        commands_.push_back({title,"Window",show});
+    };
+    auto reveal=[this](QDockWidget* dock){
+        dock->show();dock->raise();
+        if(!dock->isFloating()&&dock->height()<400&&layers_dock_->isVisible())
+            resizeDocks({layers_dock_,dock},{185,420},Qt::Vertical);
+    };
+    panel("Text styles",[this,reveal]{reveal(char_dock_);refresh_type_();});
+    panel("Paragraph layout",[this]{para_dock_->show();para_dock_->raise();refresh_type_();});
+    panel("Preflight review",[this,reveal]{
+        reveal(preflight_dock_);
+        preflight_dock_->findChild<QPushButton*>("runChecks")->click();
+    });
+    panel("Create recovery checkpoint",[this]{
+        if(update_recovery(false))statusBar()->showMessage("Recovery copy updated. Save the project to keep a permanent copy.",6000);
+    });
     window_menu->addAction("Reset panel layout",this,&MainWindow::reset_layout);
     commands_.push_back({"Reset panel layout","Window",[this]{reset_layout();}});
     window_menu->addAction("Save Workspace &Preset...", [this] {
@@ -519,7 +540,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.9.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC1\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1175,126 +1196,8 @@ void MainWindow::build_docks() {
     connect(gamut_cb, &QCheckBox::toggled, this,
             [this](bool on) { canvas_->set_gamut_warning(on); });
 
-    // 10. Typography Docks (Character / Paragraph)
-    char_dock_ = new QDockWidget("Character", this);
-    auto* char_widget = new QWidget(char_dock_);
-    auto* char_layout = new QVBoxLayout(char_widget);
-    auto* font_size_spin = new QDoubleSpinBox(char_widget);
-    font_size_spin->setRange(4.0, 512.0);
-    font_size_spin->setValue(36.0);
-    font_size_spin->setSuffix(" px");
-    auto* tracking_spin = new QDoubleSpinBox(char_widget);
-    tracking_spin->setRange(-0.5, 2.0);
-    tracking_spin->setSingleStep(0.05);
-    tracking_spin->setSuffix(" em");
-    auto* leading_spin = new QDoubleSpinBox(char_widget);
-    leading_spin->setRange(0.8, 3.0);
-    leading_spin->setValue(1.25);
-    leading_spin->setSingleStep(0.05);
-    auto* save_style_btn = new QPushButton("Save Text Style...", char_widget);
-    auto* outline_btn = new QPushButton("Convert Top Text to Outlines", char_widget);
-    char_layout->addWidget(font_size_spin);
-    char_layout->addWidget(tracking_spin);
-    char_layout->addWidget(leading_spin);
-    char_layout->addWidget(save_style_btn);
-    char_layout->addWidget(outline_btn);
-    char_layout->addStretch();
-    char_dock_->setWidget(char_widget);
-    addDockWidget(Qt::RightDockWidgetArea, char_dock_);
-
-    para_dock_ = new QDockWidget("Paragraph", this);
-    auto* para_widget = new QWidget(para_dock_);
-    auto* para_layout = new QVBoxLayout(para_widget);
-    auto* align_combo = new QComboBox(para_widget);
-    align_combo->addItems({"Left", "Center", "Right", "Justify"});
-    auto* col_spin = new QSpinBox(para_widget);
-    col_spin->setRange(1, 6);
-    col_spin->setValue(1);
-    auto* gap_spin = new QDoubleSpinBox(para_widget);
-    gap_spin->setRange(0.0, 200.0);
-    gap_spin->setValue(16.0);
-    gap_spin->setSuffix(" px");
-    para_layout->addWidget(align_combo);
-    para_layout->addWidget(col_spin);
-    para_layout->addWidget(gap_spin);
-    para_layout->addStretch();
-    para_dock_->setWidget(para_widget);
-    addDockWidget(Qt::RightDockWidgetArea, para_dock_);
-
-    connect(save_style_btn, &QPushButton::clicked, this,
-            [this, font_size_spin, tracking_spin, leading_spin, align_combo, col_spin, gap_spin] {
-                bool ok = false;
-                const QString name = QInputDialog::getText(this, "Save Text Style", "Style name:",
-                                                           QLineEdit::Normal, "Body", &ok);
-                if (!ok || name.isEmpty()) return;
-                typo::TextStylePreset preset;
-                preset.name = name.toStdString();
-                preset.character.font_size_px = font_size_spin->value();
-                preset.character.tracking_em = tracking_spin->value();
-                preset.character.leading_multiplier = leading_spin->value();
-                preset.paragraph.align = static_cast<doc::TextAlign>(align_combo->currentIndex());
-                preset.paragraph.column_count = col_spin->value();
-                preset.paragraph.column_gap_px = gap_spin->value();
-                (void)settings_.save_text_style(preset.name, preset.to_json().dump(2));
-            });
-
-    connect(outline_btn, &QPushButton::clicked, this, [this] {
-        for (auto it = doc_.root_layer_ids.rbegin(); it != doc_.root_layer_ids.rend(); ++it) {
-            const auto* l = doc_.find_layer(*it);
-            if (l && l->common.kind == doc::LayerKind::Text) {
-                typo::TextShaper shaper;
-                const auto fb = typo::FontFallbackChain::system_default();
-                auto res = typo::TextLayoutEngine::convert_text_layer_to_outlines(
-                    doc_, dispatcher_, *it, shaper, fb, true);
-                if (res) {
-                    refresh_panels();
-                    canvas_->update();
-                }
-                return;
-            }
-        }
-    });
-
-    // 11. Preflight Dock
-    preflight_dock_ = new QDockWidget("Preflight", this);
-    auto* preflight_widget = new QWidget(preflight_dock_);
-    auto* preflight_layout = new QVBoxLayout(preflight_widget);
-    auto* pf_preset_combo = new QComboBox(preflight_widget);
-    for (const auto& preset : prepress::PrintPresetCatalog::all_presets()) {
-        pf_preset_combo->addItem(QString::fromStdString(preset.name),
-                                 QString::fromStdString(preset.id));
-    }
-    auto* pf_run_btn = new QPushButton("Run Preflight", preflight_widget);
-    auto* pf_findings = new QListWidget(preflight_widget);
-    preflight_layout->addWidget(pf_preset_combo);
-    preflight_layout->addWidget(pf_run_btn);
-    preflight_layout->addWidget(pf_findings);
-    preflight_dock_->setWidget(preflight_widget);
-    addDockWidget(Qt::RightDockWidgetArea, preflight_dock_);
-
-    connect(pf_run_btn, &QPushButton::clicked, this, [this, pf_preset_combo, pf_findings] {
-        pf_findings->clear();
-        prepress::PreflightConfig cfg;
-        const std::string pid = pf_preset_combo->currentData().toString().toStdString();
-        if (auto preset = prepress::PrintPresetCatalog::find_by_id(pid)) {
-            cfg.min_effective_dpi = preset->min_effective_dpi;
-            cfg.warn_effective_dpi = preset->dpi;
-            cfg.required_bleed = preset->bleed;
-            cfg.required_safe = preset->safe;
-            cfg.require_cmyk_or_print_profile =
-                (preset->target_profile == color::ColorProfileId::CmykFogra39 ||
-                 preset->target_profile == color::ColorProfileId::CmykSwopV2);
-        }
-        const auto rep = prepress::PreflightEngine::run(doc_, cfg);
-        for (const auto& f : rep.findings) {
-            const QString sev =
-                QString::fromStdString(std::string(prepress::PreflightEngine::severity_name(f.severity)))
-                    .toUpper();
-            pf_findings->addItem(QString("[%1] %2: %3")
-                                     .arg(sev, QString::fromStdString(f.code),
-                                          QString::fromStdString(f.message)));
-        }
-    });
+    build_type_panels();
+    build_preflight_panel();
 
     // Cleanly stack/tabify docks so workspace stays uncluttered
     tabifyDockWidget(histogram_dock_, nav_dock_);
@@ -1494,6 +1397,8 @@ void MainWindow::sync_selection() {
     opacity_value_->setText(QString::number(opacity_slider_->value())+"%");
 }
 
+#include "preflight_panel.inc"
+
 void MainWindow::refresh_panels() {
     if(auto* profile=findChild<QComboBox*>("documentProfile"))
         profile->setCurrentText(QString::fromStdString(doc_.icc_profile_name));
@@ -1632,6 +1537,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 void MainWindow::replace_document(doc::Document next, std::filesystem::path path) {
+    if(invalidate_preflight_)invalidate_preflight_();
     (void)recovery_.end_session_clean(doc_.id);
     doc_ = std::move(next);
     current_path_ = std::move(path);
@@ -2004,6 +1910,38 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if(doc_.layers.at(type_id).text.font_size_px!=82.25||!undo_.undo(doc_)||
        doc_.layers.at(type_id).text.font_size_px!=previousSize)return false;
     refresh_panels();
+    auto* sizeControl=char_dock_->findChild<QDoubleSpinBox*>("characterSize");
+    auto* check=preflight_dock_->findChild<QPushButton*>("runChecks");
+    auto* issues=preflight_dock_->findChild<QListWidget*>("checkList");
+    if(!check||!issues||!sizeControl||!sizeControl->isEnabled())return false;
+    QTimer::singleShot(0,this,[]{
+        if(auto* d=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
+            d->setTextValue("Headline • বাংলা");d->accept();
+        }
+    });
+    char_dock_->findChild<QPushButton*>("saveTextStyle")->click();
+    sizeControl->setValue(54.5);
+    auto styleSample=doc_.layers.at(type_id).snapshot();
+    styleSample.common.id=generate_uuid_v4();styleSample.common.name="Multilingual sample";
+    styleSample.text.text_utf8="ꯃꯩꯇꯩ বাংলা हिन्दी";styleSample.text.inks.clear();
+    styleSample.common.extra_metadata["linked_path"]="omega-test-missing-proof.png";
+    auto key2=styleSample.common.id;
+    insert_layer(std::move(styleSample));
+    check->click();
+    auto found=issues->findItems("Multilingual sample",Qt::MatchContains);
+    if(found.isEmpty())return false;
+    issues->setCurrentItem(found.front());
+    canvas_->set_selected_layer(type_id);
+    preflight_dock_->findChild<QPushButton*>("locateFinding")->click();
+    if(canvas_->selected_layer()!=key2)return false;
+    canvas_->select_objects({type_id,key2});refresh_panels();
+    char_dock_->findChild<QPushButton*>("applyTextStyle")->click();
+    if(issues->count()||doc_.layers.at(key2).text.font_size_px!=previousSize||
+       doc_.layers.at(type_id).text.font_size_px!=previousSize||
+       doc_.layers.at(key2).text.text_utf8!="ꯃꯩꯇꯩ বাংলা हिन्दी"||!undo_.undo(doc_)||
+       doc_.layers.at(type_id).text.font_size_px!=54.5||doc_.layers.at(key2).text.font_size_px!=54.5||
+       !undo_.undo(doc_)||!undo_.undo(doc_))return false;
+    canvas_->set_selected_layer(type_id);refresh_panels();
     auto initialRoots=doc_.root_layer_ids;
     QTimer::singleShot(0,this,[]{
         if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->accept();

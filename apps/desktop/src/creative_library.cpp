@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/typography/font_fallback.hpp"
+#include <QSignalBlocker>
 #include "text_ink.hpp"
 #include "script_input.hpp"
 #include "editions.hpp"
@@ -72,6 +74,155 @@ public:
 bool supported(const QString& file) {
     return QStringList{"png","jpg","jpeg","bmp","webp"}.contains(QFileInfo(file).suffix().toLower());
 }
+}
+
+void MainWindow::build_type_panels(){
+    char_dock_=new QDockWidget("Character",this);
+    para_dock_=new QDockWidget("Paragraph",this);
+    auto make=[this](QDockWidget* dock){
+        auto* body=new QWidget;
+        dock->setWidget(body);addDockWidget(Qt::RightDockWidgetArea,dock);
+        auto* form=new QFormLayout(body);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        return form;
+    };
+    auto* chars=make(char_dock_);
+    auto* para=make(para_dock_);
+    auto* heading=new QLabel;
+    heading->setTextFormat(Qt::PlainText);heading->setWordWrap(true);
+    chars->addRow(heading);
+    auto* styles=new QComboBox;styles->setObjectName("namedTextStyles");
+    styles->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    styles->setAccessibleName("Saved text styles");
+    styles->setPlaceholderText("No saved styles yet");
+    chars->addRow(styles);
+    auto* apply=new QPushButton("Apply style");apply->setObjectName("applyTextStyle");
+    auto* remove=new QPushButton("Delete…");
+    auto* actions=new QHBoxLayout;actions->addWidget(apply);actions->addWidget(remove);chars->addRow(actions);
+    auto number=[](QFormLayout* form,QString label,double low,double high,double step){
+        auto* spin=new QDoubleSpinBox;
+        spin->setRange(low,high);spin->setSingleStep(step);spin->setKeyboardTracking(false);
+        spin->setAccessibleName(label);form->addRow(label,spin);return spin;
+    };
+    auto* size=number(chars,"Size · px",1,4096,1);size->setObjectName("characterSize");
+    auto* tracking=number(chars,"Tracking · em",-.5,2,.01);
+    auto* leading=number(chars,"Leading",.1,10,.05);
+    auto* save=new QPushButton("Save selected style…");save->setObjectName("saveTextStyle");
+    chars->addRow(save);
+    auto* outline=new QPushButton("Outline selected text");outline->setObjectName("outlineSelected");
+    chars->addRow(outline);
+    auto* info=new QLabel("Styles preserve the font, text and colours. Columns apply to frames only.");
+    info->setWordWrap(true);chars->addRow(info);
+    auto* align=new QComboBox;align->addItems({"Left","Centre","Right","Justify"});
+    auto* columns=new QSpinBox;columns->setRange(1,6);columns->setKeyboardTracking(false);
+    para->addRow("Alignment",align);para->addRow("Columns",columns);
+    auto* gap=number(para,"Gap · px",0,200,1);
+    auto* layout=new QPushButton("Text layout…");para->addRow(layout);
+    connect(layout,&QPushButton::clicked,this,[this]{layout_dialog();});
+    auto* note=new QLabel("Select a text frame to change the column count and gap.");
+    note->setWordWrap(true);para->addRow(note);
+    auto selected=[this]{
+        std::vector<Uuid> ids;
+        if(canvas_->editing_text)return ids;
+        for(auto id:canvas_->objects()){
+            const auto* l=doc_.find_layer(id);
+            if(!l||l->common.lock_flags||l->common.kind!=doc::LayerKind::Text)return std::vector<Uuid>{};
+            ids.push_back(id);
+        }
+        return ids;
+    };
+    refresh_type_=[=,this]{
+        auto ids=selected();
+        bool single=ids.size()==1;
+        auto* l=single?doc_.find_layer(ids.front()):nullptr;
+        bool frame=l&&l->text.layout_mode==doc::TextLayoutMode::Frame;
+        heading->setText(ids.empty()?"Select unlocked text":single?"Selected text":QString("%1 text layers").arg(ids.size()));
+        apply->setEnabled(!ids.empty()&&styles->count()>0);
+        apply->setText(ids.size()>1?QString("Apply to %1").arg(ids.size()):"Apply style");
+        remove->setEnabled(styles->count()>0);
+        for(auto* field:{size,tracking,leading})field->setEnabled(single);
+        save->setEnabled(single);layout->setEnabled(single);align->setEnabled(single);
+        columns->setEnabled(frame);gap->setEnabled(frame);
+        outline->setEnabled(l&&l->common.visible&&l->common.opacity>0&&!l->common.clipping_base_id&&!l->raster_mask&&!l->vector_mask);
+        if(!l)return;
+        auto& t=l->text;
+        QSignalBlocker a(size),b(tracking),c(leading),d(align),e(columns),f(gap);
+        size->setValue(t.font_size_px);tracking->setValue(t.tracking_em);leading->setValue(t.leading_multiplier);
+        align->setCurrentIndex(int(t.align));columns->setValue(t.column_count);gap->setValue(t.column_gap_px);
+    };
+    auto reload=[this,styles](QString name){
+        styles->clear();
+        for(auto& n:settings_.list_text_styles())styles->addItem(QString::fromStdString(n));
+        if(styles->count())styles->setCurrentIndex(0);
+        int index=styles->findText(name);if(index>=0)styles->setCurrentIndex(index);
+        refresh_type_();
+    };
+    reload({});
+    connect(char_dock_,&QDockWidget::visibilityChanged,this,[=](bool visible){if(visible)reload(styles->currentText());});
+    auto field=[this,selected](auto member,auto value){
+        auto ids=selected();if(ids.size()!=1)return;
+        const auto& t=doc_.layers.at(ids.front()).text;
+        if(t.*member==value)return;
+        edit_layer(ids.front(),[=](auto& l){l.text.*member=value;},"Edit typography");
+    };
+    using Text=doc::TextPayload;
+    connect(size,&QDoubleSpinBox::valueChanged,this,[=](double v){field(&Text::font_size_px,v);});
+    connect(tracking,&QDoubleSpinBox::valueChanged,this,[=](double v){field(&Text::tracking_em,v);});
+    connect(leading,&QDoubleSpinBox::valueChanged,this,[=](double v){field(&Text::leading_multiplier,v);});
+    connect(gap,&QDoubleSpinBox::valueChanged,this,[=](double v){field(&Text::column_gap_px,v);});
+    connect(columns,&QSpinBox::valueChanged,this,[=](int v){field(&Text::column_count,v);});
+    connect(align,&QComboBox::activated,this,[=](int v){field(&Text::align,doc::TextAlign(v));});
+    connect(save,&QPushButton::clicked,this,[=,this]{
+        auto ids=selected();if(ids.size()!=1)return;
+        auto name=QInputDialog::getText(this,"Save text style","Name on this computer").trimmed();
+        if(name.isEmpty())return;
+        if(settings_.load_text_style(name.toStdString())&&QMessageBox::question(this,"Replace style",
+           "Replace “"+name+"”?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        const auto& t=doc_.layers.at(ids.front()).text;
+        typo::TextStylePreset p;p.name=name.toStdString();
+        p.character.font_size_px=t.font_size_px;p.character.tracking_em=t.tracking_em;
+        p.character.leading_multiplier=t.leading_multiplier;p.paragraph.align=t.align;
+        p.paragraph.column_count=t.column_count;p.paragraph.column_gap_px=t.column_gap_px;
+        if(settings_.save_text_style(p.name,p.to_json().dump()))reload(name);
+        else statusBar()->showMessage("Could not save the text style",5000);
+    });
+    connect(remove,&QPushButton::clicked,this,[=,this]{
+        auto name=styles->currentText();
+        if(QMessageBox::question(this,"Delete style","Delete “"+name+"” from this computer?",
+           QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        if(settings_.delete_text_style(name.toStdString()))reload({});
+        else statusBar()->showMessage("Could not delete the text style",5000);
+    });
+    connect(apply,&QPushButton::clicked,this,[=,this]{
+        auto ids=selected();if(ids.empty())return;
+        auto saved=settings_.load_text_style(styles->currentText().toStdString());
+        if(!saved){reload({});statusBar()->showMessage("Style unavailable. List refreshed.",5000);return;}
+        auto json=JsonValue::parse(*saved);
+        if(!json){statusBar()->showMessage("Cannot read this text style",5000);return;}
+        auto result=typo::TextStylePreset::from_json(json.value());if(!result)return;
+        const auto& p=result.value();
+        std::vector<std::unique_ptr<cmd::ICommand>> steps;
+        for(auto id:ids){
+            auto layer=doc_.layers.at(id).snapshot();auto& t=layer.text;
+            t.font_size_px=p.character.font_size_px;t.tracking_em=p.character.tracking_em;
+            t.leading_multiplier=p.character.leading_multiplier;t.align=p.paragraph.align;
+            if(t.layout_mode==doc::TextLayoutMode::Frame){
+                t.column_count=p.paragraph.column_count;t.column_gap_px=p.paragraph.column_gap_px;
+            }
+            steps.push_back(std::make_unique<LayerEdit>(std::move(layer),"Apply text style"));
+        }
+        auto applied=dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Apply text style",std::move(steps)),false);
+        if(!applied)statusBar()->showMessage(QString::fromStdString(applied.error().message),5000);
+        refresh_panels();canvas_->update();
+    });
+    connect(outline,&QPushButton::clicked,this,[=,this]{
+        auto ids=selected();if(ids.size()!=1)return;
+        typo::TextShaper shaper;
+        auto result=typo::TextLayoutEngine::convert_text_layer_to_outlines(doc_,dispatcher_,ids.front(),shaper,
+            typo::FontFallbackChain::system_default(),true);
+        if(!result){statusBar()->showMessage(QString::fromStdString(result.error().message),5000);return;}
+        canvas_->set_selected_layer(result.value());refresh_panels();canvas_->update();
+    });
 }
 
 void MainWindow::type_echo(){

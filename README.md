@@ -2,6 +2,28 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 1
+
+### Work on selected text
+
+Open **Window → Text styles** or search with Ctrl+K. Select one unlocked text layer to edit size, tracking and leading. Open **Window → Paragraph layout** for alignment, columns and gap. Columns and gap are available for frames. Finish any active typing session before editing a style.
+
+Use **Save selected style** to store the current settings locally. Select several unlocked text layers with Shift-click and choose **Apply style**. Undo reverses the batch in one step. These styles apply a snapshot of the spacing, size and paragraph settings. They preserve the existing fonts, colours and wording across scripts. Replacing a saved style does not change previous applications.
+
+**Outline selected text** inserts vector artwork immediately above the selected text and sets the editable source opacity to zero. Undo restores the text. Check overflow and missing characters first. The command rejects locked, hidden, grouped, masked or clipped text, clipping bases and empty outline results.
+
+### Review before printing
+
+Open **Window → Preflight review** to check the current page. Confirm the preset and rerun after changing it. Filter by severity and select a finding to see its explanation and suggested fix. Go to layer works for a uniquely named top-level layer. The report clears after an edit, undo or redo. Copy report includes every finding, regardless of the current filter. The report is a diagnostic and does not certify PDF/X compliance.
+
+Use **Window → Create recovery checkpoint** for an extra local recovery copy before a complex edit. Recovery is temporary. Save a project or a version for permanent storage.
+
+### Learn an image mask from examples
+
+Choose an unlocked photo and open **Mask studio** with Ctrl+Alt+M. Choose **Learn from samples** and click a subject colour, then a background colour. Use the Keep and Remove choices to add examples, up to 32 total. Adjust Falloff, inspect the matte, then use the brush to refine it. Apply stores the mask without rewriting source pixels.
+
+An offline nearest-neighbour classifier compares the source colours to your labels. It has no object recognition model. Similar colours on both sides of an edge can confuse it. Undo sample removes the last example. Training points belong to the open dialog and are not stored with the finished mask.
+
 ## Direct gradients and colour presets in 0.9.0
 
 - **Shift+G** starts a linear gradient on one selected, unlocked vector layer. For a radial gradient choose **Create → Draw radial gradient**. Drag from the start to the end, or from the centre to the radius. Hold Shift for 15° increments. Escape or right-click cancels the preview. Release commits one undoable edit and returns to Move.

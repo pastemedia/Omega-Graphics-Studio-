@@ -342,18 +342,52 @@ QImage shift_edge(QImage input,int radius){
     return input;
 }
 
+// A nearest-neighbour colour classifier trained from labelled source pixels.
+// Cache predictions per five-bit RGB cell so cost is bounded on large photos.
+struct MaskSample { bool keep; QColor colour; QPointF position; };
+QImage classify_mask(const QImage& image,const std::vector<MaskSample>& samples,int softness){
+    if(!std::any_of(samples.begin(),samples.end(),[](auto& s){return s.keep;})||
+       !std::any_of(samples.begin(),samples.end(),[](auto& s){return !s.keep;}))return {};
+    QImage mask(image.size(),QImage::Format_Grayscale8);
+    if(mask.isNull())return {};
+    std::vector<int> cache(32768,-1);
+    for(int y=0;y<image.height();++y){
+        auto* out=mask.scanLine(y);
+        auto* p=image.constScanLine(y);
+        for(int x=0;x<image.width();++x,p+=4){
+            if(!p[3]){out[x]=0;continue;}
+            int& alpha=cache[size_t((p[0]>>3)*1024+(p[1]>>3)*32+(p[2]>>3))];
+            if(alpha<0){
+                int yes=500000,no=500000;
+                for(auto& sample:samples){
+                    auto c=sample.colour;
+                    int r=(p[0]>>3)-(c.red()>>3),g=(p[1]>>3)-(c.green()>>3),b=(p[2]>>3)-(c.blue()>>3);
+                    auto& dist=sample.keep?yes:no;
+                    dist=std::min(dist,2*r*r+3*g*g+b*b);
+                }
+                double margin=8.*(std::sqrt(no/6.)-std::sqrt(yes/6.));
+                alpha=softness?std::clamp(qRound(127.5+127.5*margin/softness),0,255):(yes<=no?255:0);
+            }
+            out[x]=uchar(alpha);
+        }
+    }
+    return mask;
+}
+
 struct MaskStroke { bool reveal; double width; QPolygonF points; };
 struct MaskPlan {
     int source=0,combine=0,low=40,high=215,soft=15,tolerance=28,grow=0,feather=0;
     bool inverse=false,largest=false,adaptive=false;
     QColor sample;
     std::vector<MaskStroke> strokes;
+    std::vector<MaskSample> samples;
     QImage make(const QImage& image,const QImage& existing,double scale) const {
         QImage mask;
         if(source==0){
             mask=border_mask(image,tolerance,adaptive);
             if(largest&&!mask.isNull())mask=dominant_subject(std::move(mask));
         }else if(source==3)mask=existing;
+        else if(source==5)mask=classify_mask(image,samples,soft);
         else {
             mask=QImage(image.size(),QImage::Format_Grayscale8);
             if(mask.isNull())return {};
@@ -464,7 +498,7 @@ void MainWindow::mask_lab(){
     auto* form=new QFormLayout;d.right.addLayout(form);d.right.addStretch();
     QComboBox source,combine,display,brush;
     source.setObjectName("maskSource");
-    source.addItems({"Border subject","Luminance range","Sampled colour","Existing mask","Reveal all"});
+    source.addItems({"Border subject","Luminance range","Sampled colour","Existing mask","Reveal all","Learn from samples"});
     if(!old.isNull())source.setCurrentIndex(3);
     else source.setItemData(3,0,Qt::UserRole-1);
     combine.addItems({"Replace","Add","Subtract","Intersect"});
@@ -486,6 +520,13 @@ void MainWindow::mask_lab(){
     QPushButton undo("Undo stroke"),clear("Clear strokes");
     auto* bar=new QHBoxLayout;d.left.addLayout(bar);
     bar->addWidget(&display);bar->addWidget(&undo);bar->addWidget(&clear);
+    auto* learning=new QWidget;
+    auto* row=new QHBoxLayout(learning);row->setContentsMargins(0,0,0,0);
+    QComboBox label;label.addItems({"Keep colour","Remove colour"});
+    label.setAccessibleName("Sample label");label.setObjectName("sampleClass");
+    QPushButton back("Undo sample"),resetSamples("Clear samples");
+    row->addWidget(&label);row->addWidget(&back);row->addWidget(&resetSamples);
+    d.left.addWidget(learning);
     MaskPlan plan;
     plan.sample=image.pixelColor(image.width()/2,image.height()/2);
     auto sync=[&]{
@@ -498,12 +539,15 @@ void MainWindow::mask_lab(){
     auto preview=corrected(d.proxy,current_recipe(*layer));
     auto refresh=[&]{
         sync();
+        learning->setVisible(plan.source==5);
+        back.setEnabled(!plan.samples.empty());resetSamples.setEnabled(!plan.samples.empty());
+        label.setEnabled(brush.currentIndex()==0);
         combine.setEnabled(!old.isNull()&&plan.source!=3);
         largest.setEnabled(plan.source==0);
         form->setRowVisible(low->parentWidget(),plan.source==1);
         form->setRowVisible(high->parentWidget(),plan.source==1);
         form->setRowVisible(tol->parentWidget(),plan.source==0||plan.source==2);
-        form->setRowVisible(soft->parentWidget(),plan.source==1||plan.source==2);
+        form->setRowVisible(soft->parentWidget(),plan.source==1||plan.source==2||plan.source==5);
         form->setRowVisible(&adaptive,plan.source==0);
         form->setRowVisible(&largest,plan.source==0);
         form->setRowVisible(diameter->parentWidget(),brush.currentIndex()!=0);
@@ -525,6 +569,22 @@ void MainWindow::mask_lab(){
                 }
             }
         }
+        if(plan.source==5){
+            QPainter marks(&output);
+            marks.setRenderHint(QPainter::Antialiasing);
+            for(auto& point:plan.samples){
+                QPointF centre(point.position.x()*output.width(),point.position.y()*output.height());
+                marks.setPen(QPen(Qt::white,1.5));marks.setBrush(point.keep?QColor("#197343"):QColor("#a62144"));
+                marks.drawEllipse(centre,7,7);
+                marks.drawLine(centre-QPointF(4,0),centre+QPointF(4,0));
+                if(point.keep)marks.drawLine(centre-QPointF(0,4),centre+QPointF(0,4));
+            }
+            marks.end();
+            d.show_image(output);
+            d.note.setText(brush.currentIndex()?"Drag to refine the learned mask. Switch to the sampler to add examples.":
+                QString("%1 / 32 samples   ·   Click a subject (+), then a background (−).\nAdd examples for missed colours. Falloff softens uncertain edges.").arg(plan.samples.size()));
+            return;
+        }
         d.show_image(output);
         d.note.setText(matte.isNull()?"No border subject found. Try a range or Reveal all.":
             QString("Sample %1   ·   %2 strokes   ·   Preview at reduced scale\n%3").arg(plan.sample.name()).arg(plan.strokes.size())
@@ -533,13 +593,22 @@ void MainWindow::mask_lab(){
     d.view.pointer=[&](QPointF pt,bool first){
         if(brush.currentIndex()==0){
             plan.sample=image.pixelColor(int(pt.x()*image.width()),int(pt.y()*image.height()));
-            source.setCurrentIndex(2);
+            if(source.currentIndex()==5){
+                if(!first||!plan.sample.alpha()||plan.samples.size()>=32)return;
+                plan.samples.push_back({label.currentIndex()==0,plan.sample,pt});
+                if(plan.samples.size()==1)label.setCurrentIndex(1-label.currentIndex());
+            }else source.setCurrentIndex(2);
         }else{
             if(first)plan.strokes.push_back({brush.currentIndex()==1,double(diameter->value()),{}});
             if(!plan.strokes.empty())plan.strokes.back().points<<pt;
         }
         if(!d.debounce.isActive())d.debounce.start();
     };
+    connect(&back,&QPushButton::clicked,&d,[&]{
+        if(!plan.samples.empty()){label.setCurrentIndex(plan.samples.back().keep?0:1);plan.samples.pop_back();}
+        refresh();
+    });
+    connect(&resetSamples,&QPushButton::clicked,&d,[&]{plan.samples.clear();label.setCurrentIndex(0);refresh();});
     connect(&undo,&QPushButton::clicked,&d,[&]{if(!plan.strokes.empty())plan.strokes.pop_back();refresh();});
     connect(&clear,&QPushButton::clicked,&d,[&]{plan.strokes.clear();refresh();});
     for(auto* box:{&display,&source,&combine,&brush})connect(box,&QComboBox::currentIndexChanged,&d,refresh);

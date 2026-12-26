@@ -457,6 +457,7 @@ void MainWindow::build_context(){
 }
 void MainWindow::update_context(){
     if(refresh_inspector_)refresh_inspector_();
+    if(refresh_type_)refresh_type_();
     if(!context_)return;
     using T=ActiveTool;
     auto tool=canvas_->active_tool();

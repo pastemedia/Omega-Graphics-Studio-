@@ -86,6 +86,9 @@ private:
     void build_docks();
     void build_inspector();
     std::function<void()> refresh_inspector_;
+    std::function<void()> refresh_type_, invalidate_preflight_;
+    void build_type_panels();
+    void build_preflight_panel();
     QByteArray standard_layout_;
     void reset_layout();
     void build_library();

@@ -655,11 +655,21 @@ Result<Uuid> TextLayoutEngine::convert_text_layer_to_outlines(
         return Error{ErrorCode::InvalidArgument, "Layer is not a Text layer"};
     }
 
+    const auto it=std::find(doc.root_layer_ids.begin(),doc.root_layer_ids.end(),text_layer_id);
+    if(it==doc.root_layer_ids.end()||src->common.lock_flags||!src->common.visible||
+       src->common.opacity<=0||src->common.clipping_base_id||src->raster_mask||src->vector_mask)
+        return Error{ErrorCode::InvalidArgument,"Choose visible, unlocked, unmasked top-level text"};
+    for(const auto& [id,layer]:doc.layers)
+        if(layer.common.clipping_base_id==text_layer_id)
+            return Error{ErrorCode::InvalidArgument,"Detach clipped layers before outlining their base"};
     auto laid = layout_payload(src->text,shaper,fallback);
     if (!laid) {
         return laid.error();
     }
 
+    if(laid.value().has_overflow||std::any_of(laid.value().glyphs.begin(),laid.value().glyphs.end(),
+        [](const auto& pg){return pg.glyph.glyph_id==0;}))
+        return Error{ErrorCode::InvalidArgument,"Resolve overflowing text or missing glyphs before outlining"};
     doc::Layer outline_layer;
     outline_layer.common.name = src->common.name + " (Outlines)";
     outline_layer.common.kind = doc::LayerKind::Vector;
@@ -670,9 +680,14 @@ Result<Uuid> TextLayoutEngine::convert_text_layer_to_outlines(
 
     outline_layer.vector.paths = outlines(laid.value(),src->text.fill_color,&src->text);
 
+    if(outline_layer.vector.paths.empty())
+        return Error{ErrorCode::InvalidArgument,"No glyph outlines were available. The text was kept."};
     const Uuid new_id = outline_layer.common.id;
     std::vector<std::unique_ptr<cmd::ICommand>> steps;
     steps.push_back(std::make_unique<cmd::AddLayerCommand>(std::move(outline_layer)));
+    // Preserve stacking relative to artwork above the original.
+    steps.push_back(std::make_unique<cmd::ReorderLayerCommand>(new_id,
+        static_cast<size_t>(it-doc.root_layer_ids.begin())+1));
     if (hide_source_text) {
         steps.push_back(std::make_unique<cmd::SetLayerOpacityCommand>(text_layer_id, 0.0f));
     }

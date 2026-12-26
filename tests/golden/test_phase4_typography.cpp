@@ -271,9 +271,17 @@ int main() {
         const Uuid tid = tl.common.id;
         OMEGA_CHECK(disp.dispatch(d, std::make_unique<cmd::AddLayerCommand>(std::move(tl))).ok());
 
+        doc::Layer cover;
+        const auto cover_id=cover.common.id;
+        OMEGA_CHECK(disp.dispatch(d,std::make_unique<cmd::AddLayerCommand>(std::move(cover))).ok());
+        d.layers.at(tid).common.lock_flags=doc::LockPosition;
+        OMEGA_CHECK(!typo::TextLayoutEngine::convert_text_layer_to_outlines(d,disp,tid,shaper,fallback,true));
+        OMEGA_CHECK(d.layers.size()==2&&d.layers.at(tid).common.opacity==1);
+        d.layers.at(tid).common.lock_flags=0;
         auto out_id = typo::TextLayoutEngine::convert_text_layer_to_outlines(
             d, disp, tid, shaper, fallback, true);
         OMEGA_CHECK(out_id.ok());
+        OMEGA_CHECK(d.root_layer_ids.at(1)==out_id.value()&&d.root_layer_ids.back()==cover_id);
         const auto* vl = d.find_layer(out_id.value());
         OMEGA_CHECK(vl != nullptr && vl->common.kind == doc::LayerKind::Vector);
         OMEGA_CHECK(!vl->vector.paths.empty());

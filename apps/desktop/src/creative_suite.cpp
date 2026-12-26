@@ -853,6 +853,25 @@ bool MainWindow::suite_tests(){
     photo_lab();
     if(!recalled||doc_.layers.at(uid).common.extra_metadata.find(PhotoRecipe::key))return false;
     QTimer::singleShot(0,this,[&]{
+        auto* dialog=modal();if(!dialog)return;
+        auto* source=dialog->findChild<QComboBox*>("maskSource");
+        source->setCurrentIndex(5);
+        auto* view=dynamic_cast<PhotoDialog*>(dialog);
+        if(!view){dialog->reject();return;}
+        QPoint origin;
+        auto bounds=source_pixels(doc_.layers.at(uid),origin).size();
+        auto sample=[&](double x,double y){view->view.pointer({x/bounds.width(),y/bounds.height()},true);};
+        sample(42,18);sample(10,10);
+        QMetaObject::invokeMethod(&view->debounce,"timeout",Qt::DirectConnection);
+        capture(dialog,"LearnedMask");dialog->accept();
+    });
+    mask_lab();
+    const auto& classified=doc_.layers.at(uid);
+    if(!classified.raster_mask||classified.raster_mask->alpha_tiles.get_pixel(42,18).a!=255||
+       classified.raster_mask->alpha_tiles.get_pixel(10,10).a||
+       classified.raster_mask->alpha_tiles.get_pixel(60,40).a||
+       sourceTile!=classified.raster.tiles.get_tile({0,0})||!undo_.undo(doc_))return false;
+    QTimer::singleShot(0,this,[&]{
         if(auto* dialog=modal()){
             if(auto* source=dialog->findChild<QComboBox*>("maskSource"))source->setCurrentIndex(1);
             dialog->accept();
