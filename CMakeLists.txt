@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(OmegaGraphicsStudio
-    VERSION 0.1.4
+    VERSION 0.1.5
     DESCRIPTION "Offline-first desktop raster-vector graphics editor"
     LANGUAGES CXX
 )
@@ -90,7 +90,17 @@ target_link_libraries(omega_history PUBLIC omega_commands)
 omega_apply_warnings(omega_history)
 
 # 4b. Typography (FreeType + optional HarfBuzz/ICU + layout & fallback)
+set(font_dir "${CMAKE_CURRENT_SOURCE_DIR}/typography/fonts")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundled_fonts.cpp"
+    COMMAND ${CMAKE_COMMAND} "-DDIR=${font_dir}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bundled_fonts.cpp"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BundleFonts.cmake"
+    DEPENDS cmake/BundleFonts.cmake typography/fonts/OFL.txt
+        typography/fonts/NotoSansMeeteiMayek-Regular.ttf
+        typography/fonts/NotoSansBengali-Regular.ttf
+        typography/fonts/NotoSansDevanagari-Regular.ttf
+    VERBATIM)
 add_library(omega_typography STATIC
+    "${CMAKE_CURRENT_BINARY_DIR}/bundled_fonts.cpp"
     typography/src/text_shaper.cpp
     typography/src/font_fallback.cpp
     typography/src/text_layout.cpp
@@ -353,6 +363,7 @@ if(OMEGA_HAS_QT6_WIDGETS)
         apps/desktop/src/studio_widgets.cpp
         apps/desktop/src/studio_art.cpp
         apps/desktop/src/creative_library.cpp
+        apps/desktop/src/script_input.cpp
         apps/desktop/src/canvas_viewport_widget.cpp
         apps/desktop/src/main_window.cpp
         apps/desktop/src/workspace.cpp

@@ -314,6 +314,12 @@ void CanvasViewportWidget::commit_vector_layer(doc::VectorPath path, const std::
     if (on_state_changed) on_state_changed();
 }
 
+QPointF CanvasViewportWidget::canvas_position(DocumentCoord point) const {
+    const auto view=viewport_.doc_to_viewport(point);
+    const int margin=show_rulers_?kRulerSize:0;
+    return {view.x+margin,view.y+margin};
+}
+
 void CanvasViewportWidget::paintEvent(QPaintEvent*) {
     viewport_.device_pixel_ratio = devicePixelRatioF();
     const int offset = show_rulers_ ? kRulerSize : 0;
@@ -341,7 +347,13 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
     p.save();
     p.setClipRect(paper);
 
-    const bool rendered = comp.render(doc_, req, backend, base_surface, shaper_,
+    // The editor paints the text during composition. Never hide it in the saved document.
+    std::optional<doc::Document> background;
+    if(editing_text && doc_.find_layer(*editing_text)){
+        background.emplace(doc_.snapshot());
+        background->layers.at(*editing_text).common.visible=false;
+    }
+    const bool rendered = comp.render(background?*background:doc_, req, backend, base_surface, shaper_,
                                       doc::ColorRgba{1,1,1,1})
                               .ok();
     const bool has_develop = !live_develop_.is_identity();
@@ -780,7 +792,9 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
         drag_start_doc_ = doc_pt;
         drag_preview_rect_ = Rect2d{};
     } else if (active_tool_ == ActiveTool::Text) {
-        if (on_add_text) on_add_text(doc_pt);
+        if (on_add_text && doc_pt.x>=0 && doc_pt.y>=0 &&
+            doc_pt.x<doc_.pixel_dimensions.width && doc_pt.y<doc_.pixel_dimensions.height)
+            on_add_text(doc_pt,(event->modifiers()&Qt::AltModifier)?std::nullopt:pick_layer(doc_pt));
     } else if (active_tool_ == ActiveTool::Crop) {
         cropping_ = true;
         crop_start_doc_ = doc_pt;

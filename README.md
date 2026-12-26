@@ -2,6 +2,20 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Direct canvas typing in 0.1.5
+
+Press **T**, choose **Meitei Mayek**, **Bengali** or **Hindi** in the Text toolbar, then click the page and type with Latin keys. The word changes as you type. Use **F6** to cycle scripts in the same layer. **System keyboard** accepts your installed IME and normal English input. Pasted Unicode stays unchanged.
+
+| Choose | Type | On the page |
+| --- | --- | --- |
+| Meitei Mayek | `meitei mayek` | ꯃꯩꯇꯩ ꯃꯌꯦꯛ |
+| Bengali | `aami bangla` | আমি বাংলা |
+| Hindi | `namaste hindii` | नमस्ते हिन्दी |
+
+**Enter** adds a line. **Ctrl+Enter** or **Done** commits an editable text layer. **Esc** cancels. Click existing point text to replace it or move the caret to revise a word. Alt-click to start another layer over it. Undo after committing reverses the whole edit. Finish typing before switching documents. Uncommitted characters are outside the recovery checkpoint.
+
+Conversion is rule-based. Type lowercase words. In Bengali and Hindi use `aa`, `ii`, `uu` for long vowels, `T` and `D` for retroflex consonants, `M` for anusvara and `~` for a virama. In Meitei Mayek try `ei`, `ou`, `ng` and `kh`. Backspace revises the active Roman spelling. Use **Edit text → Typing → Keys** for individual characters and marks. The dialog also handles rotated, framed, aligned and path text. For exact spellings use native input and check the final proof. Inline type is enlarged at small zoom levels and may shift when the final layout is shaped.
+
 ## Workflow update 0.1.4
 
 - **Cut, copy and paste** selected root objects with Ctrl+X/C/V. Groups travel with their children. Select clipping dependencies together. The Omega clipboard stores editable layers, including hidden content, up to 128 MiB. Paste can also place a system clipboard picture. Undo reverses a transfer in the destination document.

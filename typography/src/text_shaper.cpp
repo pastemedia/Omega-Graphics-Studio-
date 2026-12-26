@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/typography/bundled_fonts.hpp"
 #include "omega/typography/text_shaper.hpp"
 
 #include <ft2build.h>
@@ -126,6 +127,13 @@ struct TextShaper::Impl {
             return it->second;
         }
         FT_Face face = nullptr;
+        for (const auto& font : bundled_fonts()) {
+            if (path != font.name) continue;
+            if (FT_New_Memory_Face(ft, font.bytes.data(), static_cast<FT_Long>(font.bytes.size()), 0, &face))
+                return nullptr;
+            faces.emplace(path, face);
+            return face;
+        }
         if (FT_New_Face(ft, path.c_str(), 0, &face) != 0) {
             return nullptr;
         }

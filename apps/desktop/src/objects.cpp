@@ -3,6 +3,7 @@
 #include "omega/tools/vector_shapes.hpp"
 #include "omega/typography/text_layout.hpp"
 #include "omega/typography/font_fallback.hpp"
+#include <QComboBox>
 #include <QPainter>
 #include <QActionGroup>
 #include <QMenu>
@@ -319,6 +320,12 @@ void MainWindow::build_context(){
     }
     context_->addAction("Clear",canvas_,&CanvasViewportWidget::clear_selection);
     section("selection");
+    typing_language_=new QComboBox;
+    typing_language_->setAccessibleName("Canvas typing language");
+    typing_language_->addItems({"System keyboard","Meitei Mayek","Bengali","Hindi"});
+    typing_language_->setToolTip("Choose a typing language, then click the page. F6 cycles languages while typing.");
+    context_->addWidget(typing_language_);
+    context_->addAction("Done",this,&MainWindow::finish_typing);
     const QStringList labels={"Size","Tracking","Leading"};
     for(int i=0;i<3;++i){
         auto* field=new QDoubleSpinBox;
@@ -332,6 +339,7 @@ void MainWindow::build_context(){
         connect(field,&QDoubleSpinBox::valueChanged,this,[this,i](double value){
             auto id=canvas_->selected_layer();
             auto* l=id?doc_.find_layer(*id):nullptr;
+            if(i==0)new_type_size_=value;
             if(!l||l->common.kind!=doc::LayerKind::Text||canvas_->objects().size()!=1)return;
             edit_layer(*id,[&](doc::Layer& next){
                 if(i==0)next.text.font_size_px=value;
@@ -378,7 +386,7 @@ void MainWindow::update_context(){
     QString section,hint;
     if(tool==T::Move)section="object";
     else if(tool==T::NodeEdit)hint="Drag white anchors or turquoise curve handles on the first path. Release to commit.";
-    else if(tool==T::Text){section="type";hint="Click the page to add text";}
+    else if(tool==T::Text){section="type";hint="Click to type · Ctrl+Enter to finish";}
     else if(tool==T::Shape){section="shape";hint="Shift-drag for equal sides";}
     else if((tool>=T::SelectRect&&tool<=T::MagicWand)||(tool>=T::Lasso&&tool<=T::SelectBrush))section="selection";
     else if((tool>=T::Brush&&tool<=T::Heal)||canvas_->local_brush()){
@@ -401,7 +409,8 @@ void MainWindow::update_context(){
         for(int i=0;i<3;++i){
             auto* field=context_->findChild<QDoubleSpinBox*>("typeField"+QString::number(i));
             QSignalBlocker block(field);
-            field->setEnabled(enabled);
+            field->setEnabled(enabled||i==0);
+            if(!enabled&&i==0)field->setValue(new_type_size_);
             if(enabled)field->setValue(i==0?l->text.font_size_px:i==1?l->text.tracking_em:l->text.leading_multiplier);
         }
         if(enabled)hint.clear();

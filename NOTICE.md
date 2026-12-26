@@ -40,3 +40,9 @@
 - [ ] **Pinned Version Audit**: Re-verify exact licenses of transitive dependencies (including `vcpkg`, Cargo crates via `cargo-deny`/`cargo-license`, and Linux packages) after Phase 0 dependency pinning and before every public release.
 - [ ] **Original Branding & Assets**: Use exclusively original product naming, icons, visual identity, and properly licensed fonts/ICC profiles. Do not copy proprietary Adobe branding or UI assets.
 - [ ] **Code Signing & Offline Integrity**: Sign Windows installers, publish SHA-256 release checksums, and verify zero unexpected network calls during offline operation.
+
+### Bundled fallback fonts
+
+Omega includes unmodified Noto Sans Meetei Mayek, Noto Sans Bengali and
+Noto Sans Devanagari Regular from Debian fonts-noto-core, licensed under
+SIL Open Font License 1.1. See typography/fonts/OFL.txt or Help → Noto font license.

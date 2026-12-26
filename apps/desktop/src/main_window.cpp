@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/typography/bundled_fonts.hpp"
+#include <QPlainTextEdit>
+#include <QKeyEvent>
 #include "safe_output.hpp"
 #include "workspace.hpp"
 #include <QSaveFile>
@@ -424,10 +427,19 @@ void MainWindow::build_menus_and_bars() {
     });
 
     auto* help_menu = menuBar()->addMenu("&Help");
+    help_menu->addAction("Noto font license", [this] {
+        auto* view = new QPlainTextEdit(QString::fromUtf8(typo::font_license()), this);
+        view->setWindowFlag(Qt::Window);
+        view->setAttribute(Qt::WA_DeleteOnClose);
+        view->setReadOnly(true);
+        view->setWindowTitle("Noto Sans · Meetei Mayek, Bengali and Devanagari");
+        view->resize(600, 460);
+        view->show();
+    });
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.1.4\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.1.5\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1392,6 +1404,7 @@ bool MainWindow::confirm_unsaved() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    finish_typing();
     if (!confirm_unsaved()) {
         event->ignore();
         return;
@@ -1446,6 +1459,7 @@ void MainWindow::open_project(const std::filesystem::path& path) {
 bool MainWindow::on_save_ogd() {return save_project(false);}
 
 bool MainWindow::save_project(bool asCopy) {
+    finish_typing();
     if(!asCopy&&!property("bookGroup").toString().isEmpty()&&current_path_.empty()){
         QMessageBox choice(QMessageBox::Question,"Save book page","Save the whole book or just this page?",
                            QMessageBox::Cancel,this);
@@ -1529,6 +1543,39 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests() || !suite_tests()) return false;
     if (height()>1000 || width()>1540) return false;
     const auto type_id = *canvas_->selected_layer();
+    const auto before=doc_.layers.size();
+    typing_language_->setCurrentIndex(1);
+    canvas_type({130,160},{});
+    auto* inlineText=canvas_->findChild<QPlainTextEdit*>("canvasText");
+    if(!inlineText)return false;
+    auto key=[&](int k,QString input={},Qt::KeyboardModifiers mods={}){
+        QKeyEvent event(QEvent::KeyPress,k,mods,input);
+        QApplication::sendEvent(inlineText,&event);
+    };
+    auto typeWord=[&](QString word){
+        for(QChar c:word)key(c.toUpper().unicode(),QString(c));
+    };
+    typeWord("meitei mayek ");
+    key(Qt::Key_F6);
+    typeWord("bangla ");
+    key(Qt::Key_F6);
+    typeWord("hindix");
+    key(Qt::Key_Backspace);
+    key(Qt::Key_Return,{},Qt::ControlModifier);
+    auto typed=canvas_->selected_layer();
+    if(!typed||doc_.layers.size()!=before+1||
+        doc_.layers.at(*typed).text.text_utf8!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ বাংলা हिन्दी")return false;
+    canvas_type({},typed);
+    inlineText=canvas_->findChild<QPlainTextEdit*>("canvasText");
+    if(!inlineText)return false;
+    typeWord("namaste");
+    if(inlineText->toPlainText()!="नमस्ते")return false;
+    key(Qt::Key_Escape);
+    if(doc_.layers.at(*typed).text.text_utf8!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ বাংলা हिन्दी"||
+        !undo_.undo(doc_)||doc_.layers.size()!=before)return false;
+    typing_language_->setCurrentIndex(0);
+    canvas_->set_selected_layer(type_id);
+    refresh_panels();
     save_asset();
     if (assets_->count()!=1) return false;
     edit_layer(type_id,[](auto& l){l.common.visible=false;},"Visibility");

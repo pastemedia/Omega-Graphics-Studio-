@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "src/script_input.hpp"
+#include "omega/typography/bundled_fonts.hpp"
+#include <QFontDatabase>
 #include "src/main_window.hpp"
 #include "src/studio_art.hpp"
 #include "src/workspace.hpp"
@@ -26,6 +29,11 @@ int main(int argc, char** argv) {
     }
 
     QApplication app(argc, argv);
+    for (auto& font : omega::typo::bundled_fonts()) {
+        const auto bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(font.bytes.data()),
+                                                   static_cast<qsizetype>(font.bytes.size()));
+        QFontDatabase::addApplicationFontFromData(bytes);
+    }
     app.setApplicationName("Omega Graphics Studio");
     app.setOrganizationName("Omega");
 
@@ -98,7 +106,7 @@ int main(int argc, char** argv) {
             QTimer::singleShot(0,&win,&omega::ui::Workspace::welcome);
         QApplication::processEvents();
         if (smoke_test) {
-            const bool ok = win.run_smoke_test(data_dir);
+            const bool ok = omega::ui::test_script_input() && win.run_smoke_test(data_dir);
             std::cout << (ok ? "omega-desktop smoke-test OK\n" : "omega-desktop smoke-test FAILED\n");
             exit_code = ok ? 0 : 1;
         } else {

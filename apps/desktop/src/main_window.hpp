@@ -89,6 +89,10 @@ private:
     void start_art(int index);
     void insert_layer(doc::Layer layer);
     void edit_layer(const Uuid& id, const std::function<void(doc::Layer&)>& change, const char* label,bool backup=false);
+    QComboBox* typing_language_=nullptr;
+    double new_type_size_=64;
+    void canvas_type(DocumentCoord point, std::optional<Uuid> hit);
+    void finish_typing();
     void edit_type(DocumentCoord point, std::optional<Uuid> existing = {});
     void place_image(const QString& file);
     void choose_ink(QColor colour);

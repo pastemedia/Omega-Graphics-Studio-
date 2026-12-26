@@ -72,7 +72,9 @@ public:
     std::function<void(Uuid)> on_edit_text;
     std::function<void(Uuid,doc::VectorPath)> on_curve;
     void zoom_at(double level, QPointF anchor);
-    std::function<void(DocumentCoord)> on_add_text;
+    std::function<void(DocumentCoord,std::optional<Uuid>)> on_add_text;
+    std::optional<Uuid> editing_text;
+    QPointF canvas_position(DocumentCoord point) const;
 
     std::function<void(double)> size_changed;
     void set_brush_size(double px);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "script_input.hpp"
 #include "editions.hpp"
 #include "safe_output.hpp"
 #include "main_window.hpp"
@@ -172,6 +173,9 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
         families.setCurrentIndex(row);
         selectFont(row);
     });
+    content.setParent(&dlg);
+    content.setAccessibleName("Layer text");
+    form.addRow(script_input(content));
     form.addRow(&content);
     QComboBox styles;
     styles.addItem("Custom");
@@ -776,7 +780,7 @@ void MainWindow::build_library() {
     library_->setMinimumWidth(232);
     library_->setMaximumWidth(275);
     addDockWidget(Qt::LeftDockWidgetArea,library_);
-    canvas_->on_add_text=[this](DocumentCoord pt){ edit_type(pt); };
+    canvas_->on_add_text=[this](DocumentCoord pt,std::optional<Uuid> hit){ canvas_type(pt,hit); };
     choose_ink(ink_);
 }
 } // namespace omega::ui
