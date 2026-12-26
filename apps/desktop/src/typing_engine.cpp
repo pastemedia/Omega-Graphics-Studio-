@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "typing_engine.hpp"
+#include "typing_words.hpp"
+#include <QHash>
+#include <QSet>
+
+#include <algorithm>
+
+namespace omega::ui::typing {
+const Script scripts[] = {
+    {"Meitei Mayek", "meitei mayek", "ꯀꯁꯂꯃꯄꯅꯆꯇꯈꯉꯊꯋꯌꯍꯎꯏꯐꯑꯒꯓꯔꯕꯖꯗꯘꯙꯚ",
+     "ꯛꯜꯝꯞꯟꯠꯡꯢꯣꯤꯥꯦꯧꯨꯩꯪ꯫꯬꯭", "꯰꯱꯲꯳꯴꯵꯶꯷꯸꯹"},
+    {"Bengali", "aami bangla", "কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়ৎৰৱ",
+     "অআইঈউঊঋএঐওঔািীুূৃেৈোৌ্ঁংঃ়।", "০১২৩৪৫৬৭৮৯"},
+    {"Hindi", "namaste hindii", "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळक़ख़ग़ज़ड़ढ़फ़",
+     "अआइईउऊऋएऐओऔािीुूृेैोौ्ँंः़।", "०१२३४५६७८९"}
+};
+
+// Case distinguishes dental and retroflex letters. Keep the longest matching token.
+struct Token { QString roman, mayek, bengali, hindi; };
+const Token consonants[] = {
+    {"k","ꯀ","ক","क"},{"kh","ꯈ","খ","ख"},{"g","ꯒ","গ","ग"},{"gh","ꯘ","ঘ","घ"},
+    {"ng","ꯉ","ঙ","ङ"},{"ch","ꯆ","চ","च"},{"chh","ꯆ","ছ","छ"},{"j","ꯖ","জ","ज"},
+    {"jh","ꯓ","ঝ","झ"},{"ny","","ঞ","ञ"},{"T","","ট","ट"},{"Th","","ঠ","ठ"},
+    {"D","","ড","ड"},{"Dh","","ঢ","ढ"},{"N","","ণ","ण"},{"t","ꯇ","ত","त"},
+    {"th","ꯊ","থ","थ"},{"d","ꯗ","দ","द"},{"dh","ꯙ","ধ","ध"},{"n","ꯅ","ন","न"},
+    {"p","ꯄ","প","प"},{"ph","ꯐ","ফ","फ"},{"b","ꯕ","ব","ब"},{"bh","ꯚ","ভ","भ"},
+    {"m","ꯃ","ম","म"},{"y","ꯌ","য","य"},{"r","ꯔ","র","र"},{"l","ꯂ","ল","ल"},
+    {"w","ꯋ","ৱ","व"},{"v","ꯋ","ভ","व"},{"sh","ꯁ","শ","श"},{"Sh","","ষ","ष"},
+    {"s","ꯁ","স","स"},{"h","ꯍ","হ","ह"},{"f","ꯐ","ফ","फ़"},{"z","","জ","ज़"},
+    {"c","ꯆ","চ","च"},{"x","ꯛꯁ","ক্ষ","क्ष"},{"q","ꯀ","ক","क़"},
+    {"z","ꯖ","",""},{"ksh","","ক্ষ","क्ष"},{"gy","","জ্ঞ","ज्ञ"}
+};
+const Token vowels[] = {
+    {"a","ꯑ","অ","अ"},{"aa","ꯑꯥ","আ","आ"},{"i","ꯏ","ই","इ"},{"ii","ꯏ","ঈ","ई"},
+    {"ee","ꯏ","ঈ","ई"},{"u","ꯎ","উ","उ"},{"uu","ꯎ","ঊ","ऊ"},{"oo","ꯎ","ঊ","ऊ"},
+    {"e","ꯑꯦ","এ","ए"},{"ai","ꯑꯩ","ঐ","ऐ"},{"ei","ꯑꯩ","ঐ","ऐ"},
+    {"o","ꯑꯣ","ও","ओ"},{"au","ꯑꯧ","ঔ","औ"},{"ou","ꯑꯧ","ঔ","औ"},{"Ri","","ঋ","ऋ"}
+};
+const QString marks[] = {" ꯥꯤꯤꯤꯨꯨꯨꯦꯩꯩꯣꯧꯧ"," ািীীুূূেৈৈোৌৌৃ"," ािीीुूूेैैोौौृ"};
+QString value(const Token& t,int id) {
+    return id==0?t.mayek:id==1?t.bengali:t.hindi;
+}
+
+static QString phonetic(QStringView input,int id) {
+    QString out;
+    bool pending=false;
+    auto closeSyllable=[&]{
+        if(pending && id==0){
+            auto pos=QStringLiteral("ꯀꯂꯃꯄꯅꯇꯉ").indexOf(out.back());
+            if(pos>=0)out.back()=QChar(static_cast<ushort>(0xabdb+pos));
+        }
+        pending=false;
+    };
+    while(!input.isEmpty()){
+        const Token* token=nullptr;
+        auto consider=[&](const Token& t){
+            if((!token||t.roman.size()>token->roman.size()) && input.startsWith(t.roman)
+                && !value(t,id).isEmpty())token=&t;
+        };
+        for(const auto& c:consonants)consider(c);
+        int vowel=-1;
+        for(int i=0;i<int(std::size(vowels));++i){
+            consider(vowels[i]);
+            if(token==&vowels[i])vowel=i;
+        }
+        if(!token){
+            QChar ch=input.front();
+            input=input.sliced(1);
+            if(ch=='~'){
+                out+=id==0?"꯭":id==1?"্":"्";
+                pending=false;
+                continue;
+            }
+            closeSyllable();
+            if(ch>='0'&&ch<='9')out+=scripts[id].numbers.at(ch.digitValue());
+            else if(ch=='M')out+=id==0?"ꯪ":id==1?"ং":"ं";
+            else if(ch=='|')out+=id==0?"꯫":"।";
+            else if(ch!='\'')out+=ch;
+            continue;
+        }
+        input=input.sliced(token->roman.size());
+        if(vowel>=0){
+            if(!pending)out+=value(*token,id);
+            else if(vowel>0)out+=marks[id][vowel];
+            pending=false;
+        }else if(id==1 && token->roman=="ng" && (input.isEmpty() || !QStringLiteral("aeiou").contains(input.front()))){
+            out+="ং";
+            pending=false;
+        }else{
+            if(id==0)closeSyllable();
+            else if(pending)out+=id==1?"্":"्";
+            out+=value(*token,id);
+            pending=true;
+        }
+    }
+    closeSyllable();
+    return out;
+}
+
+namespace {
+struct Entry {
+    QString key, text;
+    QStringList followers;
+};
+struct Dictionary {
+    QList<Entry> entries;
+    QHash<QString,QString> preferred;
+    QHash<QString,QStringList> next;
+};
+Dictionary dictionaries[3];
+const Dictionary& dictionary(int id) {
+    if(dictionaries[id].entries.isEmpty())setWords({},id);
+    return dictionaries[id];
+}
+
+bool asciiLetter(QChar c){
+    return c.unicode()<128 && c.isLetter();
+}
+
+// Bound work per keystroke. One edit includes swapping two adjacent letters.
+int distance(QStringView a,QStringView b,int limit) {
+    if(a.size()>48||b.size()>48||std::abs(a.size()-b.size())>limit)return limit+1;
+    int prev2[49]{},prev[49]{},row[49]{};
+    for(int j=0;j<=b.size();++j)prev[j]=j;
+    for(int i=1;i<=a.size();++i){
+        row[0]=i;
+        int best=i;
+        for(int j=1;j<=b.size();++j){
+            row[j]=std::min({prev[j]+1,row[j-1]+1,prev[j-1]+(a[i-1]!=b[j-1])});
+            if(i>1&&j>1&&a[i-1]==b[j-2]&&a[i-2]==b[j-1])
+                row[j]=std::min(row[j],prev2[j-2]+1);
+            best=std::min(best,row[j]);
+        }
+        if(best>limit)return limit+1;
+        std::copy_n(prev,b.size()+1,prev2);
+        std::copy_n(row,b.size()+1,prev);
+    }
+    return prev[b.size()];
+}
+}
+
+QString validateWords(QString data,int id){
+    const auto lines=data.split('\n');
+    if(lines.size()>501||data.size()>40000)return "Use up to 500 entries.";
+    QSet<QString> seen;
+    const QChar::Script script[]={QChar::Script_MeeteiMayek,QChar::Script_Bengali,QChar::Script_Devanagari};
+    int n=0;
+    for(auto line:lines){
+        ++n;
+        auto pair=line.simplified().split(' ');
+        if(line.trimmed().isEmpty())continue;
+        if(pair.size()!=2||pair[0].size()>40||pair[1].size()>48||
+           !std::all_of(pair[0].begin(),pair[0].end(),asciiLetter))
+            return QString("Line %1 needs a Roman key and one word.").arg(n);
+        if(seen.contains(pair[0].toLower()))return QString("Duplicate key on line %1.").arg(n);
+        seen.insert(pair[0].toLower());
+        if(!pair[1].front().isLetter())return QString("Start the spelling with a letter on line %1.").arg(n);
+        for(QChar c:pair[1]){
+            if(c.unicode()==0x200c||c.unicode()==0x200d)continue;
+            if(c.script()!=script[id]||(!c.isLetter()&&!c.isMark()))
+                return QString("Check the %1 spelling on line %2.").arg(scripts[id].name).arg(n);
+        }
+    }
+    return {};
+}
+
+void setWords(QString data,int id){
+    Dictionary d;
+    if(!data.isEmpty()&&!validateWords(data,id).isEmpty())data.clear();
+    data+='\n'+QString::fromUtf8(words[id]);
+    for(const auto& line:data.split('\n',Qt::SkipEmptyParts)){
+        auto fields=line.simplified().split(' ');
+        if(fields.size()<2)continue;
+        auto aliases=fields.takeFirst().toLower().split(',');
+        auto text=fields.takeFirst().normalized(QString::NormalizationForm_C);
+        for(const auto& key:aliases){
+            if(!d.preferred.contains(key))d.preferred.insert(key,text);
+            d.entries.append(Entry{key,text,fields});
+        }
+    }
+    for(const auto& e:d.entries)
+        for(const auto& key:e.followers)
+            if(d.preferred.contains(key)&&!d.next[e.text].contains(d.preferred[key]))
+                d.next[e.text].append(d.preferred[key]);
+    dictionaries[id]=std::move(d);
+}
+
+QString convert(QStringView input,int id){
+    const auto& d=dictionary(id);
+    QString result;
+    while(!input.isEmpty()){
+        if(!asciiLetter(input.front()) && input.front()!='~' && input.front()!='\''){
+            result+=phonetic(input.left(1),id);
+            input=input.sliced(1);
+            continue;
+        }
+        qsizetype count=0;
+        while(count<input.size() && (asciiLetter(input[count])||input[count]=='~'||input[count]=='\''))++count;
+        QString key=input.left(count).toString();
+        input=input.sliced(count);
+        // Preserve explicit phonetic capitals (T, D, N, Sh, M, Ri).
+        const bool reserved=key.startsWith("Ri") || key.startsWith("Sh") ||
+            (id!=0 && QStringLiteral("TDN").contains(key.front())) || key=="M";
+        if(key.size()>1 && (key==key.toUpper() || (!reserved && key.mid(1)==key.mid(1).toLower())))
+            key=key.toLower();
+        auto exact=d.preferred.constFind(key);
+        if(exact!=d.preferred.cend())result+=exact.value();
+        else if(reserved&&key.size()>1&&d.preferred.contains(key.toLower()))
+            result+=d.preferred.value(key.toLower());
+        else {
+            // Keep dictionary stems intact before productive Meitei suffixes.
+            bool compound=false;
+            if(id==0 && key.size()>4){
+                for(auto suffix:{"sing","gi","ki","da","ta","bu","pu","pa","ba","na"}){
+                    const auto tail=QString::fromLatin1(suffix);
+                    if(!key.endsWith(tail)||key.size()-tail.size()<3)continue;
+                    auto stem=d.preferred.constFind(key.chopped(tail.size()));
+                    if(stem==d.preferred.cend())continue;
+                    result+=stem.value()+phonetic(tail,id);
+                    compound=true;
+                    break;
+                }
+            }
+            if(!compound)result+=phonetic(key,id);
+        }
+    }
+    return result;
+}
+
+QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
+    const auto& d=dictionary(id);
+    roman=roman.toLower();
+    displayed=displayed.normalized(QString::NormalizationForm_C);
+    const auto context=d.next.value(previous.normalized(QString::NormalizationForm_C));
+    QList<Choice> output;
+    auto add=[&](QString text,QString reason){
+        if(text.isEmpty()||text==displayed||output.size()>=3)return;
+        for(auto& c:output)if(c.word==text)return;
+        output.append(Choice{text,reason});
+    };
+    if(roman.isEmpty()&&displayed.isEmpty()){
+        for(auto word:context)add(word,"Next");
+        return output;
+    }
+    const bool native=roman.isEmpty();
+    const auto query=native?displayed:roman;
+    if(query.size()>48||query.isEmpty()||(!native&&!std::all_of(query.begin(),query.end(),asciiLetter)))return {};
+    struct Match {int rank; QString text, reason;};
+    QList<Match> matches;
+    bool known=false;
+    for(const auto& e:d.entries){
+        const auto& key=native?e.text:e.key;
+        if(key==query)known=true;
+    }
+    for(const auto& e:d.entries){
+        const auto& key=native?e.text:e.key;
+        if(e.text==displayed)continue;
+        if(key==query)matches.append({0,e.text,"Variant"});
+        else if(key.startsWith(query)){
+            int score=context.contains(e.text)?1:10+int(key.size()-query.size());
+            matches.append({score,e.text,"Complete"});
+        }else if(!known&&query.size()>=3){
+            const int limit=query.size()>=7?2:1;
+            const int edits=distance(query,key,limit);
+            if(edits<=limit)matches.append({25+10*edits+(key.front()!=query.front()),e.text,"Spelling"});
+        }
+    }
+    std::stable_sort(matches.begin(),matches.end(),[](const Match& a,const Match& b){return a.rank<b.rank;});
+    for(const auto& match:matches)add(match.text,match.reason);
+    if(!native&&known)add(phonetic(roman,id),"Literal");
+    if(!native&&!known&&roman.size()>=3&&id!=0){
+        // Offer ambiguous vowel lengths as choices, never autocorrect.
+        if(roman.endsWith('i'))add(phonetic(roman+"i",id),"Long vowel");
+        if(roman.endsWith('u'))add(phonetic(roman+"u",id),"Long vowel");
+        if(id==1 && roman.contains('o')){
+            auto alternative=roman;
+            for(int i=1;i<alternative.size();++i)
+                if(alternative[i]=='o'&&!QStringLiteral("aeiou").contains(roman[i-1]))alternative[i]='a';
+            add(phonetic(alternative,id),"Inherent vowel");
+        }
+        auto pos=roman.lastIndexOf('a');
+        if(pos>=0&&!roman.contains("aa"))add(phonetic(QString(roman).insert(pos,'a'),id),"Long vowel");
+        if(roman.contains("ri"))add(phonetic(QString(roman).replace("ri","Ri"),id),"Vocalic R");
+    }
+    return output;
+}
+
+bool checkEngine(){
+    for(int id=0;id<3;++id){
+        setWords({},id);
+        for(const auto& e:dictionary(id).entries){
+            if(!validateWords(e.key+" "+e.text,id).isEmpty()){qWarning("Invalid word: %s",qPrintable(e.key));return false;}
+            for(auto& key:e.followers)if(!dictionary(id).preferred.contains(key))return false;
+        }
+    }
+    auto first=[](int id,QString key,QString expected,QString previous={}){
+        auto choices=suggest(id,key,convert(key,id),previous);
+        return !choices.isEmpty()&&choices.front().word==expected;
+    };
+    if(!first(0,"mei","ꯃꯩꯇꯩ")||!first(1,"banlga","বাংলা")||!first(2,"namatse","नमस्ते")||
+       !first(0,"","ꯃꯌꯦꯛ","ꯃꯩꯇꯩ")||!first(1,"","ভাষা","বাংলা")||!first(2,"","हैं","कैसे")||
+       !first(0,"mayke","ꯃꯌꯦꯛ")||!first(1,"bangl","বাংলা")||!first(2,"namas","नमस्ते"))return false;
+    auto native=suggest(2,{},"नमसते",{});
+    if(native.isEmpty()||native.front().word!="नमस्ते")return false;
+    if(validateWords("test wrong",2).isEmpty()||validateWords("same घर\nsame राम",2).isEmpty())return false;
+    setWords("hindi हिंदी",2);
+    bool personal=convert(u"hindi",2)=="हिंदी";
+    setWords({},2);
+    return personal&&convert(u"hindi",2)=="हिन्दी"&&convert(u"kRi",2)=="कृ"&&
+        convert(u"kRi",1)=="কৃ"&&convert(u"loktakgi",0)=="ꯂꯣꯛꯇꯥꯛꯒꯤ";
+}
+}

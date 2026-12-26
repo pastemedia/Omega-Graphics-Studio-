@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "typing_engine.hpp"
 #include "main_window.hpp"
 #include <QApplication>
 #include <QInputMethod>
@@ -14,6 +15,10 @@
 #include "omega/typography/text_shaper.hpp"
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QMessageBox>
+#include <QTabWidget>
+#include <QSettings>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTimer>
@@ -29,112 +34,8 @@
 
 namespace omega::ui {
 namespace {
-struct Script {
-    QString name, example, letters, signs, numbers;
-};
-const Script scripts[] = {
-    {"Meitei Mayek", "meitei mayek", "ꯀꯁꯂꯃꯄꯅꯆꯇꯈꯉꯊꯋꯌꯍꯎꯏꯐꯑꯒꯓꯔꯕꯖꯗꯘꯙꯚ",
-     "ꯛꯜꯝꯞꯟꯠꯡꯢꯣꯤꯥꯦꯧꯨꯩꯪ꯫꯬꯭", "꯰꯱꯲꯳꯴꯵꯶꯷꯸꯹"},
-    {"Bengali", "aami bangla", "কখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযরলশষসহড়ঢ়য়ৎৰৱ",
-     "অআইঈউঊঋএঐওঔািীুূৃেৈোৌ্ঁংঃ়।", "০১২৩৪৫৬৭৮৯"},
-    {"Hindi", "namaste hindii", "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळक़ख़ग़ज़ड़ढ़फ़",
-     "अआइईउऊऋएऐओऔािीुूृेैोौ्ँंः़।", "०१२३४५६७८९"}
-};
-
-// Case distinguishes dental and retroflex letters. Keep the longest matching token.
-struct Token { QString roman, mayek, bengali, hindi; };
-const Token consonants[] = {
-    {"k","ꯀ","ক","क"},{"kh","ꯈ","খ","ख"},{"g","ꯒ","গ","ग"},{"gh","ꯘ","ঘ","घ"},
-    {"ng","ꯉ","ঙ","ङ"},{"ch","ꯆ","চ","च"},{"chh","ꯆ","ছ","छ"},{"j","ꯖ","জ","ज"},
-    {"jh","ꯓ","ঝ","झ"},{"ny","","ঞ","ञ"},{"T","","ট","ट"},{"Th","","ঠ","ठ"},
-    {"D","","ড","ड"},{"Dh","","ঢ","ढ"},{"N","","ণ","ण"},{"t","ꯇ","ত","त"},
-    {"th","ꯊ","থ","थ"},{"d","ꯗ","দ","द"},{"dh","ꯙ","ধ","ध"},{"n","ꯅ","ন","न"},
-    {"p","ꯄ","প","प"},{"ph","ꯐ","ফ","फ"},{"b","ꯕ","ব","ब"},{"bh","ꯚ","ভ","भ"},
-    {"m","ꯃ","ম","म"},{"y","ꯌ","য","य"},{"r","ꯔ","র","र"},{"l","ꯂ","ল","ल"},
-    {"w","ꯋ","ৱ","व"},{"v","ꯋ","ভ","व"},{"sh","ꯁ","শ","श"},{"Sh","","ষ","ष"},
-    {"s","ꯁ","স","स"},{"h","ꯍ","হ","ह"},{"f","ꯐ","ফ","फ़"},{"z","","জ","ज़"},
-    {"ksh","","ক্ষ","क्ष"},{"gy","","জ্ঞ","ज्ञ"}
-};
-const Token vowels[] = {
-    {"a","ꯑ","অ","अ"},{"aa","ꯑꯥ","আ","आ"},{"i","ꯏ","ই","इ"},{"ii","ꯏ","ঈ","ई"},
-    {"ee","ꯏ","ঈ","ई"},{"u","ꯎ","উ","उ"},{"uu","ꯎ","ঊ","ऊ"},{"oo","ꯎ","ঊ","ऊ"},
-    {"e","ꯑꯦ","এ","ए"},{"ai","ꯑꯩ","ঐ","ऐ"},{"ei","ꯑꯩ","ঐ","ऐ"},
-    {"o","ꯑꯣ","ও","ओ"},{"au","ꯑꯧ","ঔ","औ"},{"ou","ꯑꯧ","ঔ","औ"}
-};
-const QString marks[] = {" ꯥꯤꯤꯤꯨꯨꯨꯦꯩꯩꯣꯧꯧ"," ািীীুূূেৈৈোৌৌ"," ािीीुूूेैैोौौ"};
-QString value(const Token& t,int id) {
-    return id==0?t.mayek:id==1?t.bengali:t.hindi;
-}
-
-QString convert(QStringView input,int id) {
-    QString out;
-    bool pending=false;
-    auto closeSyllable=[&]{
-        if(pending && id==0){
-            auto pos=QStringLiteral("ꯀꯂꯃꯄꯅꯇꯉ").indexOf(out.back());
-            if(pos>=0)out.back()=QChar(static_cast<ushort>(0xabdb+pos));
-        }
-        pending=false;
-    };
-    bool wordStart=true;
-    while(!input.isEmpty()){
-        // Common spellings whose vowel length is ambiguous in casual Roman input.
-        if(wordStart){
-            const auto alias=id==1?QStringView(u"bangla"):id==2?QStringView(u"hindi"):QStringView();
-            if(!alias.isEmpty() && input.startsWith(alias,Qt::CaseInsensitive)
-                && (input.size()==alias.size() || !input[alias.size()].isLetter())){
-                out+=id==1?"বাংলা":"हिन्दी";
-                input=input.sliced(alias.size());
-                wordStart=false;
-                continue;
-            }
-        }
-        wordStart=!input.front().isLetter();
-        const Token* token=nullptr;
-        auto consider=[&](const Token& t){
-            if((!token||t.roman.size()>token->roman.size()) && input.startsWith(t.roman)
-                && !value(t,id).isEmpty())token=&t;
-        };
-        for(const auto& c:consonants)consider(c);
-        int vowel=-1;
-        for(int i=0;i<int(std::size(vowels));++i){
-            consider(vowels[i]);
-            if(token==&vowels[i])vowel=i;
-        }
-        if(!token){
-            QChar ch=input.front();
-            input=input.sliced(1);
-            if(ch=='~'){
-                out+=id==0?"꯭":id==1?"্":"्";
-                pending=false;
-                continue;
-            }
-            closeSyllable();
-            if(ch>='0'&&ch<='9')out+=scripts[id].numbers.at(ch.digitValue());
-            else if(ch=='M')out+=id==0?"ꯪ":id==1?"ং":"ं";
-            else if(ch=='|')out+=id==0?"꯫":"।";
-            else if(ch!='\'')out+=ch;
-            continue;
-        }
-        input=input.sliced(token->roman.size());
-        if(vowel>=0){
-            if(!pending)out+=value(*token,id);
-            else if(vowel>0)out+=marks[id][vowel];
-            pending=false;
-        }else if(id==1 && token->roman=="ng" && (input.isEmpty() || !QStringLiteral("aeiou").contains(input.front()))){
-            out+="ং";
-            pending=false;
-        }else{
-            if(id==0)closeSyllable();
-            else if(pending)out+=id==1?"্":"्";
-            out+=value(*token,id);
-            pending=true;
-        }
-    }
-    closeSyllable();
-    return out;
-}
-
+using typing::scripts;
+using typing::convert;
 class RomanField final : public QLineEdit {
     void keyPressEvent(QKeyEvent* e) override {
         if(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter){
@@ -143,6 +44,62 @@ class RomanField final : public QLineEdit {
         }else QLineEdit::keyPressEvent(e);
     }
 };
+}
+
+namespace {
+QString storageKey(int id){return "typing/words/"+QString::number(id);}
+}
+
+void load_typing_words(){
+    QSettings settings;
+    for(int id=0;id<3;++id)typing::setWords(settings.value(storageKey(id)).toString(),id);
+}
+
+void edit_typing_words(QWidget* parent,int language){
+    QDialog dlg(parent);
+    dlg.setWindowTitle("My spellings");
+    QVBoxLayout box(&dlg);
+    auto* intro=new QLabel("Enter a Roman key and one word per line. Your entries take priority on this device. "
+                           "Delete a line to restore the built-in spelling.");
+    intro->setWordWrap(true);
+    box.addWidget(intro);
+    auto* tabs=new QTabWidget;
+    box.addWidget(tabs);
+    QSettings settings;
+    const QString samples[]={"meitei ꯃꯤꯇꯩ","bhalo ভাল","hindi हिंदी"};
+    for(int i=0;i<3;++i){
+        auto* edit=new QPlainTextEdit(settings.value(storageKey(i)).toString());
+        edit->setPlaceholderText("Example    "+samples[i]);
+        edit->setAccessibleName(scripts[i].name+" personal dictionary");
+        edit->setStyleSheet("font-size: 18px;");
+        tabs->addTab(edit,scripts[i].name);
+    }
+    tabs->setCurrentIndex(std::max(0,language-1));
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+    box.addWidget(buttons);
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,[&]{
+        QString data[3];
+        for(int i=0;i<3;++i){
+            data[i]=static_cast<QPlainTextEdit*>(tabs->widget(i))->toPlainText().trimmed();
+            auto error=typing::validateWords(data[i],i);
+            if(!error.isEmpty()){
+                tabs->setCurrentIndex(i);
+                QMessageBox::warning(&dlg,"Check spelling list",error);
+                return;
+            }
+        }
+        for(int i=0;i<3;++i)settings.setValue(storageKey(i),data[i]);
+        settings.sync();
+        if(settings.status()!=QSettings::NoError){
+            QMessageBox::warning(&dlg,"My spellings","Cannot write local settings.");
+            return;
+        }
+        for(int i=0;i<3;++i)typing::setWords(data[i],i);
+        dlg.accept();
+    });
+    dlg.resize(510,380);
+    dlg.exec();
 }
 
 QWidget* script_input(QPlainTextEdit& editor) {
@@ -262,6 +219,7 @@ QWidget* script_input(QPlainTextEdit& editor) {
 }
 
 bool test_script_input(){
+    if(!typing::checkEngine())return false;
     if(convert(u"baanglaa",1)!="বাংলা" || convert(u"hindi",2)!="हिन्दी"
         || convert(u"meitei mayek",0)!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ" || convert(u"aami bangla",1)!="আমি বাংলা"
         || convert(u"namaste hindii",2)!="नमस्ते हिन्दी" || convert(u"kshi",2)!="क्षि"
@@ -303,6 +261,92 @@ class CanvasText final : public QPlainTextEdit {
     bool composing_=false;
     bool finished_=false;
 
+    QFrame* strip_;
+    QLabel* reading_;
+    QPushButton* candidates_[3]{};
+    QList<typing::Choice> choices_;
+    int from_=0;
+    int until_=0;
+    bool predictions_=true;
+
+    void resetComposition(){
+        roman_.clear();
+        choices_.clear();
+        strip_->hide();
+    }
+
+    void positionStrip(){
+        if(choices_.isEmpty()||finished_)return;
+        auto* canvas=parentWidget();
+        int needed=reading_->sizeHint().width()+24;
+        for(int i=0;i<choices_.size();++i){
+            int natural=candidates_[i]->sizeHint().width()+12;
+            needed+=natural;
+            static_cast<QHBoxLayout*>(strip_->layout())->setStretch(i+1,natural);
+        }
+        const int width=std::min(canvas->width(),needed);
+        const int height=strip_->sizeHint().height();
+        const int left=std::clamp(x()+cursorRect().x()-65,0,canvas->width()-width);
+        const int below=y()+this->height()+4;
+        const int above=y()-height-4;
+        int top=below+height<=canvas->height()?below:std::max(0,above);
+        strip_->setGeometry(left,top,width,height);
+        strip_->raise();
+    }
+
+    void predict(bool inspectNative=false){
+        choices_.clear();
+        strip_->hide();
+        auto cursor=textCursor();
+        if(finished_||!predictions_||mode_->currentIndex()==0||cursor.hasSelection())return;
+        const int id=mode_->currentIndex()-1;
+        const auto block=cursor.block().text();
+        until_=cursor.position();
+        int end=cursor.positionInBlock();
+        auto part=[](QChar c){return c.isLetter()||c.isMark()||c.unicode()==0x200c||c.unicode()==0x200d;};
+        // Never offer to replace a fragment inside an existing word.
+        if(end<block.size()&&part(block[end]))return;
+        int begin=end;
+        if(!roman_.isEmpty())begin=start_-cursor.block().position();
+        else if(inspectNative)while(begin>0&&part(block[begin-1]))--begin;
+        if(begin<0||begin>end||(begin>0&&part(block[begin-1])))return;
+        from_=cursor.block().position()+begin;
+        int last=begin;
+        while(last>0&&block[last-1].isSpace())--last;
+        int prev=last;
+        while(prev>0&&part(block[prev-1]))--prev;
+        choices_=typing::suggest(id,roman_,block.mid(begin,end-begin),block.mid(prev,last-prev));
+        if(choices_.isEmpty())return;
+        auto reason=choices_.front().reason;
+        reading_->setText(roman_.isEmpty()?reason:reason+"\n"+roman_.left(14));
+        for(int i=0;i<3;++i){
+            auto* button=candidates_[i];
+            button->setVisible(i<choices_.size());
+            if(i>=choices_.size())continue;
+            auto choice=choices_[i];
+            button->setText(QString::number(i+1)+"  "+choice.word);
+            auto label=QString("%1  %2  ·  Alt+%3").arg(choice.reason,choice.word).arg(i+1);
+            button->setAccessibleName(label);
+            button->setToolTip(label);
+        }
+        strip_->show();
+        positionStrip();
+    }
+
+    void choose(int index){
+        if(index<0||index>=choices_.size())return;
+        auto cursor=textCursor();
+        if(cursor.hasSelection()||cursor.position()!=until_){resetComposition();return;}
+        const auto replacement=choices_[index].word;
+        cursor.setPosition(from_,QTextCursor::KeepAnchor);
+        resetComposition();
+        cursor.beginEditBlock();
+        cursor.insertText(replacement);
+        cursor.endEditBlock();
+        setTextCursor(cursor);
+        setFocus();
+    }
+
     void replaceWord() {
         composing_=true;
         auto cursor=textCursor();
@@ -314,12 +358,19 @@ class CanvasText final : public QPlainTextEdit {
         cursor.endEditBlock();
         setTextCursor(cursor);
         composing_=false;
+        predict();
     }
 
     bool event(QEvent* event) override {
+        if(event->type()==QEvent::KeyPress && !choices_.isEmpty()){
+            auto* key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier){choose(0);return true;}
+        }
         if(event->type()==QEvent::ShortcutOverride){
             auto* key=static_cast<QKeyEvent*>(event);
-            if(!(key->modifiers()&(Qt::ControlModifier|Qt::MetaModifier|Qt::AltModifier)) ||
+            if((key->modifiers()==Qt::AltModifier && key->key()>=Qt::Key_1 && key->key()<=Qt::Key_3 && !choices_.isEmpty()) ||
+               (key->key()==Qt::Key_Space && key->modifiers()==Qt::ControlModifier && mode_->currentIndex()>0) ||
+               !(key->modifiers()&(Qt::ControlModifier|Qt::MetaModifier|Qt::AltModifier)) ||
                key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter){
                 event->accept();
                 return true;
@@ -332,31 +383,51 @@ class CanvasText final : public QPlainTextEdit {
         if(!finished_ && e->type()==QEvent::MouseButtonPress){
             auto* target=qobject_cast<QWidget*>(obj);
             if(target && target->window()==window() && target!=this && !isAncestorOf(target)
+                && target!=strip_ && !strip_->isAncestorOf(target)
                 && target!=mode_ && !mode_->isAncestorOf(target))finish(true);
         }
         return QPlainTextEdit::eventFilter(obj,e);
     }
     void focusOutEvent(QFocusEvent* e) override {
         QPlainTextEdit::focusOutEvent(e);
-        if(e->reason()!=Qt::PopupFocusReason && e->reason()!=Qt::ActiveWindowFocusReason
+        // Mouse clicks are handled by eventFilter. Qt may move focus to the
+        // canvas before a non-focusable suggestion button receives the press.
+        if(e->reason()!=Qt::MouseFocusReason && e->reason()!=Qt::PopupFocusReason && e->reason()!=Qt::ActiveWindowFocusReason
             && !mode_->hasFocus())
             finish(true);
     }
     void mousePressEvent(QMouseEvent* e) override {
-        roman_.clear();
+        resetComposition();
         QPlainTextEdit::mousePressEvent(e);
     }
     void inputMethodEvent(QInputMethodEvent* e) override {
-        roman_.clear();
+        resetComposition();
         QPlainTextEdit::inputMethodEvent(e);
+        if(e->preeditString().isEmpty()&&!e->commitString().isEmpty())predict(true);
     }
     void keyPressEvent(QKeyEvent* e) override {
+        if(e->key()==Qt::Key_Shift||e->key()==Qt::Key_Alt||e->key()==Qt::Key_Control||
+           e->key()==Qt::Key_Meta||e->key()==Qt::Key_AltGr)return;
+        if(e->key()==Qt::Key_F8){
+            predictions_=!predictions_;
+            predict(true);
+            return;
+        }
+        if(e->key()==Qt::Key_Space&&e->modifiers()==Qt::ControlModifier&&mode_->currentIndex()>0){
+            predictions_=true;
+            predict(true);
+            return;
+        }
+        if(!choices_.isEmpty()&&e->modifiers()==Qt::AltModifier&&e->key()>=Qt::Key_1&&e->key()<=Qt::Key_3){
+            choose(e->key()-Qt::Key_1);
+            return;
+        }
         if(e->key()==Qt::Key_Escape){finish(false);return;}
         if((e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter) && e->modifiers()&Qt::ControlModifier){
             finish(true);return;
         }
         if(e->key()==Qt::Key_F6){
-            roman_.clear();
+            resetComposition();
             mode_->setCurrentIndex((mode_->currentIndex()+1)%mode_->count());
             return;
         }
@@ -375,12 +446,41 @@ class CanvasText final : public QPlainTextEdit {
                 return;
             }
         }
-        roman_.clear();
+        resetComposition();
         QPlainTextEdit::keyPressEvent(e);
+        if(e->text()==" "||e->matches(QKeySequence::Paste))predict(true);
     }
 public:
     std::function<void(QString,bool)> complete;
     CanvasText(QWidget* canvas,QComboBox* mode):QPlainTextEdit(canvas),mode_(mode){
+        strip_=new QFrame(canvas);
+        strip_->hide();
+        strip_->setObjectName("typingChoices");
+        strip_->setAttribute(Qt::WA_NoMousePropagation);
+        strip_->setFocusProxy(this);
+        strip_->setStyleSheet("#typingChoices{background:#232635;border:1px solid #8476dc;border-radius:6px;}"
+            "QLabel{color:#c5c2ff;font-size:12px;} QPushButton{padding:3px 6px;font-size:16px;"
+            "color:white;background:#32364b;border:0;border-radius:4px;}"
+            "QPushButton:hover{background:#5243ab;}");
+        auto* row=new QHBoxLayout(strip_);
+        row->setContentsMargins(6,4,6,4);
+        row->setSpacing(4);
+        reading_=new QLabel;
+        reading_->setMaximumWidth(104);
+        reading_->setTextFormat(Qt::PlainText);
+        row->addWidget(reading_);
+        for(int i=0;i<3;++i){
+            auto* b=new QPushButton;
+            candidates_[i]=b;
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setFocusProxy(this);
+            b->setObjectName("candidate"+QString::number(i));
+            b->setCursor(Qt::PointingHandCursor);
+            b->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            b->setMinimumWidth(42);
+            row->addWidget(b);
+            connect(b,&QPushButton::clicked,this,[this,i]{choose(i);});
+        }
         setObjectName("canvasText");
         setAccessibleName("On-canvas text");
         setLineWrapMode(NoWrap);
@@ -388,12 +488,13 @@ public:
         setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setTabChangesFocus(true);
         document()->setDocumentMargin(2);
-        connect(this,&QPlainTextEdit::cursorPositionChanged,this,[this]{if(!composing_)roman_.clear();});
-        connect(this,&QPlainTextEdit::selectionChanged,this,[this]{if(!composing_)roman_.clear();});
-        connect(mode,&QComboBox::currentIndexChanged,this,[this]{roman_.clear();});
+        connect(this,&QPlainTextEdit::cursorPositionChanged,this,[this]{if(!composing_)resetComposition();});
+        connect(this,&QPlainTextEdit::selectionChanged,this,[this]{if(!composing_)resetComposition();});
+        connect(mode,&QComboBox::currentIndexChanged,this,[this]{resetComposition();});
         connect(mode,&QComboBox::activated,this,[this]{if(!finished_)setFocus();});
         qApp->installEventFilter(this);
     }
+    void reposition(){positionStrip();}
     void finish(bool accept){
         if(finished_)return;
         finished_=true;
@@ -402,6 +503,8 @@ public:
             if(accept)QGuiApplication::inputMethod()->commit();
             else QGuiApplication::inputMethod()->reset();
         }
+        strip_->hide();
+        strip_->deleteLater();
         hide();
         complete(toPlainText(),accept);
         deleteLater();
@@ -477,6 +580,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
         if(height<=canvas_->height()-y)field->verticalScrollBar()->setValue(0);
         if(width<=canvas_->width()-x)field->horizontalScrollBar()->setValue(0);
         field->ensureCursorVisible();
+        field->reposition();
     };
     // Wait until Qt has shaped the block and updated the fallback font metrics.
     connect(field,&QPlainTextEdit::textChanged,field,[field,place]{
@@ -509,7 +613,7 @@ void MainWindow::canvas_type(DocumentCoord point,std::optional<Uuid> hit){
     auto hint=[this]{
         int id=typing_language_->currentIndex()-1;
         QString example=id<0?"System keyboard":QString("Try %1 → %2").arg(scripts[id].example,convert(scripts[id].example,id));
-        statusBar()->showMessage(example+"     F6  Language     Enter  New line     Ctrl+Enter  Done     Esc  Cancel");
+        statusBar()->showMessage(example+"   Tab  Choose   Alt+1–3  Options   F6  Language   F8  Hints   Ctrl+Enter  Done");
     };
     connect(typing_language_,&QComboBox::currentIndexChanged,field,hint);
     hint();

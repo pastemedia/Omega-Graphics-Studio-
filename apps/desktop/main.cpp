@@ -37,6 +37,7 @@ int main(int argc, char** argv) {
     app.setApplicationName("Omega Graphics Studio");
     app.setOrganizationName("Omega");
 
+    if(!smoke_test)omega::ui::load_typing_words();
     std::optional<QTemporaryDir> sandbox;
     if (smoke_test && !sandbox.emplace().isValid()) return 1;
     const auto data_dir = std::filesystem::path(

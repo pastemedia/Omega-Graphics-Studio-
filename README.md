@@ -2,7 +2,7 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
-## Direct canvas typing in 0.1.5
+## Direct canvas typing in 0.1.6
 
 Press **T**, choose **Meitei Mayek**, **Bengali** or **Hindi** in the Text toolbar, then click the page and type with Latin keys. The word changes as you type. Use **F6** to cycle scripts in the same layer. **System keyboard** accepts your installed IME and normal English input. Pasted Unicode stays unchanged.
 
@@ -11,6 +11,14 @@ Press **T**, choose **Meitei Mayek**, **Bengali** or **Hindi** in the Text toolb
 | Meitei Mayek | `meitei mayek` | ꯃꯩꯇꯩ ꯃꯌꯦꯛ |
 | Bengali | `aami bangla` | আমি বাংলা |
 | Hindi | `namaste hindii` | नमस्ते हिन्दी |
+
+### Predictions and spelling
+
+- Type `mei` in Meitei Mayek. Press **Tab** to accept the first choice. Press **Space** after ꯃꯩꯇꯩ to see common followers including ꯃꯌꯦꯛ. A space keeps the current spelling.
+- Click a suggestion or press **Alt+1**, **Alt+2** or **Alt+3**. Check `banlga` in Bengali or `namatse` in Hindi. Suggestions can correct a swapped pair of letters without changing the text until you choose one.
+- Press **Ctrl+Space** at the end of a word to request suggestions. This works on existing Unicode text with the matching language selected. **F8** toggles hints for the current edit. The system keyboard stays under your operating system’s control.
+- Choose **My spellings** in the Text toolbar. Enter one key and word per line, for example `meitei ꯃꯤꯇꯩ` or `hindi हिंदी` on the corresponding tab. Save to give your spelling priority. Remove the line and save to restore the default. These explicit preferences stay in local app settings, separate from your project.
+- The offline dictionary includes about 460 spellings. It uses prefixes, common word pairs, vowel variants and bounded edit distance. Coverage varies by language. Check names and unfamiliar words before printing. Use the system keyboard for precise native spelling.
 
 **Enter** adds a line. **Ctrl+Enter** or **Done** commits an editable text layer. **Esc** cancels. Click existing point text to replace it or move the caret to revise a word. Alt-click to start another layer over it. Undo after committing reverses the whole edit. Finish typing before switching documents. Uncommitted characters are outside the recovery checkpoint.
 

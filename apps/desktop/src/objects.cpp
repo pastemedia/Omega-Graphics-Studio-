@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "main_window.hpp"
+#include "script_input.hpp"
 #include "omega/tools/vector_shapes.hpp"
 #include "omega/typography/text_layout.hpp"
 #include "omega/typography/font_fallback.hpp"
@@ -326,6 +327,10 @@ void MainWindow::build_context(){
     typing_language_->setToolTip("Choose a typing language, then click the page. F6 cycles languages while typing.");
     context_->addWidget(typing_language_);
     context_->addAction("Done",this,&MainWindow::finish_typing);
+    context_->addAction("My spellings…",this,[this]{
+        finish_typing();
+        edit_typing_words(this,typing_language_->currentIndex());
+    });
     const QStringList labels={"Size","Tracking","Leading"};
     for(int i=0;i<3;++i){
         auto* field=new QDoubleSpinBox;
