@@ -33,10 +33,28 @@ public:
     bool run_smoke_test(const std::filesystem::path& sandbox);
 
 private:
+    friend class Workspace;
+    std::function<void(doc::Document,std::filesystem::path)> launch_;
+    std::function<bool(const std::filesystem::path&)> path_busy_;
     void build_menus_and_bars();
+    void build_production();
+    void build_context();
+    void update_context();
+    void group_selection(bool ungroup);
+    void open_design(doc::Document next);
+    void show_catalogue();
+    void generate_layout(int kind);
+    void gradient_dialog();
+    void pixel_action(ActiveTool tool,const std::vector<DocumentCoord>& points);
+    void build_pixels();
+    void preview_export();
+    bool pro_tests();
+    QToolBar* context_ = nullptr;
+    QLabel* context_text_ = nullptr;
     void build_docks();
     void build_library();
     void new_project_dialog();
+    void refresh_assets();
     void save_asset();
     void load_asset();
     std::filesystem::path library_path_;

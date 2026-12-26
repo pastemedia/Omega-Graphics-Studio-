@@ -48,7 +48,7 @@ std::string hex_rgb(doc::ColorRgba c) {
 }
 
 void write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc::Layer& layer,
-                     typo::TextShaper& shaper, bool outline_text) {
+                     typo::TextShaper& shaper, bool outline_text, std::size_t& grad_idx) {
     if (!layer.common.visible || layer.common.opacity <= 0.0f) {
         return;
     }
@@ -60,7 +60,7 @@ void write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc
     case doc::LayerKind::Group:
         for (const auto& cid : layer.group.child_ids) {
             if (const auto* child = doc.find_layer(cid)) {
-                write_svg_layer(os, doc, *child, shaper, outline_text);
+                write_svg_layer(os, doc, *child, shaper, outline_text, grad_idx);
             }
         }
         break;
@@ -71,39 +71,7 @@ void write_svg_layer(std::ostringstream& os, const doc::Document& doc, const doc
         break;
     case doc::LayerKind::Vector:
     case doc::LayerKind::Shape:
-        for (const auto& vp : layer.vector.paths) {
-            os << "    <path d=\"";
-            for (std::size_t i = 0; i < vp.segments.size(); ++i) {
-                if (i > 0) os << ' ';
-                const auto& seg = vp.segments[i];
-                switch (seg.cmd) {
-                case doc::PathCmd::MoveTo:
-                    os << "M " << seg.x1 << ' ' << seg.y1;
-                    break;
-                case doc::PathCmd::LineTo:
-                    os << "L " << seg.x1 << ' ' << seg.y1;
-                    break;
-                case doc::PathCmd::CubicTo:
-                    os << "C " << seg.x1 << ' ' << seg.y1 << ' ' << seg.x2 << ' ' << seg.y2 << ' '
-                       << seg.x3 << ' ' << seg.y3;
-                    break;
-                case doc::PathCmd::Close:
-                    os << 'Z';
-                    break;
-                }
-            }
-            os << '"';
-            if (vp.fill) {
-                os << " fill=\"" << hex_rgb(vp.fill->color) << '"';
-            } else {
-                os << " fill=\"none\"";
-            }
-            if (vp.stroke) {
-                os << " stroke=\"" << hex_rgb(vp.stroke->color) << "\" stroke-width=\""
-                   << vp.stroke->width << '"';
-            }
-            os << "/>\n";
-        }
+        os << svg_path_fragment(layer.vector.paths,grad_idx);
         break;
     case doc::LayerKind::Text:
         if (outline_text) {
@@ -172,9 +140,10 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
            << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << doc.pixel_dimensions.width
            << "\" height=\"" << doc.pixel_dimensions.height << "\" viewBox=\"0 0 "
            << doc.pixel_dimensions.width << " " << doc.pixel_dimensions.height << "\">\n";
+        std::size_t grad_idx=0;
         for (const auto& rid : doc.root_layer_ids) {
             if (const auto* layer = doc.find_layer(rid)) {
-                write_svg_layer(os, doc, *layer, shaper, options.outline_text_in_svg);
+                write_svg_layer(os, doc, *layer, shaper, options.outline_text_in_svg, grad_idx);
             }
         }
         os << "</svg>\n";

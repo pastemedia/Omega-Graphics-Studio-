@@ -26,6 +26,7 @@
 #include <QStandardPaths>
 #include <QFileInfo>
 #include "studio_art.hpp"
+#include "omega/render/qpainter_backend.hpp"
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -139,6 +140,8 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     build_menus_and_bars();
     build_docks();
     build_library();
+    build_production();
+    build_context();
     canvas_->on_edit_text=[this](Uuid id){ edit_type({},id); };
     for (auto* dock : {vector_dock_,char_dock_,para_dock_,preflight_dock_,colour_dock_,
                        trace_dock_,adjustments_dock_}) {
@@ -157,7 +160,7 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
     refresh_panels();
     // Qt resolves hidden dock tabs during the first layout pass.
     QTimer::singleShot(0,this,[this]{
-        if(isMaximized() || isFullScreen()) return;
+        if(!isWindow() || isMaximized() || isFullScreen()) return;
         QSize initial(1440,880);
         if (screen() && QApplication::platformName()!="offscreen")
             initial=initial.boundedTo(screen()->availableGeometry().size()-QSize(24,60));
@@ -472,7 +475,7 @@ void MainWindow::build_menus_and_bars() {
         act->setShortcut(QKeySequence(shortcut));
         act->setToolTip(QString("%1 (%2)").arg(label, shortcut));
         tool_group->addAction(act);
-        connect(act, &QAction::triggered, this, [this, tool] { canvas_->set_active_tool(tool); });
+        connect(act, &QAction::triggered, this, [this, tool] { canvas_->set_active_tool(tool); update_context(); });
     };
 
     add_tool("Move", "move", "V", ActiveTool::Move, true);
@@ -584,12 +587,17 @@ void MainWindow::build_docks() {
     layers_dock_->setWidget(lw);
     addDockWidget(Qt::RightDockWidgetArea, layers_dock_);
 
-    connect(layers_list_, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (syncing_layers_ui_) return;
-        if (row >= 0 && static_cast<std::size_t>(row) < doc_.root_layer_ids.size()) {
-            canvas_->set_selected_layer(doc_.root_layer_ids[doc_.root_layer_ids.size()-1-static_cast<size_t>(row)]);
-            sync_selection();
+    layers_list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    connect(layers_list_,&QListWidget::itemSelectionChanged,this,[this]{
+        if(syncing_layers_ui_)return;
+        std::vector<Uuid> ids;
+        for(auto* item:layers_list_->selectedItems()){
+            const auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
+            if(id)ids.push_back(*id);
         }
+        canvas_->select_objects(ids);
+        sync_selection();
+        update_context();
     });
     connect(blend_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (syncing_layers_ui_) return;
@@ -618,26 +626,36 @@ void MainWindow::build_docks() {
         canvas_->update();
     });
     connect(dup_btn, &QPushButton::clicked, this, [this] {
-        if (const auto sid = canvas_->selected_layer()) {
-            if (const auto* src = doc_.find_layer(*sid)) {
-                doc::Layer copy = src->snapshot();
-                copy.common.id = generate_uuid_v4();
-                copy.common.name += " Copy";
-                canvas_->set_selected_layer(copy.common.id);
-                (void)dispatcher_.dispatch(
-                    doc_, std::make_unique<cmd::AddLayerCommand>(std::move(copy)));
-                refresh_panels();
-                canvas_->update();
+        std::vector<std::unique_ptr<cmd::ICommand>> steps;
+        std::vector<Uuid> ids;
+        for(auto id:canvas_->objects()){
+            auto copy=doc_.layers.at(id).snapshot();
+            if(copy.common.kind==doc::LayerKind::Group||copy.common.clipping_base_id){
+                statusBar()->showMessage("Ungroup or release clipping before copying",5000);return;
             }
+            copy.common.id=generate_uuid_v4();
+            copy.common.name+=" Copy";
+            ids.push_back(copy.common.id);
+            steps.push_back(std::make_unique<cmd::AddLayerCommand>(std::move(copy)));
         }
+        if(!steps.empty()&&dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Duplicate layers",std::move(steps))))
+            canvas_->select_objects(ids);
+        refresh_panels();
     });
     connect(del_btn, &QPushButton::clicked, this, [this] {
-        if (const auto sid = canvas_->selected_layer()) {
-            (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::RemoveLayerCommand>(*sid));
-            canvas_->set_selected_layer(std::nullopt);
-            refresh_panels();
-            canvas_->update();
+        std::vector<std::unique_ptr<cmd::ICommand>> steps;
+        for(auto id:canvas_->objects()){
+            if(doc_.layers.at(id).common.kind==doc::LayerKind::Group){
+                statusBar()->showMessage("Ungroup before deleting the layers",5000);return;
+            }
+            for(const auto& [key,l]:doc_.layers)if(l.common.clipping_base_id==id){
+                statusBar()->showMessage("Release clipping before deleting its base",5000);return;
+            }
+            steps.push_back(std::make_unique<cmd::RemoveLayerCommand>(id));
         }
+        if(!steps.empty()&&dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Delete layers",std::move(steps))))
+            canvas_->set_selected_layer(std::nullopt);
+        refresh_panels();canvas_->update();
     });
     connect(up_btn, &QPushButton::clicked, this, [this] {
         if (const auto sid = canvas_->selected_layer()) {
@@ -832,7 +850,7 @@ void MainWindow::build_docks() {
         auto* b = new QPushButton(label, align_box);
         align_l->addWidget(b);
         connect(b, &QPushButton::clicked, this, [this, edge] {
-            (void)tools::align_layers(doc_, dispatcher_, doc_.root_layer_ids, edge);
+            (void)tools::align_layers(doc_, dispatcher_, canvas_->objects(), edge);
             refresh_panels();
             canvas_->update();
         });
@@ -842,7 +860,7 @@ void MainWindow::build_docks() {
     add_align("Align Top", tools::AlignEdge::Top);
     auto* dist_h = new QPushButton("Distribute Horizontal", align_box);
     connect(dist_h, &QPushButton::clicked, this, [this] {
-        (void)tools::distribute_layers(doc_, dispatcher_, doc_.root_layer_ids,
+        (void)tools::distribute_layers(doc_, dispatcher_, canvas_->objects(),
                                        tools::DistributeAxis::Horizontal);
         refresh_panels();
         canvas_->update();
@@ -1072,7 +1090,6 @@ void MainWindow::build_docks() {
 }
 
 void MainWindow::build_command_palette() {
-    commands_.clear();
     commands_.push_back({"Switch to Photo Persona", "Persona", [this] { switch_persona(StudioPersona::Photo); }});
     commands_.push_back({"Switch to Develop", "Persona", [this] { switch_persona(StudioPersona::Develop); }});
     commands_.push_back({"Switch to Vector", "Persona", [this] { switch_persona(StudioPersona::Vector); }});
@@ -1136,6 +1153,10 @@ void MainWindow::sync_develop_controls() {
 }
 
 void MainWindow::run_pathfinder(int op_kind) {
+    const auto chosen=canvas_->objects();
+    if(chosen.size()!=(op_kind==4 ? 1U : 2U)){
+        statusBar()->showMessage("Select the vector objects first (Shift-click)",4000);return;
+    }
     std::vector<Uuid> vec_ids;
     for (auto it = doc_.root_layer_ids.rbegin();
          it != doc_.root_layer_ids.rend() && vec_ids.size() < 2; ++it) {
@@ -1143,16 +1164,27 @@ void MainWindow::run_pathfinder(int op_kind) {
             l && (l->common.kind == doc::LayerKind::Vector ||
                   l->common.kind == doc::LayerKind::Shape) &&
             !l->vector.paths.empty()) {
-            vec_ids.push_back(*it);
+            if(std::find(chosen.begin(),chosen.end(),*it)!=chosen.end())vec_ids.push_back(*it);
         }
     }
     if (vec_ids.empty()) return;
 
+    auto world=[](const doc::Layer* l){
+        auto path=l->vector.paths.front();
+        for(auto& seg:path.segments){
+            auto map=[&](double& x,double& y){auto pt=l->common.transform.map_point(x,y);x=pt.x;y=pt.y;};
+            map(seg.x1,seg.y1);map(seg.x2,seg.y2);map(seg.x3,seg.y3);
+        }
+        return path;
+    };
+    for(auto id:vec_ids)if(doc_.find_layer(id)->vector.paths.size()!=1){
+        statusBar()->showMessage("Pathfinder requires single-path layers",4000);return;
+    }
     doc::VectorPath result;
     std::string label = "Pathfinder";
     if (op_kind == 4) {
         const auto* a = doc_.find_layer(vec_ids[0]);
-        result = tools::offset_path_native(a->vector.paths.front(), 4.0);
+        result = tools::offset_path_native(world(a), 4.0);
         label = "Offset Path";
     } else if (vec_ids.size() >= 2) {
         const auto* top = doc_.find_layer(vec_ids[0]);
@@ -1161,7 +1193,7 @@ void MainWindow::run_pathfinder(int op_kind) {
         if (op_kind == 1) bop = tools::BooleanOp::Intersection;
         else if (op_kind == 2) bop = tools::BooleanOp::Difference;
         else if (op_kind == 3) bop = tools::BooleanOp::Exclusion;
-        result = tools::boolean_op_native(bot->vector.paths.front(), top->vector.paths.front(), bop);
+        result = tools::boolean_op_native(world(bot), world(top), bop);
     } else {
         return;
     }
@@ -1188,6 +1220,8 @@ void MainWindow::sync_selection() {
 }
 
 void MainWindow::refresh_panels() {
+    if(auto id=canvas_->selected_layer();id&&std::find(doc_.root_layer_ids.begin(),doc_.root_layer_ids.end(),*id)==doc_.root_layer_ids.end())
+        canvas_->select_objects(canvas_->objects());
     const auto title=current_path_.empty() ? QString::fromStdString(doc_.title) :
         QFileInfo(QString::fromStdU16String(current_path_.u16string())).fileName();
     const auto shown=title+(saved_revision_==doc_.revision ? "" : "  •");
@@ -1220,18 +1254,54 @@ void MainWindow::refresh_panels() {
                 painter.drawText(icon.rect(),Qt::AlignCenter,layer_kind_badge(l->common.kind).mid(1,1));
             }
             painter.end();
+            if(i<60 && !l->vector.paths.empty() && l->vector.paths.size()<1000){
+                Rect2d b{};
+                for(const auto& p:l->vector.paths)b=b.united(tools::compute_path_bounds(p));
+                if(!b.empty()){
+                    const double scale=22/std::max(b.w,b.h);
+                    auto t=Transform2d::translate(-b.x-b.w*.5,-b.y-b.h*.5)
+                        .compose(Transform2d::scale(scale,scale)).compose(Transform2d::translate(12,12));
+                    render::RenderSurface pixels(24,24);
+                    render::QPainterRenderBackend backend;
+                    backend.begin_frame(pixels,{.24f,.26f,.32f,1});
+                    for(const auto& path:l->vector.paths){
+                        auto stroke=path.stroke;
+                        if(stroke)stroke->width=std::max(stroke->width,1/scale);
+                        backend.draw_vector_path(path,path.fill?&*path.fill:nullptr,stroke?&*stroke:nullptr,t,1);
+                    }
+                    backend.end_frame();
+                    icon=QPixmap::fromImage(QImage(pixels.rgba8.data(),24,24,QImage::Format_RGBA8888_Premultiplied));
+                }
+            }else if(i<60 && l->common.kind==doc::LayerKind::Raster){
+                const auto b=l->raster.tiles.compute_bounds();
+                if(!b.empty()){
+                    QImage thumb(24,24,QImage::Format_RGBA8888_Premultiplied);
+                    thumb.fill(Qt::transparent);
+                    double scale=std::max(b.w,b.h)/24;
+                    for(int y=0;y<24;++y)for(int x=0;x<24;++x){
+                        auto c=l->raster.tiles.get_pixel(int(b.x+b.w/2+(x-11.5)*scale),int(b.y+b.h/2+(y-11.5)*scale));
+                        auto* q=thumb.scanLine(y)+x*4;
+                        q[0]=c.r;q[1]=c.g;q[2]=c.b;q[3]=c.a;
+                    }
+                    icon=QPixmap::fromImage(thumb);
+                }
+            }
             item->setIcon(QIcon(icon));
             if (sid && *sid == rid) {
                 sel_row = static_cast<int>(i);
             }
         }
     }
-    if (sel_row >= 0) {
-        layers_list_->setCurrentRow(sel_row);
+    if(sel_row>=0)layers_list_->setCurrentRow(sel_row,QItemSelectionModel::NoUpdate);
+    const auto ids=canvas_->objects();
+    for(int i=0;i<layers_list_->count();++i){
+        const auto id=doc_.root_layer_ids[doc_.root_layer_ids.size()-1-size_t(i)];
+        layers_list_->item(i)->setSelected(std::find(ids.begin(),ids.end(),id)!=ids.end());
     }
     syncing_layers_ui_ = false;
 
     sync_selection();
+    update_context();
     history_list_->clear();
     history_list_->addItem(QString("Undo steps: %1 | Redo steps: %2")
                                .arg(undo_.undo_count())
@@ -1310,13 +1380,14 @@ void MainWindow::on_open_ogd() {
 }
 
 void MainWindow::open_project(const std::filesystem::path& path) {
-    if (!confirm_unsaved()) return;
+    if (!launch_ && !confirm_unsaved()) return;
     auto loaded = formats::load_ogd(path);
     if (!loaded) {
         QMessageBox::warning(this, "Open Failed", QString::fromStdString(loaded.error().message));
         return;
     }
-    replace_document(std::move(loaded.value()), path);
+    if (launch_) launch_(std::move(loaded.value()),path);
+    else replace_document(std::move(loaded.value()), path);
 }
 
 bool MainWindow::on_save_ogd() {
@@ -1326,6 +1397,10 @@ bool MainWindow::on_save_ogd() {
             QFileDialog::getSaveFileName(this, "Save Project", {}, "Omega Document (*.ogd)");
         if (file.isEmpty()) return false;
         path = std::filesystem::path(file.toStdU16String());
+    }
+    if (path_busy_ && path_busy_(path)) {
+        QMessageBox::warning(this,"Save project","That file is already open in another tab.");
+        return false;
     }
     if (auto r = formats::save_ogd(doc_, path); !r) {
         QMessageBox::warning(this, "Save Failed", QString::fromStdString(r.error().message));
@@ -1371,15 +1446,8 @@ void MainWindow::on_export(const std::string& ext) {
 
 bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     start_art(0);
-    if (!doc_.validate_invariants() || !canvas_->selected_layer()) return false;
+    if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests()) return false;
     if (height()>1000 || width()>1540) return false;
-    if (const auto preview=qEnvironmentVariable("OMEGA_WORKSPACE_CAPTURE"); !preview.isEmpty()) {
-        if (QFileInfo::exists(preview)) return false;
-        statusBar()->clearMessage();
-        QApplication::processEvents();
-        canvas_->fit_page();
-        if (!grab().save(preview)) return false;
-    }
     const auto type_id = *canvas_->selected_layer();
     save_asset();
     if (assets_->count()!=1) return false;
@@ -1461,6 +1529,7 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     vb.vector.paths.push_back(tools::make_ellipse(Rect2d{80, 60, 80, 60}));
     if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(va)))) return false;
     if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(vb)))) return false;
+    canvas_->select_objects({doc_.root_layer_ids.back(),doc_.root_layer_ids[doc_.root_layer_ids.size()-2]});
     run_pathfinder(0); // Unite
     if (!tools::align_layers(doc_, dispatcher_, doc_.root_layer_ids, tools::AlignEdge::Left)) {
         return false;

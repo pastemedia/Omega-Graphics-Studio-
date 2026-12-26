@@ -2,6 +2,17 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Pro workspace preview
+
+- **Projects and pages** — Open and New create separate tabs. Drag tabs to set page order. File → Duplicate as new page creates an independent copy. Save all writes individual OGD files. File → Publish tabs as PDF combines all open tabs into one PDF proof, with optional page numbers. Close unused tabs first, including blank pages. Tab order is session-only. For profiled single-page output use the PDF/X commands below.
+- **Arrange artwork** — With Move active, Shift-click objects or use the Layers panel for multiple selection. Drag a corner or edge to resize and use the upper handle for rotation. Shift constrains scaling or rotation. Enter X, Y, width, height or a rotation increment in the selection toolbar. Ctrl+G groups a selection and Ctrl+Shift+G ungroups it. Grouping places the members together at the highest selected position in the stack. Ungroup before copying or deleting individual layers. F10 hides the panels and toolbars, F11 toggles full screen and Ctrl+W closes a tab.
+- **Create** — Ctrl+Shift+N opens a searchable gallery. Ten formats, five artwork options and ten colourways produce 500 variations. Change each text or vector layer after opening a design. Use Create for gradient fills, text columns, table lines, rosettes and a four-panel wrap guide. Wrap dimensions depend on the canvas. Fold lines are printable artwork. Verify the die, bleed, folds and tabs with the converter.
+- **Codes and recognition** — Enter 12 digits to draw EAN-13 bars. The layer name includes the calculated check digit. Add human-readable text separately. QR creation uses the optional libqrencode 4 runtime. Check physical size and scan the final proof before printing. English OCR uses the local Tesseract executable and trained data. It renders the visible page and lets you correct the text before inserting a new layer. On Debian install libqrencode4, tesseract-ocr and tesseract-ocr-eng for these optional features.
+- **Tools** — L selects a lasso, Shift+L selects a polygonal lasso, Q paints a selection, N draws vector pencil lines, I samples colour and G fills a connected region. Use Tools to refine a selection or convert it to a layer mask. Retouch tools operate on unlocked raster pixels. Patch samples the drag start and blends into the endpoint. Connected fill and background erase require a canvas-aligned raster. Push pixels and smudge use local samples along the stroke.
+- **Interchange** — Create → Import opens a PSD or OpenRaster copy with a compatibility report when available. Check imported effects and type against the original. Ctrl+Alt+E previews the encoded PNG, JPEG or WebP and saves the same bytes. SVG export supports vector gradients. Effects, masks and complex type can differ across formats. Save an editable OGD master.
+
+Large exports, OCR and some editing operations run on the UI thread. Test representative files before using this preview for production. The gallery contains related design variations. It does not include a stock asset service. Linked master pages, shared live editing, full camera RAW development, generative fill, mesh editing and production-certified print workflows remain outside this preview.
+
 ## Creative workspace
 
 The first launch opens **Loktak**, a layered travel poster. The Creative library also offers **Frequency**, a geometric music poster. Click a starter to open a fresh editable copy. A saved project remains separate from its starter. Use **Ctrl+N** for a blank print or screen preset, custom pixel dimensions and resolution.
@@ -15,7 +26,7 @@ The first launch opens **Loktak**, a layered travel poster. The Creative library
 
 ## Protecting projects
 
-Save editable projects as `.ogd`. New, Open and Close prompt you to save, discard or cancel if the document revision has changed. A cancelled or failed save keeps the current project open. Undo and redo belong to the current project and reset on reload. Recovered sessions prompt for a new save.
+Save editable projects as `.ogd`. Closing a modified tab or quitting prompts you to save, discard or cancel. A cancelled or failed save keeps the current project open. Undo and redo belong to the current project and reset on reload. Recovered sessions prompt for a new save.
 
 The desktop writes a recovery checkpoint every minute when edits are pending. These checkpoints are local crash recovery data. A normal close or a deliberate discard removes them. Save important changes explicitly and keep backups. Checkpoints run on the UI thread and can pause large projects.
 

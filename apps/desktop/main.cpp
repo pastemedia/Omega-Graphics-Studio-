@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "src/main_window.hpp"
 #include "src/studio_art.hpp"
+#include "src/workspace.hpp"
 
 #include <QApplication>
 #include <QMessageBox>
@@ -37,21 +38,18 @@ int main(int argc, char** argv) {
     omega::doc::Document doc = omega::doc::Document::create_from_physical(
         "Untitled", {210.0, 297.0, omega::PhysicalUnit::Millimeters}, 150.0, 150.0);
 
+    std::vector<omega::doc::Document> additional;
     bool recovered_session = false;
     if (!smoke_test) {
         const auto incomplete = recovery.scan_incomplete_sessions();
-        if (!incomplete.empty()) {
-            const auto choice = QMessageBox::question(
-                nullptr, "Recover Session",
-                QString("Found %1 incomplete session(s). Recover \"%2\"?")
-                    .arg(incomplete.size())
-                    .arg(QString::fromStdString(incomplete.front().title)));
-            if (choice == QMessageBox::Yes) {
-                if (auto recovered = recovery.recover_session(incomplete.front())) {
-                    doc = std::move(recovered.value());
-                    recovered_session = true;
-                }
-            }
+        for(const auto& session:incomplete) {
+            if(QMessageBox::question(nullptr,"Recover Session",
+                QString("Recover “%1” in a project tab?").arg(QString::fromStdString(session.title)))!=QMessageBox::Yes)continue;
+            if(auto recovered=recovery.recover_session(session)){
+                if(recovered_session)additional.push_back(std::move(recovered.value()));
+                else doc=std::move(recovered.value());
+                recovered_session=true;
+            }else QMessageBox::warning(nullptr,"Recovery","Could not open the checkpoint.");
         }
     }
 
@@ -61,7 +59,8 @@ int main(int argc, char** argv) {
     }
     int exit_code = 0;
     {
-        omega::ui::MainWindow win(std::move(doc), settings, recovery, data_dir / "library", recovered_session);
+        omega::ui::Workspace win(std::move(doc), settings, recovery, data_dir / "library", recovered_session);
+        for(auto& d:additional)win.add_project(std::move(d),{},true);
         win.show();
         QApplication::processEvents();
         if (smoke_test) {

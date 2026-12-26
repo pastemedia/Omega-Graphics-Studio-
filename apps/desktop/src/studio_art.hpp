@@ -5,6 +5,7 @@
 #include <QPixmap>
 
 namespace omega::ui {
+doc::Document catalogue_art(int index, int palette, int variant);
 doc::Document studio_art(int index);
 QPixmap artwork_preview(const doc::Document& doc, int width);
 }

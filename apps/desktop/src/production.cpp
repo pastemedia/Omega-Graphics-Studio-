@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "main_window.hpp"
+#include "studio_art.hpp"
+#include "omega/tools/vector_shapes.hpp"
+#include "omega/formats/document_exporter.hpp"
+#include "omega/formats/ogd_format.hpp"
+#include "omega/typography/text_shaper.hpp"
+#include "omega/formats/ora_format.hpp"
+#include "omega/formats/psd_format.hpp"
+#include <QColorDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QInputDialog>
+#include <QLibrary>
+#include <QLineEdit>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QProcess>
+#include <QSaveFile>
+#include <QScreen>
+#include <QSpinBox>
+#include <QStatusBar>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QApplication>
+#include <QToolBar>
+#include <cmath>
+
+namespace omega::ui {
+void MainWindow::open_design(doc::Document next){
+    if(launch_)launch_(std::move(next),{});
+    else if(confirm_unsaved())replace_document(std::move(next),{});
+}
+void MainWindow::build_production(){
+    build_pixels();
+    auto* m=menuBar()->addMenu("Create");
+    auto action=[&](QString title, std::function<void()> fn){
+        commands_.push_back({title,"Create",fn});
+        return m->addAction(title,fn);
+    };
+    action("Template gallery…",[this]{show_catalogue();})->setShortcut(QKeySequence("Ctrl+Shift+N"));
+    action("Import PSD or OpenRaster…",[this]{
+        auto path=QFileDialog::getOpenFileName(this,"Import a copy",{},"Layered images (*.ora *.psd)");
+        if(path.isEmpty())return;
+        auto load=[this](auto result){
+            if(!result){QMessageBox::warning(this,"Import",QString::fromStdString(result.error().message));return;}
+            auto& src=result.value();
+            if(!src.document.validate_invariants()){QMessageBox::warning(this,"Import","Invalid layer structure");return;}
+            if(!src.report.issues.empty()){
+                QStringList lines;
+                for(const auto& issue:src.report.issues)lines<<QString::fromStdString(issue.message);
+                QMessageBox::information(this,"Import compatibility",lines.mid(0,8).join("\n"));
+            }
+            open_design(std::move(src.document));
+        };
+        if(path.endsWith(".psd",Qt::CaseInsensitive))load(formats::import_psd(path.toStdU16String()));
+        else load(formats::import_ora(path.toStdU16String()));
+    });
+    action("Gradient fill…",[this]{gradient_dialog();});
+    m->addSeparator();
+    QStringList labels={"Table grid","Carton wrap & folds","Rosette","QR code","EAN-13 barcode","Extract English text (OCR)","Text columns"};
+    for(int i=0;i<labels.size();++i)action(labels[i]+"…",[this,i]{generate_layout(i);});
+    m->addSeparator();
+    action("Preview export…",[this]{preview_export();})->setShortcut(QKeySequence("Ctrl+Alt+E"));
+    auto* bar=findChild<QToolBar*>("Studio");
+    bar->addSeparator();
+    bar->addAction("Gallery",this,[this]{show_catalogue();});
+    bar->addAction("Proof",this,[this]{preview_export();});
+}
+
+static bool accept_dialog(QDialog& d,QFormLayout& form){
+    QDialogButtonBox box(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    form.addRow(&box);
+    QObject::connect(&box,&QDialogButtonBox::accepted,&d,&QDialog::accept);
+    QObject::connect(&box,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    return d.exec()==QDialog::Accepted;
+}
+void MainWindow::show_catalogue(){
+    QDialog d(this);d.setWindowTitle("New from template");
+    QFormLayout form(&d);
+    QLineEdit search;search.setPlaceholderText("Search by format or title");
+    QComboBox mood,style;
+    mood.addItems({"Studio picks","Coastal","Electric","Coral","Marine","Forest","Mono","Terracotta","Solar","Iris","Jade"});
+    style.addItems({"Studio picks","Orbit","Pulse","Mosaic","Steps","Bloom"});
+    form.addRow("Colourway",&mood);form.addRow("Artwork",&style);form.addRow(&search);
+    QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
+    list.setResizeMode(QListView::Adjust);list.setIconSize({158,156});list.setGridSize({181,198});
+    list.setMinimumSize(398,270);form.addRow(&list);
+    d.resize(QSize(955,570).boundedTo(screen()->availableGeometry().size()-QSize(34,80)));
+    auto design=[&](int i){
+        return catalogue_art(i,mood.currentIndex()?mood.currentIndex()-1:i,
+                             style.currentIndex()?style.currentIndex()-1:i%5);
+    };
+    auto filter=[&]{
+        list.setCurrentRow(-1);
+        for(int i=0;i<list.count();++i){
+            auto* item=list.item(i);
+            item->setHidden(!item->text().contains(search.text().trimmed(),Qt::CaseInsensitive));
+            if(!item->isHidden() && !list.currentItem())list.setCurrentRow(i);
+        }
+    };
+    auto refresh=[&]{
+        int current=list.currentRow();
+        list.clear();
+        for(int i=0;i<10;++i){
+            auto art=design(i);
+            auto title=QString::fromStdString(art.title+" · "+art.layers.at(art.root_layer_ids[4]).text.text_utf8);
+            list.addItem(new QListWidgetItem(artwork_preview(art,186),title));
+        }
+        filter();
+        if(current>=0&&!list.item(current)->isHidden())list.setCurrentRow(current);
+    };
+    connect(&search,&QLineEdit::textChanged,&d,filter);
+    for(auto* c:{&mood,&style})connect(c,&QComboBox::currentIndexChanged,&d,refresh);
+    connect(&list,&QListWidget::itemDoubleClicked,&d,&QDialog::accept);
+    refresh();
+    if(accept_dialog(d,form)&&list.currentRow()>=0)
+        open_design(design(list.currentRow()));
+}
+static doc::ColorRgba rgb(QColor c){return {c.redF(),c.greenF(),c.blueF(),1};}
+static void gradient(doc::Layer& l,QColor a,QColor b,int mode){
+    for(auto& p:l.vector.paths){
+        auto box=tools::compute_path_bounds(p);
+        if(box.w<=0||box.h<=0)continue;
+        doc::FillStyle f{rgb(a),p.fill?p.fill->rule:doc::FillRule::NonZero};
+        std::vector<doc::GradientStop> stops{{0,rgb(a)},{1,rgb(b)}};
+        if(mode==3){
+            f.kind=doc::PaintKind::RadialGradient;
+            f.radial_gradient=doc::RadialGradient{box.x+box.w/2,box.y+box.h/2,std::max(box.w,box.h)/2,stops};
+        }else{
+            f.kind=doc::PaintKind::LinearGradient;
+            f.linear_gradient=doc::LinearGradient{box.x,box.y,box.x+(mode==1?0:box.w),box.y+(mode==0?0:box.h),stops};
+        }
+        p.fill=f;
+    }
+}
+void MainWindow::gradient_dialog(){
+    auto id=canvas_->selected_layer();
+    if(!id||!doc_.find_layer(*id)||doc_.layers.at(*id).vector.paths.empty()){
+        statusBar()->showMessage("Choose a vector shape first",5000);return;
+    }
+    QDialog d(this);d.setWindowTitle("Gradient fill");
+    QFormLayout form(&d);QComboBox mode;mode.addItems({"Horizontal","Vertical","Diagonal","Radial"});
+    form.addRow("Direction",&mode);
+    QColor colors[]{ink_,QColor("#684ed7")};
+    for(int i=0;i<2;++i){
+        auto* btn=new QPushButton;
+        auto set=[&,btn,i]{btn->setText(colors[i].name());btn->setStyleSheet("border-left:36px solid "+colors[i].name()+";padding:8px;");};
+        set();form.addRow(i?"End":"Start",btn);
+        connect(btn,&QPushButton::clicked,&d,[&,set,i]{auto c=QColorDialog::getColor(colors[i],&d);if(c.isValid()){colors[i]=c;set();}});
+    }
+    if(accept_dialog(d,form))edit_layer(*id,[&](auto& l){gradient(l,colors[0],colors[1],mode.currentIndex());},"Gradient");
+}
+void MainWindow::preview_export(){
+    QTemporaryDir tmp;
+    if(!tmp.isValid())return;
+    QDialog d(this);d.setWindowTitle("Export preview");
+    QFormLayout form(&d);QLabel preview,info;QComboBox fmt;fmt.addItems({"png","jpg","webp"});
+    QSpinBox quality;quality.setRange(1,100);quality.setValue(90);
+    form.addRow(&preview);form.addRow(&info);form.addRow("Format",&fmt);form.addRow("Quality",&quality);
+    QByteArray bytes;
+    auto render=[&]{
+        quality.setEnabled(fmt.currentIndex()!=0);
+        using F=formats::ExportFormat;
+        F fs[]{F::Png,F::Jpeg,F::Webp};
+        QFile file(tmp.filePath("preview."+fmt.currentText()));
+        auto r=formats::export_document(doc_,file.fileName().toStdU16String(),{fs[fmt.currentIndex()],quality.value()});
+        bytes.clear();preview.clear();
+        if(!r||!file.open(QIODevice::ReadOnly)){info.setText(r?"Cannot read preview":QString::fromStdString(r.error().message));return;}
+        bytes=file.readAll();QPixmap p;
+        if(p.loadFromData(bytes))preview.setPixmap(p.scaled(680,440,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        else preview.setText("Qt image decoder unavailable");
+        info.setText(QString("%1 × %2 px    •    %3 KiB").arg(doc_.pixel_dimensions.width).arg(doc_.pixel_dimensions.height).arg(double(bytes.size())/1024.0,0,'f',1));
+    };
+    connect(&fmt,&QComboBox::currentIndexChanged,&d,render);
+    connect(&quality,&QSpinBox::editingFinished,&d,render);render();
+    if(!accept_dialog(d,form)||bytes.isEmpty())return;
+    auto path=QFileDialog::getSaveFileName(this,"Save proof","proof."+fmt.currentText(),"Image (*."+fmt.currentText()+")");
+    if(path.isEmpty())return;
+    QSaveFile out(path);
+    if(!out.open(QIODevice::WriteOnly)||out.write(bytes)!=bytes.size()||!out.commit())QMessageBox::warning(this,"Export",out.errorString());
+}
+
+static QString ean(QString digits){
+    if(digits.size()!=12)return {};
+    int sum=0;
+    for(int i=0;i<12;++i){
+        if(digits[i]<'0'||digits[i]>'9')return {};
+        sum+=digits[i].digitValue()*(i%2?3:1);
+    }
+    return digits+QString::number((10-sum%10)%10);
+}
+static QString bars(const QString& code){
+    const char* patterns[]{"0001101","0011001","0010011","0111101","0100011","0110001","0101111","0111011","0110111","0001011"};
+    const char* parity[]{"LLLLLL","LLGLGG","LLGGLG","LLGGGL","LGLLGG","LGGLLG","LGGGLL","LGLGLG","LGLGGL","LGGLGL"};
+    QString bits="101";
+    for(int i=1;i<=12;++i){
+        if(i==7)bits+="01010";
+        QString p=patterns[code[i].digitValue()];
+        if(i>6||parity[code[0].digitValue()][i-1]=='G'){
+            for(auto& ch:p)ch=ch=='0'?'1':'0';
+            if(i<=6)std::reverse(p.begin(),p.end());
+        }
+        bits+=p;
+    }
+    return bits+"101";
+}
+void MainWindow::generate_layout(int kind){
+    const double w=double(doc_.pixel_dimensions.width),h=double(doc_.pixel_dimensions.height),u=std::min(w,h);
+    doc::Layer layer;
+    layer.common.kind=doc::LayerKind::Vector;
+    auto rect=[&](double x,double y,double width,double height,doc::ColorRgba c={}){
+        auto p=tools::make_rectangle({x,y,width,height});
+        p.fill=doc::FillStyle{c};p.stroke.reset();layer.vector.paths.push_back(std::move(p));
+    };
+    auto line=[&](double x,double y,double x2,double y2,bool fold=false){
+        doc::VectorPath p;p.move_to(x,y);p.line_to(x2,y2);
+        p.stroke=doc::StrokeStyle{fold?rgb(Qt::cyan):rgb(ink_),std::max(1.,u/900)};
+        if(fold)p.stroke->dash_array={8,6};
+        layer.vector.paths.push_back(std::move(p));
+    };
+    bool ok=false;
+    if(kind==0||kind==6){
+        auto id=canvas_->selected_layer();
+        if(kind==6&&(!id||!doc_.find_layer(*id)||doc_.layers.at(*id).common.kind!=doc::LayerKind::Text)){
+            statusBar()->showMessage("Select a text layer first",4500);return;
+        }
+        int cols=QInputDialog::getInt(this,"Layout","Columns",3,1,kind==6?12:60,1,&ok);
+        if(!ok)return;
+        if(kind==6){
+            edit_layer(*id,[&](auto& l){
+                auto& t=l.text;t.layout_mode=doc::TextLayoutMode::Frame;
+                t.frame_width=std::max(1.,w*.95-t.origin_x);t.frame_height=std::max(1.,h*.95-t.origin_y);
+                t.column_count=cols;t.column_gap_px=t.frame_width*.03;
+            },"Set columns");return;
+        }
+        int rows=QInputDialog::getInt(this,"Table","Rows",6,1,100,1,&ok);
+        if(!ok)return;
+        layer.common.name="Table";
+        for(int i=0;i<=cols;++i){double x=w*(.1+.8*i/cols);line(x,.1*h,x,.9*h);}
+        for(int i=0;i<=rows;++i){double y=h*(.1+.8*i/rows);line(.1*w,y,.9*w,y);}
+    }else if(kind==1){
+        int depth=QInputDialog::getInt(this,"Wrap guide","Side panel as % of face width",45,10,100,1,&ok);
+        if(!ok)return;
+        layer.common.name="Wrap guide • cyan folds";
+        double face=.88*w/(2.16+.02*depth),side=face*depth/100;
+        double x=.06*w;
+        for(double dx:{face,side,face,side}){x+=dx;line(x,.2*h,x,.8*h,true);}
+        line(.06*w,.2*h,.94*w,.2*h);line(.06*w,.8*h,.94*w,.8*h);
+        for(double edge:{.06*w,.94*w})line(edge,.2*h,edge,.8*h);
+    }else if(kind==2){
+        int n=QInputDialog::getInt(this,"Rosette","Points",16,3,160,1,&ok);
+        if(!ok)return;
+        layer.common.name="Rosette";
+        doc::VectorPath p;
+        for(int i=0;i<2*n;++i){
+            double a=3.141592653589793*i/n,r=u*(i%2?.17:.35);
+            double x=w/2+r*std::sin(a),y=h/2-r*std::cos(a);
+            if(i)p.line_to(x,y);else p.move_to(x,y);
+        }
+        p.close();p.fill=doc::FillStyle{rgb(ink_)};layer.vector.paths.push_back(std::move(p));
+    }else if(kind==3){
+        auto data=QInputDialog::getText(this,"QR code","URL or text").toUtf8();
+        if(data.isEmpty())return;
+        struct Code{int version,width;unsigned char* data;};
+        QLibrary lib("qrencode",4);
+        auto encode=reinterpret_cast<Code*(*)(const char*,int,int)>(lib.resolve("QRcode_encodeString8bit"));
+        auto release=reinterpret_cast<void(*)(Code*)>(lib.resolve("QRcode_free"));
+        auto* code=encode&&release&&data.size()<=500?encode(data.constData(),0,1):nullptr;
+        if(!code){QMessageBox::warning(this,"QR code","Requires libqrencode 4 and up to 500 UTF-8 bytes.");return;}
+        layer.common.name="QR code";
+        int n=code->width;
+        double step=std::max(1.,std::floor(.48*u/(n+8))),size=(n+8)*step,x=(w-size)/2,y=(h-size)/2;
+        rect(x,y,size,size,rgb(Qt::white));
+        for(int j=0;j<n;++j)for(int i=0;i<n;){
+            if(!(code->data[j*n+i]&1)){++i;continue;}
+            int start=i;while(i<n&&(code->data[j*n+i]&1))++i;
+            rect(x+(4+start)*step,y+(4+j)*step,(i-start)*step,step);
+        }
+        release(code);
+    }else if(kind==4){
+        auto code=ean(QInputDialog::getText(this,"EAN-13","First 12 digits"));
+        if(code.isEmpty()){statusBar()->showMessage("EAN-13 requires 12 digits before the check digit",5000);return;}
+        layer.common.name="EAN-13 "+code.toStdString();
+        auto bits=bars(code);double step=std::max(1.,std::floor(u*.8/119)),x=(w-119*step)/2,y=(h-80*step)/2;
+        rect(x,y,119*step,80*step,rgb(Qt::white));
+        for(int i=0;i<95;++i)if(bits[i]=='1')rect(x+(12+i)*step,y+4*step,step,72*step);
+    }else{
+        QTemporaryDir temp;
+        if(!temp.isValid())return;
+        auto file=temp.filePath("page.png");
+        if(!formats::export_document(doc_,file.toStdU16String())){statusBar()->showMessage("Could not render page",4000);return;}
+        QProcess proc;
+        proc.start("tesseract",{file,"stdout","-l","eng"});
+        if(!proc.waitForFinished(30000)||proc.exitStatus()!=QProcess::NormalExit||proc.exitCode()){
+            QMessageBox::warning(this,"OCR","Recognition failed. Install Tesseract with English language data and retry.");return;
+        }
+        auto text=QInputDialog::getMultiLineText(this,"Review recognition","Editable text",QString::fromUtf8(proc.readAllStandardOutput()).trimmed());
+        if(text.isEmpty())return;
+        layer.common.name="Recognised text";layer.common.kind=doc::LayerKind::Text;
+        auto& t=layer.text;t.text_utf8=text.toStdString();t.font_path=typo::TextShaper::find_default_system_font();
+        t.font_size_px=u*.026;t.origin_x=w*.05;t.origin_y=h*.1;t.fill_color=rgb(ink_);
+        t.layout_mode=doc::TextLayoutMode::Frame;t.frame_width=w*.9;t.frame_height=h*.85;
+    }
+    insert_layer(std::move(layer));
+}
+
+bool MainWindow::pro_tests(){
+    if(ean("400638133393")!="4006381333931"||bars("4006381333931").size()!=95)return false;
+    QTemporaryDir tmp;
+    if(!tmp.isValid())return false;
+    for(int i=0;i<10;++i){
+        auto art=catalogue_art(i,i,i%5);
+        if(!art.validate_invariants()||artwork_preview(art,96).isNull())return false;
+        auto dir=qEnvironmentVariable("OMEGA_EXAMPLE_DIR");
+        if(!dir.isEmpty()){
+            auto out=std::filesystem::path(dir.toStdU16String())/(art.title+".ogd");
+            if(std::filesystem::exists(out)||!formats::save_ogd(art,out))return false;
+        }
+    }
+    bool gallery=false,preview=false;
+    QTimer::singleShot(0,this,[&]{
+        auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!d)return;
+        auto* list=d->findChild<QListWidget*>();
+        if(list&&list->count()==10){
+            gallery=true;
+            auto out=qEnvironmentVariable("OMEGA_GALLERY_CAPTURE");
+            if(!out.isEmpty()&&!QFileInfo::exists(out))gallery=d->grab().save(out);
+            d->findChild<QLineEdit*>()->setText("Label");
+            gallery=gallery&&list->currentRow()==6;
+        }
+        d->reject();
+    });
+    show_catalogue();
+    if(!gallery)return false;
+    QTimer::singleShot(0,this,[&]{
+        auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!d)return;
+        for(auto* l:d->findChildren<QLabel*>())if(!l->pixmap().isNull())preview=true;
+        d->reject();
+    });
+    preview_export();
+    if(!preview)return false;
+    auto orig=doc_.snapshot();auto selected=canvas_->selected_layer();auto rev=saved_revision_;
+    if(qEnvironmentVariableIsSet("OMEGA_TEST_QR")){
+        QTimer::singleShot(0,this,[]{
+            if(auto* dlg=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
+                dlg->setTextValue("Omega Graphics Studio");
+                dlg->accept();
+            }
+        });
+        generate_layout(3);
+        if(doc_.layers.size()!=orig.layers.size()+1||
+           doc_.layers.at(doc_.root_layer_ids.back()).vector.paths.size()<50||!undo_.undo(doc_))return false;
+    }
+    auto first=doc_.root_layer_ids[1],second=doc_.root_layer_ids[2];
+    canvas_->select_objects({first,second});
+    const auto x=canvas_->bounds().x;
+    canvas_->transform_objects(Transform2d::translate(10,0));
+    if(std::abs(canvas_->bounds().x-x-10)>.001||!undo_.undo(doc_)||std::abs(canvas_->bounds().x-x)>.001)return false;
+    group_selection(false);
+    if(doc_.root_layer_ids.size()+1!=orig.root_layer_ids.size()||!doc_.validate_invariants())return false;
+    group_selection(true);
+    if(doc_.root_layer_ids!=orig.root_layer_ids||!doc_.validate_invariants())return false;
+    pixel_action(ActiveTool::Pencil,{{20,20},{120,100}});
+    if(doc_.layers.size()!=orig.layers.size()+1||!undo_.undo(doc_))return false;
+    edit_layer(first,[](auto& l){gradient(l,Qt::red,Qt::blue,3);},"Gradient");
+    auto path=std::filesystem::path(tmp.path().toStdU16String())/"gradient.ogd";
+    if(!formats::save_ogd(doc_,path))return false;
+    auto copy=formats::load_ogd(path);
+    if(!copy||!copy.value().layers.at(first).vector.paths.at(0).fill->radial_gradient)return false;
+    auto svg=tmp.filePath("test.svg");
+    if(!formats::export_document(doc_,svg.toStdU16String(),{formats::ExportFormat::Svg}))return false;
+    QFile proof(svg);
+    if(!proof.open(QIODevice::ReadOnly)||!proof.readAll().contains("<radialGradient"))return false;
+    doc_=std::move(orig);undo_.reset(doc_.id);saved_revision_=rev;
+    canvas_->set_selected_layer(selected);refresh_panels();return true;
+}
+}

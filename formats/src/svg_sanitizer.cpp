@@ -453,11 +453,10 @@ std::vector<doc::VectorPath> parse_svg_paths(std::string_view sanitized_svg) {
     return import_svg(sanitized_svg).paths;
 }
 
-std::string serialize_paths_to_svg(const std::vector<doc::VectorPath>& paths,
-                                   double width, double height) {
+std::string svg_path_fragment(const std::vector<doc::VectorPath>& paths, std::size_t& grad_idx) {
     std::ostringstream defs;
     std::ostringstream body;
-    std::size_t grad_idx = 0;
+    const auto start_idx = grad_idx;
 
     for (const auto& vp : paths) {
         std::string fill_attr = "none";
@@ -537,12 +536,18 @@ std::string serialize_paths_to_svg(const std::vector<doc::VectorPath>& paths,
     }
 
     std::ostringstream os;
+    if (grad_idx != start_idx) os << "  <defs>\n" << defs.str() << "  </defs>\n";
+    os << body.str();
+    return os.str();
+}
+
+std::string serialize_paths_to_svg(const std::vector<doc::VectorPath>& paths,
+                                   double width, double height) {
+    std::ostringstream os;
     os << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")"
        << height << R"(" viewBox="0 0 )" << width << " " << height << "\">\n";
-    if (grad_idx > 0) {
-        os << "  <defs>\n" << defs.str() << "  </defs>\n";
-    }
-    os << body.str() << "</svg>\n";
+    std::size_t grad_idx=0;
+    os << svg_path_fragment(paths,grad_idx) << "</svg>\n";
     return os.str();
 }
 

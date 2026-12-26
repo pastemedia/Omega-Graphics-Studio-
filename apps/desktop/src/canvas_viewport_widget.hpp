@@ -35,17 +35,30 @@ enum class ActiveTool : uint8_t {
     Text,
     Crop,
     Hand,
-    Zoom
+    Zoom, Lasso, PolygonLasso, SelectBrush, Pencil, Eyedropper, Bucket, BackgroundEraser,
+    Blur, Sharpen, Dodge, Burn, Smudge, Sponge, Patch, Warp, Line, Dimension
 };
 
 enum class ShapeToolKind : uint8_t { Rectangle, RoundedRect, Ellipse, Polygon, Star };
 
+Rect2d object_box(const doc::Document& d,const doc::Layer& l);
 class CanvasViewportWidget final : public QWidget {
 public:
     CanvasViewportWidget(doc::Document& doc, history::CommandDispatcher& dispatcher,
                          QWidget* parent = nullptr);
 
     void set_active_tool(ActiveTool tool);
+    void select_objects(std::vector<Uuid> ids);
+    std::vector<Uuid> objects() const;
+    Rect2d bounds() const;
+    void transform_objects(Transform2d delta);
+    const auto& pixel_selection() const { return selection_; }
+    void modify_selection(int op);
+    std::function<void(QColor)> sampled;
+    std::function<void(ActiveTool,const std::vector<DocumentCoord>&)> paint_action;
+    void finish_stroke();
+    std::vector<DocumentCoord> stroke_;
+    bool tracing_=false;
     [[nodiscard]] ActiveTool active_tool() const noexcept { return active_tool_; }
     void set_selected_layer(std::optional<Uuid> layer_id);
     [[nodiscard]] std::optional<Uuid> selected_layer() const noexcept { return selected_layer_id_; }
@@ -102,6 +115,13 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
 
 private:
+    std::vector<Uuid> extra_;
+    int handle_=-1;
+    Rect2d start_box_{};
+    Transform2d preview_{};
+    std::array<DocumentCoord,9> handles() const;
+    void drag_objects(DocumentCoord pt,bool constrain);
+    void overlay(QPainter& painter);
     std::optional<Uuid> pick_layer(DocumentCoord point);
     std::optional<Uuid> find_target_raster_layer() const noexcept;
     std::optional<Uuid> find_target_vector_layer() const noexcept;

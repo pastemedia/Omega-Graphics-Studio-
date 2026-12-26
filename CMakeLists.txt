@@ -355,10 +355,14 @@ if(OMEGA_HAS_QT6_WIDGETS)
         apps/desktop/src/creative_library.cpp
         apps/desktop/src/canvas_viewport_widget.cpp
         apps/desktop/src/main_window.cpp
+        apps/desktop/src/workspace.cpp
+        apps/desktop/src/objects.cpp
+        apps/desktop/src/production.cpp
+        apps/desktop/src/pixel_tools.cpp
     )
     target_include_directories(omega-desktop PRIVATE apps/desktop/src)
     target_link_libraries(omega-desktop PRIVATE
-        Qt6::Widgets
+        Qt6::Widgets qpdf::libqpdf
         omega_render_qpainter
         omega_history
         omega_compositor

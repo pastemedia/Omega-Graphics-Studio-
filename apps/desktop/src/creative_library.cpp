@@ -70,6 +70,7 @@ void MainWindow::edit_layer(const Uuid& id, const std::function<void(doc::Layer&
     const auto* active = doc_.find_layer(id);
     if (!active) return;
     auto next = active->snapshot();
+    next.vector.raw_svg.clear();
     change(next);
     auto result = dispatcher_.dispatch(doc_, std::make_unique<LayerEdit>(std::move(next),label));
     if (!result) statusBar()->showMessage(QString::fromStdString(result.error().message),5000);
@@ -145,9 +146,8 @@ void MainWindow::edit_type(DocumentCoord point, std::optional<Uuid> existing) {
 }
 
 void MainWindow::start_art(int index) {
-    if (!confirm_unsaved()) return;
-    replace_document(studio_art(index),{});
-    statusBar()->showMessage("Editable copy  ·  Double-click a text layer to change the lettering",5500);
+    open_design(studio_art(index));
+    if(!launch_)statusBar()->showMessage("Editable copy  ·  Double-click a text layer to change the lettering",5500);
 }
 
 void MainWindow::choose_ink(QColor c) {
@@ -231,10 +231,10 @@ void MainWindow::new_project_dialog() {
     form.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if(!dialog.exec() || !confirm_unsaved()) return;
+    if(!dialog.exec()) return;
     auto name=title.text().trimmed();
-    replace_document(doc::Document::create_from_physical(name.isEmpty()?"Untitled":name.toStdString(),
-        {double(width_px.value()),double(height_px.value()),PhysicalUnit::Pixels},dpi.value(),dpi.value()),{});
+    open_design(doc::Document::create_from_physical(name.isEmpty()?"Untitled":name.toStdString(),
+        {double(width_px.value()),double(height_px.value()),PhysicalUnit::Pixels},dpi.value(),dpi.value()));
 }
 
 void MainWindow::save_asset() {
@@ -373,7 +373,7 @@ void MainWindow::build_library() {
             if (l.common.kind==Kind::Text) l.text.fill_color=colour(ink_);
             else if (l.common.kind==Kind::Fill) l.fill.solid_color=colour(ink_);
             else for(auto& path:l.vector.paths) {
-                if(path.fill) path.fill->color=colour(ink_);
+                if(path.fill) path.fill=doc::FillStyle{colour(ink_),path.fill->rule};
                 else if(path.stroke) path.stroke->color=colour(ink_);
             }
         },"Apply colour");
@@ -383,12 +383,7 @@ void MainWindow::build_library() {
     assets_=new QComboBox;
     assets_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     assets_->setPlaceholderText("Save a layer to reuse");
-    const QDir folder(QString::fromStdU16String(library_path_.u16string()));
-    for(const QString& file:folder.entryList({"*.ogd"},QDir::Files,QDir::Time)) {
-        if(file.size()>41 && uuid_from_string(file.left(36).toStdString()))
-            assets_->addItem(QFileInfo(file).completeBaseName().mid(37),file);
-    }
-    if(assets_->count()) assets_->setCurrentIndex(0);
+    refresh_assets();
     layout->addWidget(assets_);
     auto* actions=new QHBoxLayout;
     auto* save=new QPushButton("Save layer");
@@ -407,3 +402,17 @@ void MainWindow::build_library() {
     choose_ink(ink_);
 }
 } // namespace omega::ui
+
+namespace omega::ui {
+void MainWindow::refresh_assets(){
+    auto selected=assets_->currentData();
+    assets_->clear();
+    const QDir folder(QString::fromStdU16String(library_path_.u16string()));
+    for(const QString& file:folder.entryList({"*.ogd"},QDir::Files,QDir::Time)) {
+        if(file.size()>41 && uuid_from_string(file.left(36).toStdString()))
+            assets_->addItem(QFileInfo(file).completeBaseName().mid(37),file);
+    }
+    if(assets_->count()) assets_->setCurrentIndex(0);
+    if(selected.isValid()&&assets_->findData(selected)>=0)assets_->setCurrentIndex(assets_->findData(selected));
+}
+}

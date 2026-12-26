@@ -68,6 +68,9 @@ void CanvasViewportWidget::set_active_tool(ActiveTool tool) {
         cancel_pen_path();
     }
     active_tool_ = tool;
+    stroke_.clear(); tracing_=false; handle_=-1; preview_={};
+    setCursor(tool==ActiveTool::Move ? Qt::ArrowCursor : tool==ActiveTool::Hand ?
+              Qt::OpenHandCursor : tool==ActiveTool::Text ? Qt::IBeamCursor : Qt::CrossCursor);
     if (tool != ActiveTool::Crop) {
         crop_tool_.clear();
     }
@@ -79,6 +82,7 @@ void CanvasViewportWidget::set_active_tool(ActiveTool tool) {
 }
 
 void CanvasViewportWidget::set_selected_layer(std::optional<Uuid> layer_id) {
+    extra_.clear();
     selected_layer_id_ = std::move(layer_id);
     update();
 }
@@ -196,6 +200,7 @@ void CanvasViewportWidget::set_split_view(bool on) {
 }
 
 void CanvasViewportWidget::reset_document_state() {
+    stroke_.clear(); tracing_=false; extra_.clear(); handle_=-1;
     selected_layer_id_.reset();
     retouch_source_.reset();
     selection_.reset();
@@ -288,7 +293,7 @@ void CanvasViewportWidget::commit_vector_layer(doc::VectorPath path, const std::
     vl.vector.paths.push_back(std::move(path));
     const Uuid id = vl.common.id;
     (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(vl)));
-    selected_layer_id_ = id;
+    set_selected_layer(id);
     if (on_state_changed) on_state_changed();
 }
 
@@ -389,6 +394,16 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         }
     }
 
+    if(active_tool_==ActiveTool::Move) overlay(p);
+    if(!stroke_.empty()){
+        QPolygonF line;
+        for(auto pt:stroke_){auto q=viewport_.doc_to_viewport(pt);line<<QPointF(q.x,q.y);}
+        const auto end=viewport_.doc_to_viewport(cursor_doc_);
+        line<<QPointF(end.x,end.y);
+        if(active_tool_==ActiveTool::PolygonLasso || active_tool_==ActiveTool::Lasso)line<<line.front();
+        p.setPen(QPen(Qt::black,2)); p.drawPolyline(line);
+        p.setPen(QPen(Qt::white,1,Qt::DashLine)); p.drawPolyline(line);
+    }
     // Active selection overlay
     if (selection_.has_value() && !selection_->is_empty()) {
         const Rect2d sb = selection_->bounds();
@@ -522,6 +537,8 @@ std::optional<Uuid> CanvasViewportWidget::pick_layer(DocumentCoord point) {
         if (!layer || !layer->common.visible || layer->common.opacity<=0) continue;
         const auto inv=layer->common.transform.invert();
         if (!inv) continue;
+        if(layer->common.kind==doc::LayerKind::Group &&
+           object_box(doc_,*layer).intersects({point.x-1,point.y-1,2,2}))return *it;
         const auto local=inv->map_point(point.x,point.y);
         if (layer->common.kind==doc::LayerKind::Raster) {
             if (std::abs(local.x)<2e9 && std::abs(local.y)<2e9 &&
@@ -578,14 +595,42 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    if (active_tool_ == ActiveTool::Move) {
-        if (!(event->modifiers() & Qt::AltModifier)) {
-            selected_layer_id_=pick_layer(doc_pt);
-            if(on_state_changed) on_state_changed();
-            update();
+    if (active_tool_>=ActiveTool::Lasso) {
+        if(active_tool_==ActiveTool::Eyedropper){
+            const auto colour=grab(QRect(event->position().toPoint(),QSize(1,1))).toImage().pixelColor(0,0);
+            if(sampled)sampled(colour);
+            return;
         }
-        if(!selected_layer_id_) return;
-        (void)transform_tool_.begin(doc_, *selected_layer_id_, doc_pt, tools::TransformMode::Move);
+        tracing_=true;
+        stroke_.push_back(doc_pt);
+        update();return;
+    }
+    if (active_tool_ == ActiveTool::Move) {
+        auto ids=objects();
+        start_box_=bounds();
+        drag_start_doc_=doc_pt;
+        preview_={};
+        handle_=-1;
+        if(!start_box_.empty()){
+            auto points=handles();
+            for(int i=0;i<9;++i){
+                const auto& h=points[size_t(i)];
+                if(std::hypot(h.x-doc_pt.x,h.y-doc_pt.y)*viewport_.zoom<7){handle_=i;return;}
+            }
+        }
+        if (!(event->modifiers() & Qt::AltModifier)) {
+            auto hit=pick_layer(doc_pt);
+            if(event->modifiers() & (Qt::ShiftModifier|Qt::ControlModifier)){
+                if(hit && !std::erase(ids,*hit)) ids.push_back(*hit);
+                select_objects(ids);
+                if(on_state_changed) on_state_changed();
+                return;
+            }
+            if(!hit || std::find(ids.begin(),ids.end(),*hit)==ids.end())set_selected_layer(hit);
+            if(on_state_changed) on_state_changed();
+        }
+        start_box_=bounds();
+        if(!start_box_.empty())handle_=9;
     } else if (active_tool_ == ActiveTool::Brush || active_tool_ == ActiveTool::Eraser) {
         auto target = find_target_raster_layer();
         if (target && active_tool_ == ActiveTool::Brush) {
@@ -599,7 +644,7 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
             paint.common.name = "Paint";
             const auto id = paint.common.id;
             if (dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(paint)))) {
-                target = selected_layer_id_ = id;
+                target = id; set_selected_layer(id);
                 if (on_state_changed) on_state_changed();
             }
         }
@@ -701,6 +746,14 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
     cursor_doc_ = doc_pt;
     if (on_cursor_moved) on_cursor_moved(doc_pt);
 
+    if(tracing_ && !panning_) {
+        if(active_tool_!=ActiveTool::PolygonLasso && active_tool_!=ActiveTool::Line &&
+           active_tool_!=ActiveTool::Dimension && !stroke_.empty() &&
+           std::hypot(doc_pt.x-stroke_.back().x,doc_pt.y-stroke_.back().y)*viewport_.zoom>2)
+            stroke_.push_back(doc_pt);
+        update();return;
+    }
+    if(handle_>=0) {drag_objects(doc_pt,event->modifiers() & Qt::ShiftModifier);return;}
     if (dragging_split_) {
         const double cw = std::max(1.0, static_cast<double>(width() - static_cast<int>(offset)));
         split_ratio_ = std::clamp(local_x / cw, 0.05, 0.95);
@@ -763,6 +816,18 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
     const DocumentCoord doc_pt =
         viewport_.viewport_to_doc({event->position().x() - offset, event->position().y() - offset});
 
+    if(tracing_ && event->button()==Qt::LeftButton){
+        if(active_tool_!=ActiveTool::PolygonLasso){stroke_.push_back(doc_pt);finish_stroke();}
+        return;
+    }
+    if(handle_>=0) {
+        if(std::hypot(doc_pt.x-drag_start_doc_.x,doc_pt.y-drag_start_doc_.y)*viewport_.zoom>2){
+            drag_objects(doc_pt,event->modifiers() & Qt::ShiftModifier);
+            handle_=-1;
+            transform_objects(preview_);
+        }
+        handle_=-1; preview_={}; last_snap_={}; update();return;
+    }
     dragging_split_ = false;
     if (dragging_node_idx_.has_value()) {
         dragging_node_idx_.reset();
@@ -832,7 +897,9 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void CanvasViewportWidget::mouseDoubleClickEvent(QMouseEvent*) {
+    if(tracing_ && active_tool_==ActiveTool::PolygonLasso){finish_stroke();return;}
     if (active_tool_==ActiveTool::Move && selected_layer_id_ && on_edit_text) {
+        handle_=-1;
         transform_tool_.end();
         on_edit_text(*selected_layer_id_);
         return;
@@ -848,7 +915,14 @@ void CanvasViewportWidget::wheelEvent(QWheelEvent* event) {
 }
 
 void CanvasViewportWidget::keyPressEvent(QKeyEvent* event) {
+    if(active_tool_==ActiveTool::Move && event->key()>=Qt::Key_Left && event->key()<=Qt::Key_Down){
+        const double step=(event->modifiers()&Qt::ShiftModifier)?10.:1.;
+        transform_objects(Transform2d::translate(step*((event->key()==Qt::Key_Right)-(event->key()==Qt::Key_Left)),
+            step*((event->key()==Qt::Key_Down)-(event->key()==Qt::Key_Up))));
+        return;
+    }
     if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        if(tracing_){finish_stroke();return;}
         if (pen_active_) {
             finish_pen_path();
             return;
@@ -858,7 +932,7 @@ void CanvasViewportWidget::keyPressEvent(QKeyEvent* event) {
             cancel_pen_path();
             return;
         }
-        clear_selection();
+        tracing_=false;stroke_.clear();handle_=-1; preview_={}; clear_selection();
         return;
     } else if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         space_pan_ = true;

@@ -155,3 +155,51 @@ QPixmap artwork_preview(const doc::Document& doc, int width) {
                                     QImage::Format_RGBA8888_Premultiplied));
 }
 } // namespace omega::ui
+
+namespace omega::ui {
+doc::Document catalogue_art(int index,int palette,int variant){
+    struct Design{const char* name;int width,height;const char* title;const char* caption;const char* detail;};
+    static constexpr Design designs[]{
+        {"Poster",1200,1800,"Orbit","LIVE AT THE HALL","SATURDAY   /   19:00"},
+        {"Social",1080,1080,"Pause","A DAILY PRACTICE","BREATHE IN    +    BREATHE OUT"},
+        {"Magazine",1500,2000,"Field","ART AND ECOLOGY","THE ISLAND ISSUE     /     08"},
+        {"Book",1500,2250,"Dawn","A NOVEL","K. DEVI"},
+        {"Invitation",1500,2100,"A + R","JOIN US IN IMPHAL","15 OCTOBER    /    16:00"},
+        {"Business card",1050,600,"Aster","DESIGN OFFICE","HELLO@ASTER.EXAMPLE"},
+        {"Label",900,1200,"Vale","SINGLE ORIGIN TEA","BLACK TEA     /     100 g"},
+        {"Flyer",1240,1754,"Open","STUDIO WORKSHOP","PRINTMAKING    /    FREE ENTRY"},
+        {"Postcard",1800,1200,"Hills","FROM MANIPUR","NORTHEAST INDIA     /     01"},
+        {"Banner",1920,720,"Forma","ANNUAL EXHIBITION","GALLERY 03     /     10 AM – 5 PM"}
+    };
+    static constexpr unsigned colors[][4]={
+        {0xf6eddd,0x142f32,0xf65c36,0x71b9a0},{0x191836,0xfcf2de,0xcfef54,0x9581fb},
+        {0xffcdb5,0x462044,0xb63152,0xfff4d4},{0x173b64,0xfdf1dc,0xffac54,0x72c8df},
+        {0xf1f4db,0x243e27,0x538152,0xe3b83c},{0x17191b,0xffffff,0xededed,0x63666b},
+        {0x8b2026,0xffefd1,0xff9b64,0xe46951},{0xffda4b,0x1b2538,0x19619b,0xf35439},
+        {0xe2daf7,0x362551,0x684ed7,0xfe8271},{0x132f32,0xf5faf4,0x9dd9bc,0x367574}};
+    const auto& d=designs[index];
+    const auto& [paper,dark,hot,cool]=colors[palette];
+    double w=d.width,h=d.height,u=std::min(w,h);
+    Artwork a{doc::Document::create_from_physical(d.name,{w,h,PhysicalUnit::Pixels},300,300)};
+    a.layer("Paper"); a.box(0,0,w,h,paper);
+    bool wide=w>h;
+    double cx=wide?w-.48*u:w*.5,cy=wide?h*.5:h*.61,r=wide?.39*u:std::min(.4*u,.23*h);
+    a.layer("Geometric study");
+    for(int j=0;j<12;++j){
+        double t=j/12.,s=2*r*(1-t);
+        auto c=j%2?paper:(j<6?hot:cool);
+        switch(variant){
+        case 0:a.oval(cx,cy+t*r*.58,s,s,c);break;
+        case 1:a.box(cx-r+t*2*r,cy-r*std::sin(t*3.14),r*.125,2*r*std::sin(t*3.14),j<6?hot:cool);break;
+        case 2:a.oval(cx-r*.75+(j%4)*r*.5,cy-r*.5+(j/4)*r*.5,r*.49,r*.49,(j+j/4)%2?hot:cool);break;
+        case 3:a.box(cx-s/2,cy+r-s,s,s,c);break;
+        default:a.oval(cx+std::cos(t*6.283)*r*.54,cy+std::sin(t*6.283)*r*.54,r*.88,r*.88,j%2?hot:cool);
+        }
+    }
+    a.layer("Rule");a.box(.065*u,.108*u,wide?w-u*1.05:w-.13*u,.003*u,dark);
+    a.type(d.caption,.065*u,.082*u,.031*u,dark);
+    a.type(d.title,.052*u,wide?.54*u:.315*u,std::min(.21*u,(wide?w-u*1.04:w*.9)/3.5),dark);
+    a.type(d.detail,.065*u,h-.06*u,.029*u,dark);
+    return std::move(a.page);
+}
+}

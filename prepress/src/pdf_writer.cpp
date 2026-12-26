@@ -89,6 +89,7 @@ bool needs_composite(const doc::Layer& layer, bool x1a) {
     if (c.kind == Kind::Text) return layer.text.fill_color.a < 1;
     if (c.kind == Kind::Fill) return layer.fill.solid_color.a < 1;
     for (const auto& path : layer.vector.paths) {
+        if(path.fill && path.fill->kind!=doc::PaintKind::Solid)return true;
         if ((path.fill && path.fill->color.a < 1) || (path.stroke && path.stroke->color.a < 1))
             return true;
     }
@@ -538,7 +539,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
 
     // PDF/X-1a must flatten transparency against the actual artwork below it.
     // The same compositing pass preserves masks and translucent vector paint in proofs.
-    if (press) {
+    {
         auto flatten = [&](auto& self, const doc::Layer& layer) -> bool {
             if (needs_composite(layer, is_pdfx1a)) return true;
             if (layer.common.kind == doc::LayerKind::Group && layer.common.visible) {
@@ -574,11 +575,13 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
             auto* pixels = surface.rgba8.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4;
             for (size_t x = 0; x < static_cast<size_t>(width); ++x)
                 std::copy_n(pixels + 4 * x, 3, row.data() + 3 * x);
-            press->convert(row.data(), pixels, static_cast<uint32_t>(width));
+            if (press) press->convert(row.data(), pixels, static_cast<uint32_t>(width));
+            else std::copy(row.begin(),row.end(),surface.rgba8.data()+static_cast<size_t>(y)*row.size());
         }
+        if (!press) surface.rgba8.resize(row.size()*static_cast<size_t>(height));
         const int image = pdf.add_stream_object(
             "/Type /XObject /Subtype /Image /Width " + std::to_string(width) + " /Height " +
-            std::to_string(height) + " /ColorSpace /DeviceCMYK /BitsPerComponent 8",
+            std::to_string(height) + " /ColorSpace " + (press ? "/DeviceCMYK" : "/DeviceRGB") + " /BitsPerComponent 8",
             surface.rgba8, options.compress_streams);
         xobj_refs.emplace_back("Im1", image);
         const auto& box = boxes.trim_box;
