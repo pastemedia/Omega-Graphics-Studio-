@@ -102,8 +102,17 @@ void MainWindow::show_catalogue(){
     auto* heading=new QLabel("Template gallery");
     heading->setStyleSheet("font-size:21px;font-weight:600");
     form.addRow(heading);
-    form.addRow(new QLabel("10 customisable formats and 19 ready-made designs. All layers are editable."));
-    form.addRow("Colourway",&mood);form.addRow("Artwork",&style);form.addRow(&search);
+    form.addRow(new QLabel("38 editable layouts · Choose a campaign to open all three formats."));
+    QComboBox format;
+    format.addItems({"All layouts","Campaign sets","Square","Vertical","Horizontal","Stories 9:16","Customisable"});
+    format.setAccessibleName("Filter layouts");
+    auto* filters=new QHBoxLayout;
+    filters->addWidget(&format);filters->addWidget(&search,1);
+    form.addRow(filters);
+    auto* options=new QHBoxLayout;
+    options->addWidget(new QLabel("Colourway"));options->addWidget(&mood,1);
+    options->addWidget(new QLabel("Artwork"));options->addWidget(&style,1);
+    form.addRow(options);
     QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
     list.setResizeMode(QListView::Adjust);list.setIconSize({158,156});list.setGridSize({181,198});
     list.setMinimumSize(398,270);form.addRow(&list);
@@ -115,6 +124,14 @@ void MainWindow::show_catalogue(){
     QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
     auto* create=buttons.button(QDialogButtonBox::Ok);
     create->setText("Use template");
+    bool setRequested=false;
+    auto* campaign=buttons.addButton("Open set · 3 tabs",QDialogButtonBox::ActionRole);
+    campaign->setVisible(false);
+    connect(campaign,&QPushButton::clicked,&d,[&]{setRequested=true;d.accept();});
+    connect(&list,&QListWidget::currentRowChanged,&d,[&](int row){
+        campaign->setVisible(row>=29&&bool(launch_));
+        mood.setEnabled(row>=0&&row<10);style.setEnabled(row>=0&&row<10);
+    });
     QLabel hint;
     search.setClearButtonEnabled(true);
     search.setPlaceholderText("Search by format, title or occasion");
@@ -124,14 +141,13 @@ void MainWindow::show_catalogue(){
     connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
     auto filter=[&]{
         list.setCurrentRow(-1);
+        int results=0;
         for(int i=0;i<list.count();++i){
             auto* item=list.item(i);
             auto tags=item->text();
-            auto size=item->toolTip().split(" × ");
-            if(size.size()==2){
-                const auto width=size[0].toInt(),height=size[1].section(' ',0,0).toInt();
-                tags+=width==height?" square 1:1":width>height?" landscape horizontal":" portrait vertical";
-            }
+            const auto dimensions=item->data(Qt::UserRole).toSize();
+            const int w=dimensions.width(),h=dimensions.height();
+            tags+=w==h?" square 1:1":w>h?" landscape horizontal":" portrait vertical";
             if(tags.contains("Flyer",Qt::CaseInsensitive))tags+=" event promotion";
             if(tags.contains("Birthday"))tags+=" flyer invitation celebration cake";
             if(tags.contains("Cafe"))tags+=" coffee restaurant lunch price list";
@@ -157,32 +173,49 @@ void MainWindow::show_catalogue(){
             if(i==25)tags+=" school science stars astronomy";
             if(i==26)tags+=" label packaging rice food";
             if(i==27)tags+=" music record concert poster";
-            bool match=true;
+            if(i>=29){
+                tags+=" campaign set";
+                if(i%3==1)tags+=" instagram 9:16";
+                tags+=i<32?" sound music concert":i<35?" garden flowers nature":" film cinema";
+            }
+            const bool fits[]={true,i>=29,w==h,h>w,w>h,w*16==h*9,i<10};
+            bool match=format.currentIndex()>=0&&fits[format.currentIndex()];
             for(auto word:search.text().simplified().split(' '))match&=tags.contains(word,Qt::CaseInsensitive);
+            if(match)++results;
             item->setHidden(!match);
             if(!item->isHidden() && !list.currentItem())list.setCurrentRow(i);
         }
         create->setEnabled(list.currentRow()>=0);
-        hint.setText(create->isEnabled()?"Choose a layout, then double-click its text to personalise it.":"No templates match. Clear search or try flyer, label or poster.");
+        hint.setText(results?QString("%1 layout%2 · Double-click text on the canvas to edit.").arg(results).arg(results==1?"":"s"):
+            QString("No layouts match. Clear search or choose All layouts."));
     };
     auto refresh=[&]{
         int current=list.currentRow();
-        list.clear();
-        for(int i=0;i<29;++i){
+        // The 28 fixed designs do not depend on the two style controls.
+        const bool initial=list.count()==0;
+        for(int i=0;i<(initial?38:10);++i){
             auto art=design(i);
             auto title=i>=10?QString::fromStdString(art.title):QString::fromStdString(art.title+" · "+art.layers.at(art.root_layer_ids[4]).text.text_utf8);
-            auto* entry=new QListWidgetItem(artwork_preview(art,186),title,&list);
+            auto* entry=initial?new QListWidgetItem(&list):list.item(i);
+            entry->setText(title);
+            entry->setIcon(artwork_preview(art,186));
+            entry->setData(Qt::UserRole,QSize(int(art.pixel_dimensions.width),int(art.pixel_dimensions.height)));
             entry->setToolTip(QString("%1 × %2 px").arg(art.pixel_dimensions.width).arg(art.pixel_dimensions.height));
         }
         filter();
         if(current>=0&&!list.item(current)->isHidden())list.setCurrentRow(current);
     };
+    connect(&format,&QComboBox::currentIndexChanged,&d,filter);
     connect(&search,&QLineEdit::textChanged,&d,filter);
     for(auto* c:{&mood,&style})connect(c,&QComboBox::currentIndexChanged,&d,refresh);
     connect(&list,&QListWidget::itemDoubleClicked,&d,&QDialog::accept);
     refresh();
-    if(d.exec()&&list.currentItem()&&!list.currentItem()->isHidden())
-        open_design(design(list.currentRow()));
+    if(!d.exec()||!list.currentItem()||list.currentItem()->isHidden())return;
+    const int row=list.currentRow();
+    if(setRequested&&row>=29&&launch_){
+        int first=29+3*((row-29)/3);
+        for(int i=first;i<first+3;++i)open_design(design(i));
+    }else open_design(design(row));
 }
 static doc::ColorRgba rgb(QColor c){return {c.redF(),c.greenF(),c.blueF(),1};}
 static void paint_gradient(doc::Layer& layer,const std::vector<doc::GradientStop>& stops,
@@ -568,7 +601,7 @@ bool MainWindow::pro_tests(){
     if(ean("400638133393")!="4006381333931"||bars("4006381333931").size()!=95)return false;
     QTemporaryDir tmp;
     if(!tmp.isValid())return false;
-    for(int i=0;i<29;++i){
+    for(int i=0;i<38;++i){
         auto art=catalogue_art(i,i%10,i%5);
         if(!art.validate_invariants()||artwork_preview(art,96).isNull())return false;
         auto dir=qEnvironmentVariable("OMEGA_EXAMPLE_DIR");
@@ -590,7 +623,7 @@ bool MainWindow::pro_tests(){
         auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
         if(!d)return;
         auto* list=d->findChild<QListWidget*>();
-        if(list&&list->count()==29){
+        if(list&&list->count()==38){
             gallery=true;
             auto out=qEnvironmentVariable("OMEGA_GALLERY_CAPTURE");
             if(!out.isEmpty()&&!QFileInfo::exists(out))gallery=d->grab().save(out);
@@ -602,6 +635,8 @@ bool MainWindow::pro_tests(){
             gallery=gallery&&list->currentRow()==28;
             search->setText("visiting card");
             gallery=gallery&&list->currentRow()==5;
+            search->setText("campaign seed swap story");
+            gallery=gallery&&list->currentRow()==34;
             search->setText("unmatched phrase");
             gallery=gallery&&list->currentRow()<0&&!use->isEnabled();
             search->setText("বিয়ে");

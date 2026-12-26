@@ -36,6 +36,8 @@ struct PdfExportSummary {
     std::size_t raster_images_emitted = 0;
     std::size_t text_layers_emitted = 0;
     std::size_t searchable_layers = 0;
+    // Visible text without a Unicode mapping, in painting order.
+    std::vector<std::string> unsearchable_text;
     std::size_t embedded_fonts = 0;
     PageBoxesPt boxes{};
 };

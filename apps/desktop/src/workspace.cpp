@@ -62,7 +62,7 @@ void Workspace::welcome(){
     auto* layout=new QVBoxLayout(&d);
     layout->setContentsMargins(24,20,24,18);
     layout->setSpacing(12);
-    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC4");
+    auto* brand=new QLabel("Ω   OMEGA GRAPHICS STUDIO    /    1.0 RC5");
     brand->setObjectName("eyebrow");
     layout->addWidget(brand);
     int action=0;
@@ -674,7 +674,7 @@ static void extend_background(doc::Document& d,const prepress::BleedMargins& ble
     a[2].y1=a[3].y1=h+bleed.bottom_mm*d.dpi_y/25.4;
 }
 
-bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled,int alternate) {
+bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled,int alternate,QStringList* coverage) {
     if(cancelled)*cancelled=false;
     try {
         OutputGuard target(file);
@@ -744,6 +744,15 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
                 press.emplace(key,std::move(result.value().first));
                 continue;
             }
+            const auto& summary=result.value().second;
+            if(coverage){
+                *coverage<<QString("Page %1    %2 of %3 text layers searchable").arg(position)
+                    .arg(summary.searchable_layers).arg(summary.searchable_layers+summary.unsearchable_text.size());
+            }
+            for(const auto& issue:summary.unsearchable_text){
+                concerns<<QString("Page %1 · ").arg(position)+QString::fromStdString(issue);
+                if(coverage)*coverage<<concerns.last();
+            }
             QPDF src;
             src.setImmediateCopyFrom(true);
             src.processMemoryFile("page",reinterpret_cast<const char*>(bytes.data()),bytes.size());
@@ -764,6 +773,16 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
             }
             auto zip=formats::build_zip_bytes(press);
             return zip&&target.write(zip.value());
+        }
+        if(!concerns.isEmpty()&&isVisible()&&cancelled){
+            QMessageBox warning(QMessageBox::Warning,"Check proof text",
+                QString("%1 text layers will not be searchable.\n").arg(concerns.size())+
+                concerns.mid(0,4).join("\n")+"\nSave this proof anyway?",
+                QMessageBox::Save|QMessageBox::Cancel,this);
+            warning.setTextFormat(Qt::PlainText);
+            warning.setDetailedText(concerns.join("\n"));
+            warning.setDefaultButton(QMessageBox::Cancel);
+            if(warning.exec()!=QMessageBox::Save){*cancelled=true;return false;}
         }
         QPDFWriter writer(book);
         writer.setMinimumPDFVersion("1.6");

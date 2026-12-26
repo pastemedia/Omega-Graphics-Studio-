@@ -168,6 +168,72 @@ QPixmap artwork_preview(const doc::Document& doc, int width) {
 
 namespace omega::ui {
 doc::Document catalogue_art(int index,int palette,int variant){
+    if(index>=29&&index<38){
+        const int set=(index-29)/3,format=(index-29)%3;
+        const int h=format==0?1620:format==1?1080:1920;
+        const char* names[]={"Echo Field","Seed Swap","Moonrise"};
+        const char* formats[]={" poster"," square"," story"};
+        const char* event[]={"LIVE ELECTRONICS","GARDEN EXCHANGE","OUTDOOR CINEMA"};
+        const char* info[]={"FRI    20:00    /    STUDIO 04","SUN    09:00    /    EAST PARK","SAT    19:30    /    RIVER LAWN"};
+        const unsigned papers[]={0x201547,0xf5eacb,0x122840};
+        const unsigned inks[]={0xffebea,0x164336,0xfde7bd};
+        const unsigned accents[]={0xff6757,0xe74c2c,0xf9ac5e};
+        const auto paper=papers[set],ink=inks[set],accent=accents[set];
+        Artwork a{doc::Document::create_from_physical(std::string(names[set])+formats[format],
+            {1080,double(h),PhysicalUnit::Pixels},format?144:300,format?144:300)};
+        const bool compact=format==1;
+        const double inset=format==2?220:compact?78:108;
+        const double y=h*.55,scale=compact?.61:1.;
+        a.layer("Background");a.box(0,0,1080,h,paper);
+        a.layer("Rules");a.box(76,inset+38,928,3,ink);a.box(76,h-inset-76,928,3,ink);
+        if(set==0){
+            a.layer("Oscillators");
+            for(int i=0;i<37;++i){
+                const auto x=90+i*25;
+                const double wave=scale*(65+250*std::pow(std::sin(.179*i),2));
+                a.box(x-8,y-wave,16,2*wave,accent);
+                a.oval(x,y+wave*std::sin(.48*i),16,16,ink);
+            }
+            a.layer("Sync pulse");
+            for(int j=0;j<4;++j)a.box(75,y-50+j*26,930,4,ink);
+        }else if(set==1){
+            a.layer("Seed pods");
+            for(int j=0;j<3;++j){
+                const double x=248+292*j;
+                a.box(x-6,y-160*scale,12,456*scale,ink);
+                for(int i=0;i<3;++i){
+                    const double side=(i+j)%2?1:-1;
+                    a.oval(x+side*63,y+(15+i*93)*scale,128,86*scale,ink);
+                }
+                for(int k=0;k<8;++k){
+                    double angle=k*.78539816339;
+                    a.oval(x+std::cos(angle)*79,y+(-170+std::sin(angle)*79)*scale,
+                        94,94*scale,j==1?0xf2ab28:accent);
+                }
+                a.oval(x,y-170*scale,102,102*scale,ink);
+                a.oval(x,y-170*scale,31,31*scale,paper);
+            }
+        }else{
+            a.layer("Moon and stars");
+            a.oval(540,y,scale*618,scale*618,accent);
+            a.oval(625,y-80*scale,scale*535,scale*535,paper);
+            for(int j=0;j<17;++j){
+                const int x=(j%2?780:110)+j*47%191;
+                const double top=y+scale*(j*139%460-260);
+                a.box(x-2,top-11,4,22,ink);a.box(x-11,top-2,22,4,ink);
+            }
+            a.layer("Lake");
+            for(int j=0;j<9;++j){
+                const double top=y+scale*(135+22*j);
+                a.box(78,top,924,10*scale,paper);
+                a.box(172+j*139%340,top,325-j*17,5*scale,ink);
+            }
+        }
+        a.type(event[set],76,inset,39,ink);
+        a.type(names[set],67,inset+(compact?196:240),compact?154:166,ink);
+        a.type(info[set],77,h-inset,44,ink);
+        return std::move(a.page);
+    }
     if(index==28){
         Artwork a{doc::Document::create_from_physical("Instagram Story",{1080,1920,PhysicalUnit::Pixels},144,144)};
         constexpr unsigned ink=0x132c32,mint=0xbff5cd,sun=0xff854f;

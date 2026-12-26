@@ -381,8 +381,9 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
     OutputGuard target(path);
     QTemporaryDir dir;
     if(!target.valid()||!dir.isValid()||ids.empty()||ids.size()>max_pages)return false;
+    QStringList coverage;
     if(!save_book(dir.filePath("Source.ogbook"),ids,start,footer,source,scope,alternate)||
-       !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope,{},nullptr,alternate))return false;
+       !publish(dir.filePath("Review.pdf"),ids,start,footer,source,scope,{},nullptr,alternate,&coverage))return false;
     std::map<std::string,std::vector<uint8_t>> entries;
     QByteArray notes="OMEGA   /   Review copy\n\nReviewer, revision and date\n\n";
     for(size_t i=0;i<ids.size();++i)
@@ -402,6 +403,9 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
             if(report.size()>8*1024*1024)return false;
         }
     }
+    report+="\nPDF search coverage\n"+coverage.join("\n").toUtf8()+
+        "\nCounts reflect text mappings. Check reading order and extraction in the intended viewer.\n";
+    if(report.size()>8*1024*1024)return false;
     entries["Preflight.txt"]={report.begin(),report.end()};
     size_t remaining=max_book-size_t(notes.size()+report.size());
     for(const auto* name:{"Source.ogbook","Review.pdf"}){
@@ -798,8 +802,10 @@ void Workspace::pages_dialog(){
                 QMessageBox::warning(&d,"Save stopped","Could not verify the previous version. Save under another name.");return;
             }
         }
-        bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode,{},nullptr,other())
+        bool cancelled=false;
+        bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode,{},&cancelled,other())
                    :save_book(path,ids,start->value(),footer->text(),source,mode,other());
+        if(cancelled)return;
         if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not verify or save the book. Check for outside edits, free space and the 256 MiB limit.");return;}
         if(!pdf&&!edition){
             home::remember(settings_,path,page(ids.front())->doc_);
@@ -898,6 +904,8 @@ bool Workspace::book_test(const QString& file){
         {4,max_book,max_book});
     if(!bundle||!bundle.value().contains("Preflight.txt")||!bundle.value().contains("Feedback.txt")||!bundle.value().contains("Review.pdf")||
        !bundle.value().contains("Source.ogbook"))return false;
+    const auto& report=bundle.value().at("Preflight.txt");
+    if(std::string(report.begin(),report.end()).find("PDF search coverage")==std::string::npos)return false;
     auto linked=read_book(file);
     if(!linked||linked->scope!=2||linked->pages.size()!=3||linked->pages.back().title!="Folio master")return false;
     // Exercise the same dispatch used by Explorer and prove the restored link is live.

@@ -2,6 +2,14 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 5
+
+- **Campaigns** — Press Ctrl+Shift+N and filter Campaign sets. Echo Field, Seed Swap and Moonrise each include three editable layouts. Open set creates three independent tabs. Pick one layout to use it alone. The gallery now contains 38 designs and filters for square, vertical, horizontal and Story sizes.
+- **Canvas typing** — Tab keeps recognized complete words by default. Click a suggestion or press Alt+1–3 for a variant. Ctrl+E opens the preference. F7 switches to system input for literal text. Common bare domains and mailto addresses are recognized. For uncommon identifiers or edits inside an address, use F7.
+- **Sharing PDF** — Eligible path lettering and opaque foreground text immediately below a single unmasked tone curve now retain Unicode mappings. Inspect named exceptions before saving. Pages → Review ZIP includes per-page totals in Preflight.txt. Check extraction in the intended viewer. Masks, clipping, opacity, complex stacking and incomplete text can still force raster or outline output.
+
+See [RC5 acceptance and scoring](docs/RC5-acceptance.md) for test cases and limitations.
+
 ## 1.0.0 release candidate 4
 
 - **Books** — Each visit to Pages starts with the book membership. Proof selections expire. Saving with missing pages or masters requires a separate edition with a new filename. Overwriting the open book first creates a verified, adjacent `*.previous.ogbook` copy. Open it like a book to restore work. These copies retain all content and consume disk space. Manage them with the same privacy and retention practices as the originals.

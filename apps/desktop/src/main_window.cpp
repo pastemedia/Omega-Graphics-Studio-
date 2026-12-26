@@ -550,7 +550,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC4\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC5\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1688,35 +1688,37 @@ void MainWindow::on_export(const std::string& ext) {
         options.embed_fonts=ext=="share";
         options.bleed=prepress::BleedMargins::uniform(0);
         options.marks.crop_marks=options.marks.registration_marks=options.marks.page_info=false;
-        auto limited=std::make_shared<QString>();
+        auto limited=std::make_shared<QStringList>();
+        auto coverage=std::make_shared<QString>();
         bool declined=false;
-        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options,limited](const auto& stage)->Result<void>{
+        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options,limited,coverage](const auto& stage)->Result<void>{
             auto pdf=prepress::PdfXWriter::export_pdf_bytes(snapshot,options);
             if(!pdf)return pdf.error();
             auto& summary=pdf.value().second;
-            const auto textCount=std::count_if(snapshot.layers.begin(),snapshot.layers.end(),[](const auto& pair){
-                const auto& layer=pair.second;
-                return layer.common.visible&&layer.common.kind==doc::LayerKind::Text&&!layer.text.text_utf8.empty();
-            });
-            if(options.embed_fonts&&textCount&&(summary.searchable_layers<summary.text_layers_emitted||
-                                                summary.flattened_root_layers>0)){
-                *limited=summary.text_layers_emitted?
-                    QString("%1 of %2 emitted text layers are searchable.").arg(summary.searchable_layers).arg(summary.text_layers_emitted):
-                    QString("This PDF has no searchable text.");
-                *limited+=QString("\n%1 root layers flattened. Some words may become shapes or pixels.\nSave this PDF anyway?")
-                    .arg(summary.flattened_root_layers);
+            if(options.embed_fonts){
+                const auto total=summary.searchable_layers+summary.unsearchable_text.size();
+                if(total)*coverage=QString("%1 of %2 text layers searchable").arg(summary.searchable_layers).arg(total);
+                for(const auto& name:summary.unsearchable_text)*limited<<QString::fromStdString(name);
             }
             return formats::atomic_write_file(stage,pdf.value().first);
         },[&]{
-            if(!limited->isEmpty())declined=QMessageBox::question(this,"Check PDF text",*limited,
-                QMessageBox::Save|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Save;
+            if(!limited->isEmpty()){
+                QMessageBox warning(QMessageBox::Warning,"Check PDF text",*coverage+"\n"+
+                    limited->mid(0,4).join("\n")+"\nSave this PDF anyway?",
+                    QMessageBox::Save|QMessageBox::Cancel,this);
+                warning.setTextFormat(Qt::PlainText);
+                warning.setDetailedText(limited->join("\n"));
+                warning.setDefaultButton(QMessageBox::Cancel);
+                declined=warning.exec()!=QMessageBox::Save;
+            }
             return !declined;
         });
         if(!result){
             if(declined||result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
             else QMessageBox::warning(this,"PDF",QString::fromStdString(result.error().message));
         }
-        else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
+        else statusBar()->showMessage("Exported "+QFileInfo(file).fileName()+
+            (coverage->isEmpty()?QString{}:" · "+*coverage),8000);
         return;
     }
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
@@ -1903,6 +1905,20 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     auto typeWord=[&](QString word){
         for(QChar c:word)key(c.toUpper().unicode(),QString(c));
     };
+    for(int language=1;language<=3;++language){
+        typing_language_->setCurrentIndex(language);
+        for(QString sample:{"studio.co.in","omega.studio","SKU-123","hello@example.com","www.example.com","mailto:info@example.org"}){
+            typeWord(sample);
+            if(inlineText->toPlainText()!=sample)return false;
+            inlineText->selectAll();
+        }
+        typeWord(language==1?"mayek":language==2?"bangla":"hindi");
+        auto accepted=inlineText->toPlainText();
+        key(Qt::Key_Tab);
+        if(inlineText->toPlainText()!=accepted)return false;
+        inlineText->selectAll();
+    }
+    typing_language_->setCurrentIndex(1);
     for(int i=0;i<100;++i){
         const auto sample=QString(i%2?"studio.%1+jobs@example.com":"https://www.example.org/order/%1").arg(i);
         typeWord(sample);

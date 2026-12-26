@@ -67,6 +67,24 @@ int main() {
             OMEGA_CHECK(stream.find("/ToUnicode")!=std::string::npos);
             OMEGA_CHECK(stream.find("<03a9>")!=std::string::npos);
         }
+        auto proof=doc.snapshot();
+        doc::Layer curve;
+        curve.common.kind=doc::LayerKind::Adjustment;
+        curve.adjustment.filter_id="curves";
+        const auto effect=curve.common.id;
+        proof.root_layer_ids.push_back(effect);
+        proof.layers.emplace(effect,std::move(curve));
+        auto adjusted=PdfXWriter::export_pdf_bytes(proof,sharing);
+        OMEGA_CHECK(adjusted&&adjusted.value().second.searchable_layers==1&&
+                    adjusted.value().second.unsearchable_text.empty()&&adjusted.value().second.flattened_root_layers==3);
+        proof.layers.at(tid).common.opacity=.6f;
+        auto translucent=PdfXWriter::export_pdf_bytes(proof,sharing);
+        OMEGA_CHECK(translucent&&translucent.value().second.searchable_layers==0&&
+                    translucent.value().second.unsearchable_text.size()==1);
+        proof.layers.at(tid).common.opacity=1;
+        proof.layers.at(tid).common.visible=false;
+        auto hidden=PdfXWriter::export_pdf_bytes(proof,sharing);
+        OMEGA_CHECK(hidden&&hidden.value().second.embedded_fonts==0&&hidden.value().second.unsearchable_text.empty());
         sharing.embed_fonts=false;
         auto outlined=PdfXWriter::export_pdf_bytes(doc,sharing);
         OMEGA_CHECK(outlined && outlined.value().second.embedded_fonts==0);

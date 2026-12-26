@@ -4,6 +4,7 @@
 
 #include "press_profile.hpp"
 #include "omega/compositor/compositor.hpp"
+#include "omega/compositor/adjustments.hpp"
 #include "omega/render/software_backend.hpp"
 #include "omega/typography/font_fallback.hpp"
 #include "omega/typography/text_layout.hpp"
@@ -372,7 +373,11 @@ public:
                 if(g.glyph.outline.segments.empty())continue;
                 auto path=g.glyph.outline;
                 path.fill=doc::FillStyle{layer.text.ink_at(g.byte_offset),doc::FillRule::NonZero};
-                auto local=Transform2d::translate(g.x-first.x+g.glyph.x_offset,g.y-first.y-g.glyph.y_offset)
+                // Keep the Unicode cluster horizontal in the text matrix.
+                // Rotate individual outlines around their actual path origins.
+                auto local=Transform2d::translate(g.glyph.x_offset,-g.glyph.y_offset)
+                               .compose(Transform2d::rotate(g.rotation_rad))
+                               .compose(Transform2d::translate(g.x-first.x,g.y-first.y))
                                .compose(Transform2d::scale(scale,scale));
                 emit_vector_path(program,path,local,PageBoxesPt{},72,72,false,nullptr);
             }
@@ -511,6 +516,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                 layer.text.text_utf8, ch, para, layer.text.layout_mode, layer.text.frame_width,
                 layer.text.frame_height, layer.text.guide_path ? &(*layer.text.guide_path) : nullptr,
                 layer.text.path_start_offset, shaper, fb);
+            const auto previousSearchable=summary.searchable_layers;
             if (!laid || laid.value().has_overflow) incomplete_text=true;
             if (laid) {
                 const Transform2d text_base =
@@ -522,7 +528,7 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                     std::is_sorted(glyphs.begin(),glyphs.end(),[](auto& a,auto& b){return a.byte_offset<b.byte_offset;}) &&
                     std::all_of(glyphs.begin(),glyphs.end(),[&](const auto& g){
                         return g.glyph.glyph_id && g.byte_offset<layer.text.text_utf8.size() &&
-                               std::abs(g.rotation_rad)<1e-6;
+                               std::isfinite(g.rotation_rad);
                     });
                 if(searchable){
                     sharing.emit_text(cs,layer,glyphs,text_base,boxes,dpi_x,dpi_y);
@@ -541,6 +547,8 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
                     ++summary.vector_paths_emitted;
                 }
             }
+            if(!press&&options.embed_fonts&&summary.searchable_layers==previousSearchable)
+                summary.unsearchable_text.push_back(layer.common.name+" (outline or incomplete layout)");
             ++summary.text_layers_emitted;
             return;
         }
@@ -653,12 +661,42 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
             if (layer && flatten(flatten, *layer)) summary.flattened_root_layers = i + 1;
         }
     }
+    const auto firstDirect=summary.flattened_root_layers;
     if (summary.flattened_root_layers) {
         const auto dims = doc.pixel_dimensions;
         if (dims.width > 100000000 / dims.height)
             return Error{ErrorCode::ResourceLimit, "Flattened proof exceeds 100 megapixels"};
         auto base = doc.snapshot();
         base.root_layer_ids.resize(summary.flattened_root_layers);
+        // A pointwise, unmasked curve can be evaluated on opaque text inks
+        // independently. Preserve stacking by lifting only the adjacent run.
+        // Press output and explicitly outlined proofs retain full compositing.
+        const auto& effect=base.layers.at(base.root_layer_ids.back());
+        size_t boundary=base.root_layer_ids.size()-1;
+        size_t first=boundary;
+        if(!press&&options.embed_fonts&&effect.common.kind==doc::LayerKind::Adjustment&&
+           effect.adjustment.filter_id=="curves"&&!effect.raster_mask&&!effect.vector_mask&&
+           !effect.common.clipping_base_id&&effect.common.blend_mode==doc::BlendMode::Normal){
+            while(first){
+                const auto& l=base.layers.at(base.root_layer_ids[first-1]);
+                if(l.common.kind!=doc::LayerKind::Text||!l.common.visible||needs_composite(l,false)||
+                   l.common.opacity!=1||std::any_of(l.text.inks.begin(),l.text.inks.end(),
+                       [](const auto& ink){return ink.color.a<1;}))break;
+                --first;
+            }
+            base.root_layer_ids.erase(base.root_layer_ids.begin()+std::ptrdiff_t(first),
+                                      base.root_layer_ids.begin()+std::ptrdiff_t(boundary));
+        }
+        if(!press&&options.embed_fonts){
+            auto report=[&](auto& self,const doc::Layer& l)->void{
+                if(!l.common.visible||l.common.opacity<=0)return;
+                if(l.common.kind==doc::LayerKind::Text&&!l.text.text_utf8.empty())
+                    summary.unsearchable_text.push_back(l.common.name+" (flattened)");
+                if(l.common.kind==doc::LayerKind::Group)
+                    for(auto id:l.group.child_ids)if(auto* child=base.find_layer(id))self(self,*child);
+            };
+            for(auto id:base.root_layer_ids)if(auto* l=base.find_layer(id))report(report,*l);
+        }
         const auto width = static_cast<int32_t>(dims.width);
         const auto height = static_cast<int32_t>(dims.height);
         render::RenderSurface surface(width, height);
@@ -686,8 +724,28 @@ PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& o
         cs << "q " << fmt_num(box.w) << " 0 0 " << fmt_num(box.h) << " " << fmt_num(box.x)
            << " " << fmt_num(box.y) << " cm /Im1 Do Q\n";
         ++summary.raster_images_emitted;
+        if(first<boundary){
+            summary.flattened_root_layers-=boundary-first;
+            // Evaluate the same 8-bit LUT and opacity as the canvas once.
+            render::RenderSurface ramp(256,1);
+            for(size_t i=0;i<256;++i){
+                std::fill_n(ramp.rgba8.data()+4*i,3,static_cast<uint8_t>(i));
+                ramp.rgba8[4*i+3]=255;
+            }
+            compositor::apply_adjustment(ramp,effect.adjustment,effect.common.opacity);
+            auto channel=[&](float x){
+                return ramp.rgba8[4*size_t(std::lround(std::clamp(x,0.f,1.f)*255))]/255.f;
+            };
+            auto correct=[&](doc::ColorRgba& c){c.r=channel(c.r);c.g=channel(c.g);c.b=channel(c.b);};
+            for(size_t i=first;i<boundary;++i){
+                auto& layer=base.layers.at(doc.root_layer_ids[i]);
+                correct(layer.text.fill_color);
+                for(auto& ink:layer.text.inks)correct(ink.color);
+                emit_layer(emit_layer,layer,Transform2d::identity());
+            }
+        }
     }
-    for (size_t i = summary.flattened_root_layers; i < doc.root_layer_ids.size(); ++i) {
+    for (size_t i = firstDirect; i < doc.root_layer_ids.size(); ++i) {
         if (const auto* layer = doc.find_layer(doc.root_layer_ids[i])) {
             emit_layer(emit_layer, *layer, Transform2d::identity());
         }

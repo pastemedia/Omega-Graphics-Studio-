@@ -307,6 +307,14 @@ static QString derivedWord(const Dictionary& d,QStringView key,int id){
     return {};
 }
 
+bool knownWord(int id,QStringView roman,QStringView displayed){
+    if(id<0||id>2||displayed.isEmpty())return false;
+    const auto& d=dictionary(id);
+    if(roman.isEmpty())return d.preferred.values().contains(displayed.toString());
+    const auto key=roman.toString().toLower();
+    return d.preferred.value(key)==displayed||derivedWord(d,key,id)==displayed;
+}
+
 QString convert(QStringView input,int id){
     const auto& d=dictionary(id);
     QString result;
@@ -515,6 +523,8 @@ bool checkEngine(){
             for(auto& key:e.followers)if(!dictionary(id).preferred.contains(key))return false;
         }
     }
+    if(!knownWord(0,u"mayek",u"ꯃꯌꯦꯛ")||!knownWord(1,u"bangla",u"বাংলা")||
+       !knownWord(2,u"hindi",u"हिन्दी")||knownWord(0,u"mei",u"ꯃꯩꯇꯩ"))return false;
     if(convert(u"bishnupur",0)!="ꯕꯤꯁ꯭ꯅꯨꯄꯨꯔ"||convert(u"upohar",1)!="উপহার"||convert(u"sabhi",2)!="सभी")return false;
     if(convert(u"mahan",2)!="महान" || convert(u"mahaan",2)!="महान" ||
        convert(u"bhalobashi",1)!="ভালোবাসি" ||
