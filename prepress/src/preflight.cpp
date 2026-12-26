@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <set>
 
 namespace omega::prepress {
 
@@ -149,21 +150,27 @@ PreflightReport PreflightEngine::run(const doc::Document& doc, const PreflightCo
                    "Consider 300 DPI for sharp offset/digital print.");
     }
 
-    auto inspect=[&](auto&& self,const Uuid& id,Transform2d parent,size_t depth)->void{
-        auto* layer=doc.find_layer(id);
-        if(!layer||!layer->common.visible||depth>256)return;
-        auto world=layer->common.transform.compose(parent);
-        if(layer->common.kind==doc::LayerKind::Text)
-            check_text(report,doc,layer->text,world,layer->common.name,cfg.required_safe);
-        if(layer->common.kind==doc::LayerKind::Group)
-            for(auto child:layer->group.child_ids)self(self,child,world,depth+1);
-    };
-    for(auto id:doc.root_layer_ids)inspect(inspect,id,{},0);
-
-    // 4. Per-layer inspection
-    for (const auto& [_, layer] : doc.layers) {
-        if (!layer.common.visible) continue;
-        const std::string& lname = layer.common.name;
+    // Inspect each printable layer once in document space. Traverse hidden
+    // branches too so their children cannot reappear as standalone layers.
+    std::set<Uuid> visited;
+    auto inspect=[&](auto&& self,const Uuid& id,Transform2d parent,size_t depth,bool visible)->void{
+        if(!visited.insert(id).second)return;
+        auto* item=doc.find_layer(id);
+        if(!item || depth>256){
+            report.add("PREFLIGHT_INVALID_TREE",PreflightSeverity::Error,"",
+                       "A layer reference or nesting depth is invalid.","Check the layer hierarchy.");
+            return;
+        }
+        const auto& layer=*item;
+        const auto world=layer.common.transform.compose(parent);
+        visible=visible&&layer.common.visible;
+        if(layer.common.kind==doc::LayerKind::Group)
+            for(auto child:layer.group.child_ids)self(self,child,world,depth+1,visible);
+        if(!visible)return;
+        const auto first=report.findings.size();
+        const auto& lname=layer.common.name;
+        if(layer.common.kind==doc::LayerKind::Text)
+            check_text(report,doc,layer.text,world,lname,cfg.required_safe);
 
         // Missing linked assets
         if (const auto* lp = layer.common.extra_metadata.find("linked_path"); lp && lp->is_string()) {
@@ -212,14 +219,20 @@ PreflightReport PreflightEngine::run(const doc::Document& doc, const PreflightCo
 
         // Raster effective DPI
         if (layer.common.kind == doc::LayerKind::Raster) {
-            const double eff_dpi = compute_layer_effective_dpi(doc, layer);
-            if (eff_dpi < cfg.min_effective_dpi) {
+            const double eff_dpi = effective_dpi(doc,world);
+            if (eff_dpi < cfg.min_effective_dpi-1e-6) {
                 char buf[128];
                 std::snprintf(buf, sizeof(buf),
                               "Raster layer effective DPI (%.1f) is below minimum %.1f.", eff_dpi,
                               cfg.min_effective_dpi);
                 report.add("PREFLIGHT_LOW_DPI", PreflightSeverity::Error, lname, buf,
                            "Reduce layer scale or supply higher-resolution artwork.");
+            } else if (eff_dpi < cfg.warn_effective_dpi-1e-6) {
+                char buf[128];
+                std::snprintf(buf,sizeof(buf),"Raster resolution %.1f DPI is below the %.1f DPI target.",
+                              eff_dpi,cfg.warn_effective_dpi);
+                report.add("PREFLIGHT_SUBOPTIMAL_DPI",PreflightSeverity::Warning,lname,buf,
+                           "Check at final print size or reduce the scale of the layer or group.");
             }
         }
 
@@ -246,7 +259,12 @@ PreflightReport PreflightEngine::run(const doc::Document& doc, const PreflightCo
                 }
             }
         }
-    }
+        for(size_t i=first;i<report.findings.size();++i)report.findings[i].layer_id=id;
+    };
+    for(auto id:doc.root_layer_ids)inspect(inspect,id,{},0,true);
+    // Also check standalone layers in documents still being assembled by SDK clients.
+    for(const auto& [id,layer]:doc.layers)
+        if(!visited.contains(id))inspect(inspect,id,{},0,true);
 
     if (report.error_count() == 0 && report.warning_count() == 0) {
         report.add("PREFLIGHT_OK", PreflightSeverity::Pass, "",

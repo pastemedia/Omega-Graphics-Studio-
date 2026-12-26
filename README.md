@@ -2,6 +2,16 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## 1.0.0 release candidate 8
+
+**Find and pin commands** — Press Ctrl+K and search by name, category or script. Ctrl+D pins the highlighted result. The menu includes Pinned and Recent. Type “Meitei”, “বাংলা” or “हिन्दी”, press Enter and click the canvas.
+
+**On-canvas suggestions** — Alt+Right and Alt+Left page through up to nine options. Alt+1 to Alt+3 picks a word from the visible page. Backspace edits the Roman input during composition. After commitment, supported Indic character clusters can be deleted as a unit.
+
+**Preflight** — Open Window → Preflight review. Check the preset, search by layer, code or remedy and save the full JSON report. Resolution checks account for parent transforms and shear. Reports may include local asset paths. Review warnings even when the report has no errors.
+
+[RC8 validation and limits](docs/RC8-acceptance.md) includes test steps, compatibility, scoring and the follow-up study.
+
 ## 1.0.0 release candidate 7
 
 **Live colour stacks** — Select an unlocked raster layer and press Ctrl+Alt+P. Add up to 12 ordered adjustments. Each step has its own tonal range, strength and enable switch. Compare with the original, move a filter earlier or later, then Apply. Save as stores the stack locally for reuse. RC6 displays only the first step. Keep copies for older versions.

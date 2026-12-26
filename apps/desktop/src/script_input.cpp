@@ -32,6 +32,7 @@
 #include <QSettings>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextBoundaryFinder>
 #include <QTimer>
 #include <QGridLayout>
 #include <QKeyEvent>
@@ -294,6 +295,9 @@ class CanvasText final : public QPlainTextEdit {
 
     QFrame* strip_;
     QLabel* reading_;
+    QPushButton* more_;
+    int offset_=0;
+    bool nativePreedit_=false;
     QPushButton* candidates_[3]{};
     QList<typing::Choice> choices_;
     int from_=0;
@@ -510,8 +514,8 @@ private:
     void positionStrip(){
         if(choices_.isEmpty()||finished_)return;
         auto* canvas=parentWidget();
-        int needed=reading_->sizeHint().width()+24;
-        for(int i=0;i<choices_.size();++i){
+        int needed=reading_->sizeHint().width()+28+(choices_.size()>3?more_->sizeHint().width()+6:0);
+        for(int i=0;i<3 && i+offset_<choices_.size();++i){
             int natural=candidates_[i]->sizeHint().width()+12;
             needed+=natural;
             static_cast<QHBoxLayout*>(strip_->layout())->setStretch(i+1,natural);
@@ -530,7 +534,7 @@ private:
         choices_.clear();
         strip_->hide();
         auto cursor=textCursor();
-        if(finished_||!predictions_||mode_->currentIndex()==0||cursor.hasSelection())return;
+        if(nativePreedit_||finished_||!predictions_||mode_->currentIndex()==0||cursor.hasSelection())return;
         const int id=mode_->currentIndex()-1;
         const auto block=cursor.block().text();
         until_=cursor.position();
@@ -552,14 +556,24 @@ private:
         choices_=typing::suggest(id,roman_,block.mid(begin,end-begin),prefix.selectedText());
         if(choices_.isEmpty())return;
         keepOnTab_=protectWords_&&typing::knownWord(id,roman_,block.mid(begin,end-begin));
-        auto reason=choices_.front().reason;
+        offset_=0;
+        showChoices();
+    }
+
+    void showChoices(){
+        if(choices_.isEmpty())return;
+        const int id=mode_->currentIndex()-1;
+        if(id<0)return;
+        const auto current=textCursor().block().text().mid(from_-textCursor().block().position(),until_-from_);
+        more_->setVisible(choices_.size()>3);
+        more_->setText(QString("%1/%2 ›").arg(offset_/3+1).arg((choices_.size()+2)/3));
+        auto reason=choices_[offset_].reason;
         reading_->setText(scripts[id].name+"\n"+(keepOnTab_?QString("Tab · Keep"):roman_.isEmpty()?reason:roman_.left(14)));
         for(int i=0;i<3;++i){
             auto* button=candidates_[i];
-            button->setVisible(i<choices_.size());
-            if(i>=choices_.size())continue;
-            auto choice=choices_[i];
-            const auto current=block.mid(begin,end-begin);
+            button->setVisible(i+offset_<choices_.size());
+            if(i+offset_>=choices_.size())continue;
+            auto choice=choices_[i+offset_];
             if(!current.isEmpty()&&choice.word.startsWith(current)&&choice.word!=current)choice.reason="Extend";
             button->setText(QString::number(i+1)+"  "+choice.word+
                 (choice.reason=="Extend"?"  +":choice.reason=="Spelling"?"  ✓":""));
@@ -569,6 +583,13 @@ private:
         }
         strip_->show();
         positionStrip();
+    }
+
+    void pageChoices(int direction){
+        if(choices_.size()<=3)return;
+        const int pages=(int(choices_.size())+2)/3;
+        offset_=3*((offset_/3+pages+direction)%pages);
+        showChoices();
     }
 
     void choose(int index,bool learn=false){
@@ -622,13 +643,15 @@ private:
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_Tab && key->modifiers()==Qt::NoModifier){
                 if(choices_.isEmpty()||keepOnTab_)resetComposition();
-                else choose(0);
+                else choose(offset_);
                 return true;
             }
         }
         if(event->type()==QEvent::ShortcutOverride){
             auto* key=static_cast<QKeyEvent*>(event);
-            if(key->matches(QKeySequence::Undo)||key->matches(QKeySequence::Redo)||
+            if((key->modifiers()==Qt::AltModifier&&choices_.size()>3&&
+                (key->key()==Qt::Key_Right||key->key()==Qt::Key_Left))||
+               key->matches(QKeySequence::Undo)||key->matches(QKeySequence::Redo)||
                (key->key()==Qt::Key_E&&key->modifiers()==Qt::ControlModifier)||
                (key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_0 && (!roman_.isEmpty()||!rawToken_.isEmpty())) ||
                (key->modifiers()==Qt::AltModifier && key->key()==Qt::Key_M && mode_->currentIndex()==1 && !roman_.isEmpty()) ||
@@ -668,10 +691,17 @@ private:
     }
     void inputMethodEvent(QInputMethodEvent* e) override {
         resetComposition();
+        nativePreedit_=!e->preeditString().isEmpty();
         QPlainTextEdit::inputMethodEvent(e);
         if(e->preeditString().isEmpty()&&!e->commitString().isEmpty())predict(true);
     }
     void keyPressEvent(QKeyEvent* e) override {
+        if(nativePreedit_){QPlainTextEdit::keyPressEvent(e);return;}
+        if(choices_.size()>3&&e->modifiers()==Qt::AltModifier&&
+           (e->key()==Qt::Key_Right||e->key()==Qt::Key_Left)){
+            pageChoices(e->key()==Qt::Key_Right?1:-1);
+            return;
+        }
         if(e->key()==Qt::Key_Shift||e->key()==Qt::Key_Alt||e->key()==Qt::Key_Control||
            e->key()==Qt::Key_Meta||e->key()==Qt::Key_AltGr)return;
         if(e->modifiers()==Qt::AltModifier && e->key()==Qt::Key_0 && !rawToken_.isEmpty()){
@@ -711,7 +741,7 @@ private:
             return;
         }
         if(!choices_.isEmpty()&&e->modifiers()==Qt::AltModifier&&e->key()>=Qt::Key_1&&e->key()<=Qt::Key_3){
-            choose(e->key()-Qt::Key_1);
+            choose(offset_+e->key()-Qt::Key_1);
             return;
         }
         if(e->key()==Qt::Key_Escape){finish(false);return;}
@@ -737,6 +767,29 @@ private:
                 rawToken_.chop(1);
                 replaceWord();
                 return;
+            }
+            // Edit committed Indic clusters as units. Active phonetic input
+            // above still removes one Roman keystroke at a time.
+            if(e->modifiers()==Qt::NoModifier&&!literal_&&!textCursor().hasSelection()&&
+               (e->key()==Qt::Key_Backspace||e->key()==Qt::Key_Delete)){
+                auto c=textCursor();
+                const auto block=c.block().text();
+                const int pos=c.positionInBlock();
+                QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme,block);
+                finder.setPosition(pos);
+                const bool back=e->key()==Qt::Key_Backspace;
+                const int start=back||!finder.isAtBoundary()?int(finder.toPreviousBoundary()):pos;
+                finder.setPosition(pos);
+                const int end=!back||!finder.isAtBoundary()?int(finder.toNextBoundary()):pos;
+                if(start>=0&&end>start+1&&typing::detectScript(block.mid(start,end-start))>=0){
+                    resetComposition();
+                    const int origin=c.block().position();
+                    c.setPosition(origin+start);
+                    c.setPosition(origin+end,QTextCursor::KeepAnchor);
+                    c.removeSelectedText();
+                    setTextCursor(c);
+                    return;
+                }
             }
             const auto typed=e->text();
             if(literal_&&typed.size()==1&&typed.front().unicode()>32&&typed.front().unicode()<127){
@@ -820,8 +873,17 @@ public:
             b->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             b->setMinimumWidth(42);
             row->addWidget(b);
-            connect(b,&QPushButton::clicked,this,[this,i]{choose(i,QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier));});
+            connect(b,&QPushButton::clicked,this,[this,i]{choose(offset_+i,QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier));});
         }
+        more_=new QPushButton;
+        more_->setObjectName("moreSuggestions");
+        more_->setFocusPolicy(Qt::NoFocus);
+        more_->setFocusProxy(this);
+        more_->setAccessibleName("Next suggestions");
+        more_->setToolTip("More suggestions · Alt+Right or Alt+Left");
+        more_->setCursor(Qt::PointingHandCursor);
+        row->addWidget(more_);
+        connect(more_,&QPushButton::clicked,this,[this]{pageChoices(1);});
         setObjectName("canvasText");
         setAccessibleName("On-canvas text");
         setLineWrapMode(NoWrap);

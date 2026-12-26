@@ -6,6 +6,8 @@
 #include "omega/render/render_backend.hpp"
 
 #include <QDialog>
+#include <QComboBox>
+#include <QPushButton>
 #include <QImage>
 #include <QLineEdit>
 #include <QListWidget>
@@ -62,6 +64,9 @@ public:
 private:
     void apply_filter(const QString& query);
     void execute_selected();
+    QComboBox* scope_=nullptr;
+    QPushButton* pin_=nullptr;
+    QStringList pinned_,recent_;
 
     std::vector<StudioCommandEntry> commands_;
     std::vector<std::size_t> filtered_indices_;

@@ -104,7 +104,7 @@ jobs:
             choco install innosetup --version=6.4.3 --yes --no-progress
             if ($LASTEXITCODE) { throw "Cannot install Inno Setup" }
           }
-          ./installer/test-install.ps1
+          ./installer/test-install.ps1 -TestDisplayScales
 
       - uses: actions/upload-artifact@v4
         with:

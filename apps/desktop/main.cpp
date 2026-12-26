@@ -15,6 +15,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <QSettings>
+#include "src/studio_widgets.hpp"
 #include <QLockFile>
 #include <QUuid>
 #include <QDir>
@@ -48,6 +50,38 @@ int main(int argc, char** argv) {
     if(!smoke_test)omega::ui::load_typing_words();
     std::optional<QTemporaryDir> sandbox;
     if (smoke_test && !sandbox.emplace().isValid()) return 1;
+    if(smoke_test){
+        // Isolate dictionary switches and palette preferences from the installed application.
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        for(auto scope:{QSettings::UserScope,QSettings::SystemScope})
+            QSettings::setPath(QSettings::IniFormat,scope,sandbox->path());
+        int launched=0;
+        std::vector<omega::ui::StudioCommandEntry> commands={
+            {"Export transparent PNG","File",[&]{launched=1;}},
+            {"Export","File",[&]{launched=2;}}};
+        {
+            omega::ui::CommandPaletteDialog palette(commands);
+            auto* query=palette.findChild<QLineEdit*>();
+            auto* list=palette.findChild<QListWidget*>();
+            auto* pin=palette.findChild<QPushButton*>();
+            if(!query||!list||!pin)return 1;
+            query->setText("no match");
+            query->returnPressed();
+            if(launched||pin->isEnabled())return 1;
+            query->setText("export");
+            pin->click();
+            query->returnPressed();
+            if(launched!=2)return 1;
+        }
+        omega::ui::CommandPaletteDialog reopened(commands);
+        auto* scope=reopened.findChild<QComboBox*>();
+        auto* results=reopened.findChild<QListWidget*>();
+        if(!scope||!results)return 1;
+        for(int i:{1,2}){
+            scope->setCurrentIndex(i);
+            if(results->count()!=1||!results->currentItem()||!results->currentItem()->text().contains("Export"))return 1;
+        }
+    }
     const auto data_dir = std::filesystem::path(
         (smoke_test ? sandbox->path() : QStandardPaths::writableLocation(
             QStandardPaths::AppDataLocation)).toStdU16String());

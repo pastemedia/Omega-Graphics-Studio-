@@ -4,6 +4,7 @@
 #include "omega/typography/bundled_fonts.hpp"
 #include <QPlainTextEdit>
 #include <QKeyEvent>
+#include <QInputMethodEvent>
 #include <QMouseEvent>
 #include "omega/tools/vector_shapes.hpp"
 #include "safe_output.hpp"
@@ -271,6 +272,7 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
         QPushButton#element {font-size:19px; padding:4px;}
         QPushButton#primary {background:#6a54db; border:1px solid #9f8afa; color:white; font-weight:600; padding:6px 16px;}
         QPushButton#primary:hover {background:#806aef;}
+        QListWidget {alternate-background-color:%3;}
         QListWidget::item {padding:6px; border-radius:4px;}
         QListWidget::item:selected {background:#514694; color:white;}
         QTabBar::tab:selected {border-top:2px solid %2; color:%2;}
@@ -286,6 +288,7 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
           QMainWindow, QMenu, QDialog, QToolBar, QDockWidget::title, QMenuBar, QStatusBar {background:#080b10;color:white;}
           QToolBar#Studio,QToolBar#Tools,QToolBar#Selection {background:#080b10;color:white;}
           QLineEdit,QSpinBox,QDoubleSpinBox,QComboBox,QPushButton,QListWidget,QToolButton {background:#10151d;color:white;border:1px solid #b3c7dd;}
+          QListWidget {alternate-background-color:#1b2533;}
           QPushButton:focus,QToolButton:focus,QLineEdit:focus,QComboBox:focus {border:2px solid #ffe56b;}
           QPushButton:checked,QToolButton:checked,QListWidget::item:selected {background:#122c80;color:white;}
           QLabel,QCheckBox,QGroupBox {color:white;}
@@ -550,7 +553,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0 RC7\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC8\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -1236,6 +1239,19 @@ void MainWindow::build_command_palette() {
     commands_.push_back({"Frequency", "Starter", [this]{start_art(1);}});
     for(auto* action:findChild<QToolBar*>("Tools")->actions())
         if(action->isCheckable()) commands_.push_back({action->toolTip(),"Tool",[action]{action->trigger();}});
+    const QStringList nativeNames={"ꯃꯩꯇꯩ ꯃꯌꯦꯛ","বাংলা","हिन्दी"};
+    for(int language=1;language<=3;++language){
+        const auto label="Type in "+typing_language_->itemText(language)+"  ·  "+nativeNames[language-1];
+        commands_.push_back({label,"Text",[this,language]{
+            typing_language_->setCurrentIndex(language);
+            for(auto* action:findChild<QToolBar*>("Tools")->actions()){
+                if(action->isCheckable()&&action->data().toInt()==int(ActiveTool::Text)){
+                    action->trigger();break;
+                }
+            }
+            statusBar()->showMessage("Click the page to type in "+typing_language_->currentText()+"  ·  F6 switches languages",5500);
+        }});
+    }
     commands_.push_back({"Pathfinder: Unite", "Vector", [this] { run_pathfinder(0); }});
     commands_.push_back({"Pathfinder: Intersect", "Vector", [this] { run_pathfinder(1); }});
     commands_.push_back({"Pathfinder: Subtract", "Vector", [this] { run_pathfinder(2); }});
@@ -1276,7 +1292,7 @@ void MainWindow::open_command_palette() {
             if(action->isSeparator()||action->menu()||!action->isVisible())continue;
             auto name=action->text().remove('&').remove("...").remove("…");
             if(name.isEmpty()||name.contains("Command Palette")||
-               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label.section(" · ",0,0)==name;}))continue;
+               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label.section(" · ",0,0).remove("...").remove("…").trimmed()==name;}))continue;
             entries.push_back({name,category->text().remove('&'),[action,this]{
                 if(action->isEnabled())action->trigger();
                 else statusBar()->showMessage("Select compatible artwork first.",4500);
@@ -1935,6 +1951,32 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     };
     for(int language=1;language<=3;++language){
         typing_language_->setCurrentIndex(language);
+        const QString cluster=QStringList{"ꯃꯤ","কি","कि"}.at(language-1);
+        QInputMethodEvent compose(cluster,{});
+        QApplication::sendEvent(inlineText,&compose);
+        QInputMethodEvent commit;
+        commit.setCommitString("X"+cluster);
+        QApplication::sendEvent(inlineText,&commit);
+        if(inlineText->toPlainText()!="X"+cluster)return false;
+        key(Qt::Key_Backspace);
+        if(inlineText->toPlainText()!="X")return false;
+        key(Qt::Key_Z,{},Qt::ControlModifier);
+        if(inlineText->toPlainText()!="X"+cluster)return false;
+        inlineText->selectAll();
+        typeWord("m");
+        auto* more=canvas_->findChild<QPushButton*>("moreSuggestions");
+        auto* option=canvas_->findChild<QPushButton*>("candidate0");
+        if(!more||!option||more->isHidden())return false;
+        auto initial=option->text();
+        key(Qt::Key_Right,{},Qt::AltModifier);
+        if(option->text()==initial)return false;
+        key(Qt::Key_Left,{},Qt::AltModifier);
+        if(option->text()!=initial)return false;
+        more->click();
+        auto next=option->text().mid(3).section("  ",0,0);
+        key(Qt::Key_1,"1",Qt::AltModifier);
+        if(inlineText->toPlainText()!=next)return false;
+        inlineText->selectAll();
         for(QString sample:{"studio.co.in","omega.studio","SKU-123","hello@example.com","www.example.com","mailto:info@example.org"}){
             typeWord(sample);
             if(inlineText->toPlainText()!=sample)return false;
@@ -2046,13 +2088,20 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     check->click();
     auto found=issues->findItems("Multilingual sample",Qt::MatchContains);
     if(found.isEmpty())return false;
+    auto* search=preflight_dock_->findChild<QLineEdit*>("findingSearch");
+    auto* reportButton=preflight_dock_->findChild<QPushButton*>("savePreflight");
+    if(!search||!reportButton||!reportButton->isEnabled())return false;
+    search->setText("no such finding 887");
+    if(!found.front()->isHidden())return false;
+    search->setText("multilingual");
+    if(found.front()->isHidden())return false;
     issues->setCurrentItem(found.front());
     canvas_->set_selected_layer(type_id);
     preflight_dock_->findChild<QPushButton*>("locateFinding")->click();
     if(canvas_->selected_layer()!=key2)return false;
     canvas_->select_objects({type_id,key2});refresh_panels();
     char_dock_->findChild<QPushButton*>("applyTextStyle")->click();
-    if(issues->count()||doc_.layers.at(key2).text.font_size_px!=previousSize||
+    if(reportButton->isEnabled()||issues->count()||doc_.layers.at(key2).text.font_size_px!=previousSize||
        doc_.layers.at(type_id).text.font_size_px!=previousSize||
        doc_.layers.at(key2).text.text_utf8!="ꯃꯩꯇꯩ বাংলা हिन्दी"||!undo_.undo(doc_)||
        doc_.layers.at(type_id).text.font_size_px!=54.5||doc_.layers.at(key2).text.font_size_px!=54.5||

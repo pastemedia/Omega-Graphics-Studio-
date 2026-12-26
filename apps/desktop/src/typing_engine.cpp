@@ -435,7 +435,7 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
     if(!recent.isEmpty())context.prepend(recent);
     QList<Choice> output;
     auto add=[&](QString text,QString reason){
-        if(text.isEmpty()||text==displayed||output.size()>=3)return;
+        if(text.isEmpty()||text==displayed||output.size()>=9)return;
         for(auto& c:output)if(c.word==text)return;
         output.append(Choice{text,reason});
     };
@@ -469,6 +469,7 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
     std::stable_sort(matches.begin(),matches.end(),[](const Match& a,const Match& b){return a.rank<b.rank;});
     const auto reading=id==0&&!native?mayekReading(roman):QString();
     for(const auto& match:matches){
+        if(output.size()>=9)break;
         if(output.size()==2)add(reading,"Mayek AI");
         add(match.text,match.reason);
     }

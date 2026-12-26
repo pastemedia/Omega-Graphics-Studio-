@@ -19,15 +19,28 @@ TASKS = {
 FIELDS = ("group", "participant", "task", "system", "scale", "seconds", "result", "silent_loss", "notes")
 
 
-def plan():
+RC8_COMMON = ("Find and pin a command, close the palette and run it again",
+              "Apply two colour filters, reorder them, reopen the file and undo a new change")
+RC8_TASKS = {
+    "Beginner": ("Start typing in a language of your choice from search",
+                 "Find the bleed warning and save the complete report"),
+    "Production": ("Detect low effective resolution inside an enlarged group and inspect the layer ID",
+                   "Search for bleed and verify that the JSON includes other issues too"),
+}
+RC8_TYPING = ("Select a prediction on the second page without a mouse",
+              "Use a native IME to commit a word with vowel signs, delete one cluster and undo")
+
+
+def plan(rc8=False):
     for group, count in GROUPS.items():
         for number in range(1, count + 1):
-            for task in COMMON + TASKS.get(group, TYPING):
+            tasks = RC8_COMMON + RC8_TASKS.get(group, RC8_TYPING) if rc8 else COMMON + TASKS.get(group, TYPING)
+            for task in tasks:
                 yield group, str(number), task
 
 
-def score(rows):
-    missing = set(plan())
+def score(rows, rc8=False):
+    missing = set(plan(rc8))
     counts = {group: Counter() for group in GROUPS}
     for row in rows:
         item = tuple(row[key] for key in FIELDS[:3])
@@ -48,7 +61,7 @@ def score(rows):
     solo = sum(c["solo"] for c in counts.values())
     n = sum(c["observed"] for c in counts.values())
     losses = sum(c["silent_losses"] for c in counts.values())
-    expected = len(list(plan()))
+    expected = len(list(plan(rc8)))
     return dict(groups=counts, observed=n, expected=expected, silent_losses=losses,
                 solo_percent=round(100*solo/n, 2) if n else None,
                 target_met=n == expected and not losses and solo/n >= .95)
@@ -58,13 +71,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["create", "score"])
     parser.add_argument("file", type=Path)
+    parser.add_argument("--rc8", action="store_true", help="Use the separate 120-task RC8 follow-up")
     args = parser.parse_args()
     if args.mode == "create":
         with args.file.open("x", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             w.writerow(FIELDS)
-            for item in plan():
+            for item in plan(args.rc8):
                 w.writerow((*item, *[""]*6))
     else:
         with args.file.open(encoding="utf-8-sig", newline="") as f:
-            print(json.dumps(score(csv.DictReader(f)), indent=2, ensure_ascii=False))
+            print(json.dumps(score(csv.DictReader(f), args.rc8), indent=2, ensure_ascii=False))
