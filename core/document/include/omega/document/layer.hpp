@@ -64,6 +64,8 @@ struct VectorPayload {
 enum class TextAlign : uint8_t { Left, Center, Right, Justify };
 enum class TextLayoutMode : uint8_t { Point, Frame, OnPath };
 
+struct TextInk { std::size_t start, end; ColorRgba color; };
+
 struct TextPayload {
     std::string text_utf8{};
     std::string font_path{};
@@ -82,6 +84,17 @@ struct TextPayload {
     std::vector<std::string> fallback_fonts{};
     std::optional<VectorPath> guide_path = std::nullopt;
     double path_start_offset = 0.0;
+    // Sorted, nonoverlapping UTF-8 ranges. Glyph clusters use their leading byte.
+    std::vector<TextInk> inks;
+    ColorRgba ink_at(std::size_t offset) const {
+        std::size_t lo=0,hi=inks.size();
+        while(lo<hi){
+            auto mid=lo+(hi-lo)/2;
+            if(inks[mid].end<=offset)lo=mid+1;
+            else hi=mid;
+        }
+        return lo<inks.size()&&inks[lo].start<=offset?inks[lo].color:fill_color;
+    }
 };
 
 struct GroupPayload {

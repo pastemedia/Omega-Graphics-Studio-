@@ -14,6 +14,35 @@
 int main() {
     using namespace omega;
 
+    {
+        doc::VectorPath composite;
+        composite.move_to(0,0);
+        composite.line_to(20,0);
+        composite.move_to(50,50);
+        composite.line_to(150,50);
+        composite.line_to(150,150);
+        composite.close();
+        auto ranges=tools::contours(composite);
+        OMEGA_CHECK(ranges.size()==2);
+        auto edit=tools::read_contour(composite,ranges.back());
+        OMEGA_CHECK(edit.closed && edit.nodes.size()==3);
+        OMEGA_CHECK(tools::NodeEditor::insert_node_at(edit,2,.25));
+        OMEGA_CHECK_NEAR(edit.nodes.back().anchor.x,125,1e-8);
+        OMEGA_CHECK(!edit.nodes.back().handle_in);
+        tools::sculpt_node(edit,1,true);
+        OMEGA_CHECK(edit.nodes[1].handle_in && edit.nodes[1].handle_out);
+        auto tip=*edit.nodes[1].handle_in;
+        tools::reverse_curve(edit);
+        OMEGA_CHECK_NEAR(edit.nodes[2].handle_out->x,tip.x,1e-8);
+        tools::reverse_curve(edit);
+        tools::replace_contour(composite,ranges.back(),edit);
+        OMEGA_CHECK(composite.segments[1].cmd==doc::PathCmd::LineTo);
+        OMEGA_CHECK_NEAR(composite.segments[1].x1,20,1e-8);
+        OMEGA_CHECK(tools::contours(composite).size()==2);
+        OMEGA_CHECK(composite.segments[2].cmd==doc::PathCmd::MoveTo);
+        tools::sculpt_node(edit,1,false);
+        OMEGA_CHECK(!edit.nodes[1].handle_out && !edit.nodes[1].handle_in);
+    }
     // 1. Parametric shapes, bounds & hit testing
     {
         const doc::VectorPath rect = tools::make_rectangle(Rect2d{10, 20, 100, 50}, 8.0);

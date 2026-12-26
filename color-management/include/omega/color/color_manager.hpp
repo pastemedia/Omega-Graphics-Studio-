@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <functional>
 
 #include "omega/document/document.hpp"
 #include "omega/foundation/result.hpp"
@@ -83,7 +84,8 @@ public:
     // from the document's current ICC profile into target_profile.
     static Result<void> convert_profile(
         doc::Document& doc, ColorProfileId target_profile,
-        RenderingIntent intent = RenderingIntent::RelativeColorimetric);
+        RenderingIntent intent = RenderingIntent::RelativeColorimetric,
+        const std::function<bool()>& cancelled = {});
 
     // Applies live soft-proofing and optional out-of-gamut overlay to a premultiplied surface.
     static SoftProofStats apply_soft_proof(render::RenderSurface& surface,

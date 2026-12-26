@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/typography/bundled_fonts.hpp"
 #include "omega/typography/font_fallback.hpp"
 
 #include "omega/typography/text_shaper.hpp"
@@ -237,6 +238,7 @@ FontFallbackChain FontFallbackChain::system_default() {
         "C:\\Windows\\Fonts\\arial.ttf",
     };
     FontFallbackChain chain;
+    for (const auto& font : bundled_fonts()) chain.add_font(std::string(font.name));
     for (const char* path : kCandidates) {
         std::error_code ec;
         if (std::filesystem::exists(path, ec)) {

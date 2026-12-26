@@ -134,6 +134,7 @@ int main(int argc, char** argv) {
             std::cerr << "Unknown export format: " << fmt << "\n";
             return 1;
         }
+        if (argc >= 5) opts.output_profile = argv[4];
         if (auto r = omega::formats::export_document(doc, out_path, opts); !r) {
             std::cerr << "Export failed: " << r.error().message << "\n";
             return 1;
@@ -160,6 +161,6 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|jpg|jpeg|webp|svg|ogd|ora|pdf|pdfx1a> <out> | preflight | benchmark]\n";
+    std::cout << "Usage: omega-cli [--self-test | render-demo <out.png> <out.ogd> | export <png|bmp|tiff|jpg|jpeg|webp|svg|ogd|ora|pdf|pdfx1a> <out> [printer.icc for PDF/X] | preflight | benchmark]\n";
     return 0;
 }

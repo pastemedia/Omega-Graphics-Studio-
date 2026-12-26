@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Included in creative_suite.cpp to share source extraction and matte helpers.
+namespace {
+using compositor::PhotoRecipe;
+struct PhotoView : QLabel {
+    std::function<void(QPointF,bool)> pointer;
+    PhotoView(){
+        setFixedSize(456,316);
+        setAlignment(Qt::AlignCenter);
+        setCursor(Qt::CrossCursor);
+        setStyleSheet("background:#10131c;border-radius:6px");
+    }
+    void sample(QMouseEvent* e,bool first){
+        if(!pointer||pixmap().isNull())return;
+        auto size=pixmap().size();
+        auto p=e->position()-QPointF((width()-size.width())/2.,(height()-size.height())/2.);
+        if(p.x()>=0&&p.y()>=0&&p.x()<size.width()&&p.y()<size.height())
+            pointer({p.x()/size.width(),p.y()/size.height()},first);
+    }
+    void mousePressEvent(QMouseEvent* e) override {if(e->button()==Qt::LeftButton)sample(e,true);}
+    void mouseMoveEvent(QMouseEvent* e) override {if(e->buttons()&Qt::LeftButton)sample(e,false);}
+};
+
+struct PhotoDialog : QDialog {
+    QVBoxLayout root{this};
+    QHBoxLayout columns;
+    QVBoxLayout left,right;
+    PhotoView view;
+    QLabel note;
+    QDialogButtonBox buttons{QDialogButtonBox::Ok|QDialogButtonBox::Cancel};
+    QTimer debounce;
+    QImage proxy;
+    PhotoDialog(QWidget* owner,QString title,const QImage& image):QDialog(owner){
+        setWindowTitle(title);
+        root.setContentsMargins(18,16,18,14);root.setSpacing(12);
+        auto* heading=new QLabel(title);
+        heading->setStyleSheet("font-size:19px;font-weight:600");
+        root.addWidget(heading);root.addLayout(&columns);
+        columns.setSpacing(16);columns.addLayout(&left);columns.addLayout(&right);
+        left.addWidget(&view);
+        note.setFixedWidth(456);note.setWordWrap(true);
+        left.addWidget(&note);
+        root.addWidget(&buttons);
+        buttons.button(QDialogButtonBox::Ok)->setText("Apply");
+        buttons.button(QDialogButtonBox::Ok)->setObjectName("primary");
+        connect(&buttons,&QDialogButtonBox::accepted,this,&QDialog::accept);
+        connect(&buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
+        proxy=image.scaled(view.size(),Qt::KeepAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
+        debounce.setSingleShot(true);
+        debounce.setInterval(35);
+    }
+    void show_image(const QImage& image){
+        QPixmap pix(image.size());QPainter p(&pix);
+        for(int y=0;y<image.height();y+=12)for(int x=0;x<image.width();x+=12)
+            p.fillRect(x,y,12,12,(x/12+y/12)%2?QColor("#3e4250"):QColor("#272935"));
+        p.drawImage(0,0,image);p.end();view.setPixmap(pix);
+    }
+    QSpinBox* control(QFormLayout* form,QString name,int lo,int hi,int value){
+        auto* container=new QWidget;
+        auto* row=new QHBoxLayout(container);
+        row->setContentsMargins(0,0,0,0);
+        auto* slider=new QSlider(Qt::Horizontal);
+        auto* box=new QSpinBox;
+        box->setObjectName(name);box->setAccessibleName(name);slider->setAccessibleName(name);
+        box->setRange(lo,hi);slider->setRange(lo,hi);box->setValue(value);slider->setValue(value);
+        box->setFixedWidth(70);slider->setMinimumWidth(90);
+        connect(slider,&QSlider::valueChanged,box,&QSpinBox::setValue);
+        connect(box,&QSpinBox::valueChanged,slider,&QSlider::setValue);
+        connect(box,&QSpinBox::valueChanged,this,[this]{debounce.start();});
+        row->addWidget(slider);row->addWidget(box);form->addRow(name,container);
+        return box;
+    }
+};
+
+QImage corrected(const QImage& source,const PhotoRecipe& recipe){
+    if(!recipe.enabled||recipe.grade.is_identity())return source;
+    auto work=source.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    render::RenderSurface surface(work.width(),work.height());
+    std::copy_n(work.constBits(),surface.rgba8.size(),surface.rgba8.data());
+    recipe.apply(surface);
+    std::copy(surface.rgba8.begin(),surface.rgba8.end(),work.bits());
+    return work.convertToFormat(QImage::Format_RGBA8888);
+}
+PhotoRecipe current_recipe(const doc::Layer& layer){
+    auto* j=layer.common.extra_metadata.find(PhotoRecipe::key);
+    return j?PhotoRecipe::read(*j):PhotoRecipe{};
+}
+}
+
+void MainWindow::photo_lab(){
+    auto id=canvas_->selected_layer();
+    auto* src=id?doc_.find_layer(*id):nullptr;
+    if(!src||src->common.kind!=doc::LayerKind::Raster||src->common.lock_flags){
+        statusBar()->showMessage("Select an unlocked photo layer first.",5000);return;
+    }
+    QPoint origin;
+    auto image=source_pixels(*src,origin);
+    if(image.isNull()){statusBar()->showMessage("Choose a painted raster within 32 megapixels of tiles.",5000);return;}
+    PhotoDialog d(this,"Live colour",image);
+    auto original=current_recipe(*src);
+    auto params=original.json();
+    QTabWidget tabs;
+    tabs.setStyleSheet("QTabWidget::pane {border:0;background:transparent;} QTabWidget > QStackedWidget {background:transparent;}");
+    d.right.addWidget(&tabs);
+    std::vector<std::pair<std::string,QSpinBox*>> controls;
+    auto tab=[&](QString name){
+        auto* page=new QWidget;
+        page->setAutoFillBackground(false);
+        tabs.addTab(page,name);
+        return new QFormLayout(page);
+    };
+    auto field=[&](QFormLayout* group,const char* key,QString label,int low=-100,int high=100){
+        auto* spin=d.control(group,label,low,high,qRound(params.find(key)->as_number()));
+        controls.emplace_back(key,spin);
+        return spin;
+    };
+    auto* light=tab("Light");
+    auto* ev=new QDoubleSpinBox;
+    ev->setObjectName("Exposure");ev->setRange(-5.,5.);ev->setDecimals(2);
+    ev->setSingleStep(.05);ev->setValue(original.grade.exposure_ev);ev->setSuffix(" EV");
+    auto* scale=new QSlider(Qt::Horizontal);
+    scale->setAccessibleName("Exposure");scale->setRange(-500,500);scale->setValue(qRound(ev->value()*100));
+    auto* exposureRow=new QHBoxLayout;
+    exposureRow->addWidget(scale);exposureRow->addWidget(ev);
+    light->addRow("Exposure",exposureRow);
+    connect(scale,&QSlider::valueChanged,&d,[ev](int v){ev->setValue(v/100.);});
+    connect(ev,&QDoubleSpinBox::valueChanged,&d,[&](double v){scale->setValue(qRound(v*100));d.debounce.start();});
+    field(light,"contrast","Contrast");
+    field(light,"highlights","Highlights");
+    field(light,"shadows","Shadows");
+    field(light,"whites","Whites");
+    field(light,"blacks","Blacks");
+    auto* colour=tab("Colour");
+    auto* temperature=field(colour,"temperature","Temperature");
+    auto* tint=field(colour,"tint","Tint");
+    field(colour,"vibrance","Vibrance");
+    field(colour,"saturation","Saturation");
+    auto* toning=tab("Split tone");
+    field(toning,"split_shadow_hue","Shadow hue",0,360);
+    field(toning,"split_shadow_sat","Shadow mix",0,100);
+    field(toning,"split_highlight_hue","Light hue",0,360);
+    field(toning,"split_highlight_sat","Light mix",0,100);
+    auto* mix=new QFormLayout;d.right.addLayout(mix);
+    QComboBox zone;zone.addItems({"All tones","Shadows","Midtones","Highlights"});
+    zone.setCurrentIndex(original.zone);mix->addRow("Range",&zone);
+    auto* amount=d.control(mix,"Strength",0,100,qRound(original.amount));
+    QCheckBox enabled("Enable correction"),split("Compare"),clipping("Show clipping");
+    enabled.setChecked(original.enabled);d.right.addWidget(&enabled);
+    auto* bar=new QHBoxLayout;d.left.addLayout(bar);
+    QPushButton automatic("Auto tone"),balance("Auto balance"),reset("Reset");
+    bar->addWidget(&automatic);bar->addWidget(&balance);bar->addWidget(&reset);
+    bar->addWidget(&split);bar->addWidget(&clipping);
+    auto recipe=[&]{
+        auto j=params;
+        for(auto& [k,box]:controls)j[k]=box->value();
+        j["exposure_ev"]=ev->value();j["amount"]=amount->value();
+        j["zone"]=zone.currentIndex();j["enabled"]=enabled.isChecked();
+        return PhotoRecipe::read(j);
+    };
+    HistogramWidget previewHistogram;
+    previewHistogram.setFixedHeight(82);previewHistogram.setToolTip("Corrected preview before the mask. Transparent pixels excluded.");
+    d.left.addWidget(&previewHistogram);
+    auto refresh=[&]{
+        auto output=corrected(d.proxy,recipe());
+        compositor::HistogramData bins;
+        int white=0,black=0,total=0;
+        for(int y=0;y<output.height();++y){
+            auto* p=output.scanLine(y);
+            const auto* before=d.proxy.constScanLine(y);
+            for(int x=0;x<output.width();++x,p+=4){
+                if(!p[3])continue;
+                ++total;
+                ++bins.r[p[0]];++bins.g[p[1]];++bins.b[p[2]];
+                ++bins.luma[(54*p[0]+183*p[1]+19*p[2]+128)/256];
+                bool hi=std::max({p[0],p[1],p[2]})==255;
+                bool lo=std::max({p[0],p[1],p[2]})==0;
+                white+=hi;black+=lo;
+                if(split.isChecked()&&x<output.width()/2)std::copy_n(before+4*x,4,p);
+                else if(clipping.isChecked()&&(hi||lo)){p[0]=hi?255:30;p[1]=45;p[2]=hi?45:255;}
+            }
+        }
+        bins.total_pixels=uint64_t(total);
+        for(size_t i=0;i<256;++i)bins.max_count=std::max({bins.max_count,bins.r[i],bins.g[i],bins.b[i],bins.luma[i]});
+        bins.clipped_shadows_pct=100.*black/std::max(1,total);
+        bins.clipped_highlights_pct=100.*white/std::max(1,total);
+        previewHistogram.set_histogram(bins);
+        d.show_image(output);
+        d.note.setText(QString("Click neutral grey for white balance. Layer preview before masking.\nBlack %1%   ·   Clipped channels %2%   ·   Original pixels retained")
+            .arg(100.*black/std::max(1,total),0,'f',2).arg(100.*white/std::max(1,total),0,'f',2));
+    };
+    connect(&d.debounce,&QTimer::timeout,&d,refresh);
+    for(auto* b:{&split,&clipping,&enabled})connect(b,&QCheckBox::toggled,&d,refresh);
+    connect(&zone,&QComboBox::currentIndexChanged,&d,refresh);
+    auto neutral=[&](double r,double g,double b){
+        if(std::min({r,g,b})<1)return;
+        double scale=3/(1/r+1/g+1/b);
+        temperature->setValue(qRound(200*scale*(1/r-1/b)));
+        tint->setValue(qRound(100*scale*(.5/r+.5/b-1/g)/.22));
+        tabs.setCurrentIndex(1);enabled.setChecked(true);
+    };
+    d.view.pointer=[&](QPointF p,bool){
+        auto c=image.pixelColor(int(p.x()*image.width()),int(p.y()*image.height()));
+        if(c.alpha())neutral(c.red(),c.green(),c.blue());
+    };
+    int histogram[256]{},count=0;
+    double sums[3]{};
+    for(int y=0;y<d.proxy.height();++y){
+        auto* p=d.proxy.constScanLine(y);
+        for(int x=0;x<d.proxy.width();++x,p+=4)if(p[3]>=64){
+            ++histogram[(54*p[0]+183*p[1]+19*p[2])>>8];++count;
+            for(int i=0;i<3;++i)sums[i]+=p[i];
+        }
+    }
+    connect(&balance,&QPushButton::clicked,&d,[&]{neutral(sums[0],sums[1],sums[2]);});
+    connect(&automatic,&QPushButton::clicked,&d,[&]{
+        if(!count)return;
+        auto percentile=[&](int pct){
+            int n=0;
+            for(int i=0;i<256;++i){n+=histogram[i];if(n*100>=count*pct)return i;}
+            return 255;
+        };
+        int mid=percentile(50),hi=percentile(98),lo=percentile(2);
+        // Limit the influence of large, intentionally bright or dark backgrounds.
+        const double medianEV=std::log2(118./std::max(1,mid));
+        const double headroom=std::log2(242./std::max(1,hi));
+        ev->setValue(std::clamp(.25*medianEV+.5*headroom,-.55,1.2));
+        for(auto& [key,box]:controls){
+            if(key=="contrast")box->setValue(std::clamp((200-hi+lo)/3,-15,35));
+            if(key=="highlights")box->setValue(-std::max(0,hi-225));
+            if(key=="shadows")box->setValue(std::max(0,32-lo));
+        }
+        tabs.setCurrentIndex(0);enabled.setChecked(true);
+    });
+    static std::optional<PhotoRecipe> copied;
+    QPushButton copyGrade("Copy settings"),pasteGrade("Paste settings");
+    auto* row=new QHBoxLayout;d.right.addLayout(row);
+    row->addWidget(&copyGrade);row->addWidget(&pasteGrade);
+    pasteGrade.setEnabled(copied.has_value());
+    auto restore=[&](const PhotoRecipe& setting){
+        params=setting.json();
+        for(auto& [k,box]:controls)box->setValue(qRound(params.find(k)->as_number()));
+        ev->setValue(setting.grade.exposure_ev);
+        amount->setValue(qRound(setting.amount));zone.setCurrentIndex(setting.zone);
+        enabled.setChecked(setting.enabled);d.debounce.start(80);
+    };
+    // Presets hold adjustment values only. Never persist pixels or mask data.
+    constexpr auto key="studio.photoLooks.v1";
+    auto saved=JsonValue::parse(settings_.get_preference(key,"{}"));
+    auto looks=saved&&saved.value().is_object()?saved.value():JsonValue::make_object();
+    auto factory=compositor::DevelopPipeline::presets();
+    auto* lookRow=new QHBoxLayout;d.left.addLayout(lookRow);
+    QComboBox choices;choices.setObjectName("photoLooks");choices.setAccessibleName("Colour preset");
+    choices.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    choices.setMinimumContentsLength(14);
+    choices.setToolTip("Load adjustments. Develop clarity and vignette are excluded.");
+    QPushButton saveLook("Save as…"),deleteLook("Delete…");
+    saveLook.setObjectName("saveLook");
+    saveLook.setToolTip("Keep these settings on this computer, even if you cancel the layer edit.");
+    lookRow->addWidget(&choices,1);lookRow->addWidget(&saveLook);lookRow->addWidget(&deleteLook);
+    auto populate=[&](QString selected){
+        choices.clear();choices.addItem("Load colour preset…");
+        for(const auto& entry:factory)choices.addItem(QString::fromStdString(entry.name));
+        for(const auto& [name,value]:looks.as_object()){
+            if(!value.is_object())continue;
+            QString label=QString::fromStdString(name);
+            choices.addItem("My presets  /  "+label,label);
+        }
+        if(!selected.isEmpty())choices.setCurrentIndex(choices.findData(selected));
+        deleteLook.setEnabled(choices.currentData().isValid());
+    };
+    populate({});
+    auto persist=[&](JsonValue next,QString selected){
+        if(!settings_.set_preference(key,next.dump())){
+            QMessageBox::warning(&d,"Colour presets","Could not save preferences on this computer.");return;
+        }
+        looks=std::move(next);populate(selected);
+    };
+    connect(&choices,&QComboBox::activated,&d,[&](int i){
+        auto label=choices.itemData(i);
+        deleteLook.setEnabled(label.isValid());
+        if(i==0)return;
+        if(label.isValid()){
+            if(auto* entry=looks.find(label.toString().toStdString()))restore(PhotoRecipe::read(*entry));
+        }else restore(PhotoRecipe::read(factory.at(size_t(i-1)).settings.to_json()));
+    });
+    connect(&saveLook,&QPushButton::clicked,&d,[&]{
+        auto name=QInputDialog::getText(&d,"Save colour preset","Name on this computer",QLineEdit::Normal,
+                                        choices.currentData().toString()).trimmed();
+        if(name.isEmpty())return;
+        if(name.size()>60){QMessageBox::warning(&d,"Colour presets","Use up to 60 characters.");return;}
+        if(looks.find(name.toStdString())&&QMessageBox::question(&d,"Replace preset","Replace “"+name+"”?",
+           QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        auto next=looks;next[name.toStdString()]=recipe().json();persist(std::move(next),name);
+    });
+    connect(&deleteLook,&QPushButton::clicked,&d,[&]{
+        auto name=choices.currentData().toString();
+        if(name.isEmpty()||QMessageBox::question(&d,"Delete preset","Delete “"+name+"” from this computer?",
+           QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        auto next=looks;next.as_object().erase(name.toStdString());persist(std::move(next),{});
+    });
+    connect(&copyGrade,&QPushButton::clicked,&d,[&]{
+        copied=recipe();pasteGrade.setEnabled(true);copyGrade.setText("Copied");
+    });
+    connect(&pasteGrade,&QPushButton::clicked,&d,[&]{if(copied)restore(*copied);});
+    connect(&reset,&QPushButton::clicked,&d,[&]{restore(PhotoRecipe{});});
+    refresh();
+    if(d.exec()!=QDialog::Accepted)return;
+    auto result=recipe();
+    edit_layer(*id,[&](auto& layer){
+        auto& data=layer.common.extra_metadata;
+        if(result.grade.is_identity())data.as_object().erase(PhotoRecipe::key);
+        else data[PhotoRecipe::key]=result.json();
+    },"Live colour");
+}
+
+namespace {
+// Sliding max/min with a monotone queue. Runtime does not grow with radius.
+QImage shift_edge(QImage input,int radius){
+    if(!radius||input.isNull())return input;
+    int r=std::abs(radius);
+    for(int axis=0;axis<2;++axis){
+        QImage out(input.size(),QImage::Format_Grayscale8);
+        if(out.isNull())return {};
+        int n=axis?input.height():input.width(),lines=axis?input.width():input.height();
+        auto* dest=out.bits();
+        for(int j=0;j<lines;++j){
+            std::deque<std::pair<int,uchar>> queue;
+            for(int i=0;i<n+r;++i){
+                if(i<n){
+                    uchar v=axis?input.constScanLine(i)[j]:input.constScanLine(j)[i];
+                    while(!queue.empty()&&(radius>0?queue.back().second<=v:queue.back().second>=v))
+                        queue.pop_back();
+                    queue.emplace_back(i,v);
+                }
+                if(i<r)continue;
+                while(queue.front().first<i-2*r)queue.pop_front();
+                dest[(axis?i-r:j)*out.bytesPerLine()+(axis?j:i-r)]=queue.front().second;
+            }
+        }
+        input=std::move(out);
+    }
+    return input;
+}
+
+// A nearest-neighbour colour classifier trained from labelled source pixels.
+// Cache predictions per five-bit RGB cell so cost is bounded on large photos.
+struct MaskSample { bool keep; QColor colour; QPointF position; };
+QImage classify_mask(const QImage& image,const std::vector<MaskSample>& samples,int softness){
+    if(!std::any_of(samples.begin(),samples.end(),[](auto& s){return s.keep;})||
+       !std::any_of(samples.begin(),samples.end(),[](auto& s){return !s.keep;}))return {};
+    QImage mask(image.size(),QImage::Format_Grayscale8);
+    if(mask.isNull())return {};
+    std::vector<int> cache(32768,-1);
+    for(int y=0;y<image.height();++y){
+        auto* out=mask.scanLine(y);
+        auto* p=image.constScanLine(y);
+        for(int x=0;x<image.width();++x,p+=4){
+            if(!p[3]){out[x]=0;continue;}
+            int& alpha=cache[size_t((p[0]>>3)*1024+(p[1]>>3)*32+(p[2]>>3))];
+            if(alpha<0){
+                int yes=500000,no=500000;
+                for(auto& sample:samples){
+                    auto c=sample.colour;
+                    int r=(p[0]>>3)-(c.red()>>3),g=(p[1]>>3)-(c.green()>>3),b=(p[2]>>3)-(c.blue()>>3);
+                    auto& dist=sample.keep?yes:no;
+                    dist=std::min(dist,2*r*r+3*g*g+b*b);
+                }
+                double margin=8.*(std::sqrt(no/6.)-std::sqrt(yes/6.));
+                alpha=softness?std::clamp(qRound(127.5+127.5*margin/softness),0,255):(yes<=no?255:0);
+            }
+            out[x]=uchar(alpha);
+        }
+    }
+    return mask;
+}
+
+struct MaskStroke { bool reveal; double width; QPolygonF points; };
+struct MaskPlan {
+    int source=0,combine=0,low=40,high=215,soft=15,tolerance=28,grow=0,feather=0;
+    bool inverse=false,largest=false,adaptive=false;
+    QColor sample;
+    std::vector<MaskStroke> strokes;
+    std::vector<MaskSample> samples;
+    QImage make(const QImage& image,const QImage& existing,double scale) const {
+        QImage mask;
+        if(source==0){
+            mask=border_mask(image,tolerance,adaptive);
+            if(largest&&!mask.isNull())mask=dominant_subject(std::move(mask));
+        }else if(source==3)mask=existing;
+        else if(source==5)mask=classify_mask(image,samples,soft);
+        else {
+            mask=QImage(image.size(),QImage::Format_Grayscale8);
+            if(mask.isNull())return {};
+            for(int y=0;y<image.height();++y){
+                auto* m=mask.scanLine(y);
+                const auto* p=image.constScanLine(y);
+                for(int x=0;x<image.width();++x,p+=4){
+                    int distance=0;
+                    if(source==1){
+                        int value=(54*p[0]+183*p[1]+19*p[2])>>8;
+                        distance=std::max(low-value,value-high);
+                    }else if(source==2){
+                        int r=p[0]-sample.red(),g=p[1]-sample.green(),b=p[2]-sample.blue();
+                        distance=int(std::sqrt((r*r+g*g+b*b)/3.))-tolerance;
+                    }
+                    m[x]=distance<=0?255:distance>=soft?0:uchar((soft-distance)*255/soft);
+                }
+            }
+        }
+        if(mask.isNull())return {};
+        mask=shift_edge(std::move(mask),std::clamp(qRound(grow*scale),-512,512));
+        mask=refine(std::move(mask),std::min(512,qRound(feather*scale)),inverse);
+        if(mask.isNull())return {};
+        if(combine&&source!=3&&!existing.isNull()){
+            for(int y=0;y<mask.height();++y){
+                auto* m=mask.scanLine(y);
+                auto* prev=existing.constScanLine(y);
+                for(int x=0;x<mask.width();++x){
+                    const int a=m[x],b=prev[x];
+                    m[x]=uchar(combine==1?std::max(a,b):combine==2?(b*(255-a)+127)/255:(a*b+127)/255);
+                }
+            }
+        }
+        if(!strokes.empty()){
+            QPainter p(&mask);
+            p.setRenderHint(QPainter::Antialiasing);
+            for(const auto& stroke:strokes){
+                p.setPen(QPen(stroke.reveal?Qt::white:Qt::black,std::max(1.,stroke.width*scale),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+                auto points=QTransform::fromScale(mask.width(),mask.height()).map(stroke.points);
+                if(points.size()==1)p.drawPoint(points.front());
+                else p.drawPolyline(points);
+            }
+        }
+        return mask;
+    }
+};
+
+QImage read_mask(const doc::RasterMask& existing,QSize size,QPoint origin){
+    QImage image(size,QImage::Format_Grayscale8);
+    if(image.isNull())return {};
+    image.fill(0);
+    constexpr int side=doc::TileData::kSize;
+    for(auto key:existing.alpha_tiles.tile_keys()){
+        auto tile=existing.alpha_tiles.get_tile(key);
+        const auto left=int64_t(key.tx)*side-origin.x(),top=int64_t(key.ty)*side-origin.y();
+        if(left>=size.width()||top>=size.height()||left<=-side||top<=-side)continue;
+        for(int j=0;j<side;++j){
+            auto y=int(top)+j;
+            if(y<0||y>=image.height())continue;
+            auto* m=image.scanLine(y);
+            for(int i=std::max(0,-int(left));i<std::min(side,image.width()-int(left));++i)
+                m[int(left)+i]=tile->pixels[size_t(4*(j*side+i)+3)];
+        }
+    }
+    if(existing.inverted)image.invertPixels();
+    return image;
+}
+doc::RasterMask write_mask(const QImage& mask,QPoint origin){
+    doc::RasterMask result;
+    constexpr int side=doc::TileData::kSize;
+    auto index=[](int x){return int(std::floor(double(x)/doc::TileData::kSize));};
+    for(int ty=index(origin.y());ty<=index(origin.y()+mask.height()-1);++ty){
+        for(int tx=index(origin.x());tx<=index(origin.x()+mask.width()-1);++tx){
+            int x0=tx*side-origin.x(),y0=ty*side-origin.y();
+            std::shared_ptr<doc::TileData> tile;
+            for(int j=std::max(0,-y0);j<std::min(side,mask.height()-y0);++j){
+                auto* row=mask.constScanLine(y0+j);
+                for(int i=std::max(0,-x0);i<std::min(side,mask.width()-x0);++i){
+                    auto a=row[x0+i];
+                    if(!a)continue;
+                    if(!tile)tile=std::make_shared<doc::TileData>();
+                    std::fill_n(tile->pixels.data()+4*(j*side+i),4,a);
+                }
+            }
+            if(tile)result.alpha_tiles.set_tile({tx,ty},std::move(tile));
+        }
+    }
+    return result;
+}
+}
+
+void MainWindow::mask_lab(){
+    auto id=canvas_->selected_layer();
+    auto* layer=id?doc_.find_layer(*id):nullptr;
+    if(!layer||layer->common.kind!=doc::LayerKind::Raster||layer->common.lock_flags){
+        statusBar()->showMessage("Select an unlocked photo layer first.",5000);return;
+    }
+    QPoint origin;
+    auto image=source_pixels(*layer,origin);
+    if(image.isNull()){statusBar()->showMessage("Choose a painted raster within 32 megapixels of tiles.",5000);return;}
+    PhotoDialog d(this,"Mask studio",image);
+    QImage old,small;
+    if(layer->raster_mask){
+        old=read_mask(*layer->raster_mask,image.size(),origin);
+        if(old.isNull())return;
+        small=old.scaled(d.proxy.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
+    }
+    auto* form=new QFormLayout;d.right.addLayout(form);d.right.addStretch();
+    QComboBox source,combine,display,brush;
+    source.setObjectName("maskSource");
+    source.addItems({"Border subject","Luminance range","Sampled colour","Existing mask","Reveal all","Learn from samples"});
+    if(!old.isNull())source.setCurrentIndex(3);
+    else source.setItemData(3,0,Qt::UserRole-1);
+    combine.addItems({"Replace","Add","Subtract","Intersect"});
+    display.addItems({"Cutout","Red overlay","Black and white","Original"});
+    brush.addItems({"Sample colour","Paint to reveal","Paint to hide"});
+    form->addRow("Source",&source);form->addRow("Combine",&combine);
+    auto* low=d.control(form,"Low",0,255,40);
+    auto* high=d.control(form,"High",0,255,215);
+    auto* tol=d.control(form,"Tolerance",0,255,28);
+    auto* soft=d.control(form,"Falloff",0,120,15);
+    auto* grow=d.control(form,"Edge (px)",-48,48,0);
+    auto* feather=d.control(form,"Feather (px)",0,64,0);
+    QCheckBox invert("Invert source"),largest("Keep largest subject");
+    QCheckBox adaptive("Multiple background colours");
+    adaptive.setToolTip("Remove up to four frequent edge colours. Check subjects touching the border.");
+    form->addRow(&adaptive);form->addRow(&largest);form->addRow(&invert);
+    form->addRow("Brush",&brush);
+    auto* diameter=d.control(form,"Size (px)",1,500,std::clamp(image.width()/15,5,150));
+    QPushButton undo("Undo stroke"),clear("Clear strokes");
+    auto* bar=new QHBoxLayout;d.left.addLayout(bar);
+    bar->addWidget(&display);bar->addWidget(&undo);bar->addWidget(&clear);
+    auto* learning=new QWidget;
+    auto* row=new QHBoxLayout(learning);row->setContentsMargins(0,0,0,0);
+    QComboBox label;label.addItems({"Keep colour","Remove colour"});
+    label.setAccessibleName("Sample label");label.setObjectName("sampleClass");
+    QPushButton back("Undo sample"),resetSamples("Clear samples");
+    row->addWidget(&label);row->addWidget(&back);row->addWidget(&resetSamples);
+    d.left.addWidget(learning);
+    MaskPlan plan;
+    plan.sample=image.pixelColor(image.width()/2,image.height()/2);
+    auto sync=[&]{
+        plan.source=source.currentIndex();plan.combine=combine.currentIndex();
+        plan.low=low->value();plan.high=high->value();plan.soft=soft->value();plan.tolerance=tol->value();
+        plan.grow=grow->value();plan.feather=feather->value();plan.inverse=invert.isChecked();plan.largest=largest.isChecked();plan.adaptive=adaptive.isChecked();
+    };
+    connect(low,&QSpinBox::valueChanged,&d,[&](int v){if(v>high->value())high->setValue(v);});
+    connect(high,&QSpinBox::valueChanged,&d,[&](int v){if(v<low->value())low->setValue(v);});
+    auto preview=corrected(d.proxy,current_recipe(*layer));
+    auto refresh=[&]{
+        sync();
+        learning->setVisible(plan.source==5);
+        back.setEnabled(!plan.samples.empty());resetSamples.setEnabled(!plan.samples.empty());
+        label.setEnabled(brush.currentIndex()==0);
+        combine.setEnabled(!old.isNull()&&plan.source!=3);
+        largest.setEnabled(plan.source==0);
+        form->setRowVisible(low->parentWidget(),plan.source==1);
+        form->setRowVisible(high->parentWidget(),plan.source==1);
+        form->setRowVisible(tol->parentWidget(),plan.source==0||plan.source==2);
+        form->setRowVisible(soft->parentWidget(),plan.source==1||plan.source==2||plan.source==5);
+        form->setRowVisible(&adaptive,plan.source==0);
+        form->setRowVisible(&largest,plan.source==0);
+        form->setRowVisible(diameter->parentWidget(),brush.currentIndex()!=0);
+        form->setRowVisible(&combine,!old.isNull()&&plan.source!=3);
+        undo.setEnabled(!plan.strokes.empty());clear.setEnabled(!plan.strokes.empty());
+        auto matte=plan.make(d.proxy,small,double(d.proxy.width())/image.width());
+        d.buttons.button(QDialogButtonBox::Ok)->setEnabled(!matte.isNull());
+        auto output=preview;
+        if(!matte.isNull()&&display.currentIndex()!=3){
+            for(int y=0;y<output.height();++y){
+                auto* p=output.scanLine(y);const auto* m=matte.constScanLine(y);
+                for(int x=0;x<output.width();++x,p+=4){
+                    int a=m[x];
+                    if(display.currentIndex()==0)p[3]=uchar((p[3]*a+127)/255);
+                    else if(display.currentIndex()==1){
+                        int weight=(255-a)*2/3;
+                        for(int i=0;i<3;++i)p[i]=uchar((p[i]*(255-weight)+(i==0?255:36)*weight)/255);
+                    }else {p[0]=p[1]=p[2]=m[x];p[3]=255;}
+                }
+            }
+        }
+        if(plan.source==5){
+            QPainter marks(&output);
+            marks.setRenderHint(QPainter::Antialiasing);
+            for(auto& point:plan.samples){
+                QPointF centre(point.position.x()*output.width(),point.position.y()*output.height());
+                marks.setPen(QPen(Qt::white,1.5));marks.setBrush(point.keep?QColor("#197343"):QColor("#a62144"));
+                marks.drawEllipse(centre,7,7);
+                marks.drawLine(centre-QPointF(4,0),centre+QPointF(4,0));
+                if(point.keep)marks.drawLine(centre-QPointF(0,4),centre+QPointF(0,4));
+            }
+            marks.end();
+            d.show_image(output);
+            d.note.setText(brush.currentIndex()?"Drag to refine the learned mask. Switch to the sampler to add examples.":
+                QString("%1 / 32 samples   ·   Click a subject (+), then a background (−).\nAdd examples for missed colours. Falloff softens uncertain edges.").arg(plan.samples.size()));
+            return;
+        }
+        d.show_image(output);
+        d.note.setText(matte.isNull()?"No border subject found. Try a range or Reveal all.":
+            QString("Sample %1   ·   %2 strokes   ·   Preview at reduced scale\n%3").arg(plan.sample.name()).arg(plan.strokes.size())
+            .arg(brush.currentIndex()?"Drag over the preview to refine the mask.":"Click a colour in the preview to select similar pixels."));
+    };
+    d.view.pointer=[&](QPointF pt,bool first){
+        if(brush.currentIndex()==0){
+            plan.sample=image.pixelColor(int(pt.x()*image.width()),int(pt.y()*image.height()));
+            if(source.currentIndex()==5){
+                if(!first||!plan.sample.alpha()||plan.samples.size()>=32)return;
+                plan.samples.push_back({label.currentIndex()==0,plan.sample,pt});
+                if(plan.samples.size()==1)label.setCurrentIndex(1-label.currentIndex());
+            }else source.setCurrentIndex(2);
+        }else{
+            if(first)plan.strokes.push_back({brush.currentIndex()==1,double(diameter->value()),{}});
+            if(!plan.strokes.empty())plan.strokes.back().points<<pt;
+        }
+        if(!d.debounce.isActive())d.debounce.start();
+    };
+    connect(&back,&QPushButton::clicked,&d,[&]{
+        if(!plan.samples.empty()){label.setCurrentIndex(plan.samples.back().keep?0:1);plan.samples.pop_back();}
+        refresh();
+    });
+    connect(&resetSamples,&QPushButton::clicked,&d,[&]{plan.samples.clear();label.setCurrentIndex(0);refresh();});
+    connect(&undo,&QPushButton::clicked,&d,[&]{if(!plan.strokes.empty())plan.strokes.pop_back();refresh();});
+    connect(&clear,&QPushButton::clicked,&d,[&]{plan.strokes.clear();refresh();});
+    for(auto* box:{&display,&source,&combine,&brush})connect(box,&QComboBox::currentIndexChanged,&d,refresh);
+    for(auto* box:{&largest,&invert,&adaptive})connect(box,&QCheckBox::toggled,&d,refresh);
+    connect(&d.debounce,&QTimer::timeout,&d,refresh);
+    refresh();if(d.exec()!=QDialog::Accepted)return;
+    sync();
+    if(plan.source==3&&!plan.inverse&&!plan.feather&&!plan.grow&&plan.strokes.empty())return;
+    auto revision=doc_.revision;
+    try{
+        auto task=std::async(std::launch::async,[plan,image,old,origin]()->std::optional<doc::RasterMask>{
+            auto result=plan.make(image,old,1.);
+            if(result.isNull())return {};
+            return write_mask(result,origin);
+        });
+        using namespace std::chrono_literals;
+        if(task.wait_for(100ms)!=std::future_status::ready){
+            QProgressDialog progress("Refining full-resolution mask…","Cancel",0,0,this);
+            progress.setWindowModality(Qt::ApplicationModal);
+            progress.setMinimumDuration(0);
+            QTimer poll;
+            connect(&poll,&QTimer::timeout,&progress,[&]{if(task.wait_for(0ms)==std::future_status::ready)progress.accept();});
+            poll.start(30);
+            if(progress.exec()!=QDialog::Accepted)return;
+        }
+        auto result=task.get();
+        if(!result||revision!=doc_.revision){statusBar()->showMessage("Mask unavailable or layer changed. No edits applied.",5000);return;}
+        edit_layer(*id,[&](auto& dst){dst.raster_mask=std::move(*result);},"Refine layer mask");
+    }catch(const std::exception&){statusBar()->showMessage("Unable to allocate the full-size mask. No edits applied.",5000);}
+}

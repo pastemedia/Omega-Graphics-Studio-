@@ -19,6 +19,9 @@ int main() {
     OMEGA_CHECK(parsed.has_value() && *parsed == id);
     OMEGA_CHECK(!uuid_from_string("not-a-uuid").has_value());
 
+    OMEGA_CHECK(sha256_hex(std::string(1000000, 'a')) ==
+                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+
     // SHA-256 NIST test vectors
     OMEGA_CHECK(sha256_hex("") ==
                 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");

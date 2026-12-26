@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "studio_widgets.hpp"
+#include <QMouseEvent>
+#include <QShortcut>
 
 #include <QLabel>
 #include <QPainter>
@@ -83,18 +85,21 @@ NavigatorWidget::NavigatorWidget(QWidget* parent) : QWidget(parent) {
     setMaximumHeight(170);
 }
 
-void NavigatorWidget::update_preview(const render::RenderSurface& surface,
-                                     const Rect2d& visible_doc, PixelSize doc_size) {
-    visible_doc_ = visible_doc;
-    doc_size_ = doc_size;
-    if (surface.width > 0 && surface.height > 0 &&
-        surface.rgba8.size() >=
-            static_cast<std::size_t>(surface.width) * static_cast<std::size_t>(surface.height) * 4U) {
-        QImage img(surface.rgba8.data(), surface.width, surface.height, surface.width * 4,
-                   QImage::Format_RGBA8888_Premultiplied);
-        thumbnail_ = img.scaled(220, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
+void NavigatorWidget::update_preview(const QImage& image, const Rect2d& visible_doc, PixelSize doc_size) {
+    visible_doc_=visible_doc;
+    doc_size_=doc_size;
+    thumbnail_=image;
     update();
+}
+
+void NavigatorWidget::mousePressEvent(QMouseEvent* e) {
+    if (!on_navigate || thumbnail_.isNull()) return;
+    const QRect area((width()-thumbnail_.width())/2,(height()-thumbnail_.height())/2,
+                     thumbnail_.width(),thumbnail_.height());
+    if(!area.contains(e->position().toPoint())) return;
+    const auto pos=e->position()-area.topLeft();
+    on_navigate({pos.x()/area.width()*double(doc_size_.width),
+                 pos.y()/area.height()*double(doc_size_.height)});
 }
 
 void NavigatorWidget::paintEvent(QPaintEvent*) {
@@ -114,8 +119,8 @@ void NavigatorWidget::paintEvent(QPaintEvent*) {
     const double dh = std::max(1.0, static_cast<double>(doc_size_.height));
     const double rx = std::clamp(visible_doc_.x / dw, 0.0, 1.0);
     const double ry = std::clamp(visible_doc_.y / dh, 0.0, 1.0);
-    const double rw = std::clamp(visible_doc_.w / dw, 0.05, 1.0 - rx);
-    const double rh = std::clamp(visible_doc_.h / dh, 0.05, 1.0 - ry);
+    const double rw = std::clamp(visible_doc_.right() / dw, rx, 1.0)-rx;
+    const double rh = std::clamp(visible_doc_.bottom() / dh, ry, 1.0)-ry;
 
     const QRectF frame(static_cast<double>(ox) + rx * thumbnail_.width(),
                        static_cast<double>(oy) + ry * thumbnail_.height(),
@@ -129,20 +134,35 @@ CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> comma
                                            QWidget* parent)
     : QDialog(parent), commands_(std::move(commands)) {
     setWindowTitle(QStringLiteral("Quick Command Palette (Ctrl+K)"));
-    resize(480, 360);
+    resize(570, 410);
 
     auto* layout = new QVBoxLayout(this);
     search_edit_ = new QLineEdit(this);
     search_edit_->setPlaceholderText(QStringLiteral("Type a tool, persona, preset, or command..."));
     list_widget_ = new QListWidget(this);
+    layout->setContentsMargins(16,16,16,13);
+    layout->setSpacing(10);
+    search_edit_->setClearButtonEnabled(true);
+    search_edit_->setMinimumHeight(36);
+    search_edit_->setAccessibleName("Search commands and shortcuts");
+    search_edit_->setPlaceholderText("Search tools, file actions and shortcuts");
     layout->addWidget(search_edit_);
     layout->addWidget(list_widget_);
+    layout->addWidget(new QLabel("↑ ↓   Navigate         Enter   Run command         Esc   Close"));
 
     connect(search_edit_, &QLineEdit::textChanged, this,
             [this](const QString& q) { apply_filter(q); });
     connect(search_edit_, &QLineEdit::returnPressed, this, [this] { execute_selected(); });
     connect(list_widget_, &QListWidget::itemActivated, this, [this] { execute_selected(); });
 
+    for(auto key:{Qt::Key_Down,Qt::Key_Up}){
+        auto* move=new QShortcut(QKeySequence(key),search_edit_);
+        move->setContext(Qt::WidgetShortcut);
+        connect(move,&QShortcut::activated,this,[this,key]{
+            if(list_widget_->count())list_widget_->setCurrentRow(
+                std::clamp(list_widget_->currentRow()+(key==Qt::Key_Down?1:-1),0,list_widget_->count()-1));
+        });
+    }
     apply_filter(QString{});
     search_edit_->setFocus();
 }
@@ -150,13 +170,22 @@ CommandPaletteDialog::CommandPaletteDialog(std::vector<StudioCommandEntry> comma
 void CommandPaletteDialog::apply_filter(const QString& query) {
     list_widget_->clear();
     filtered_indices_.clear();
-    const QString needle = query.trimmed().toLower();
+    const auto words=query.simplified().toLower().split(' ',Qt::SkipEmptyParts);
     for (std::size_t i = 0; i < commands_.size(); ++i) {
         const auto& cmd = commands_[i];
         const QString full = QString("[%1] %2").arg(cmd.category, cmd.label);
-        if (needle.isEmpty() || full.toLower().contains(needle)) {
+        if (std::all_of(words.begin(),words.end(),[&](const auto& word){return full.contains(word,Qt::CaseInsensitive);})) {
             filtered_indices_.push_back(i);
             list_widget_->addItem(full);
+        }
+    }
+    if(!list_widget_->count()){
+        for(std::size_t i=0;i<commands_.size();++i){
+            if(commands_[i].label=="First design walkthrough"){
+                filtered_indices_.push_back(i);
+                list_widget_->addItem("No matches · Open first design walkthrough  ↵");
+                break;
+            }
         }
     }
     if (list_widget_->count() > 0) {

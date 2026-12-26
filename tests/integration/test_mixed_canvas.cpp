@@ -86,6 +86,23 @@ int main() {
     OMEGA_CHECK(shaped.value().glyphs.size() == 5);
     OMEGA_CHECK(!shaped.value().glyphs[0].outline.segments.empty());
 
+    // A quarter-size preview must scale the glyphs as well as their origins.
+    render::RenderSurface preview(80, 40);
+    backend.begin_frame(preview, {1, 1, 1, 1});
+    backend.draw_glyph_run(shaped.value(), doc::FillStyle{{0, 0, 0, 1}, doc::FillRule::NonZero},
+                           Transform2d::scale(.25, .25).compose(Transform2d::translate(4, 12)), 1);
+    backend.end_frame();
+    int preview_ink = 0, overflow = 0;
+    for (int y = 0; y < preview.height; ++y) {
+        for (int x = 0; x < preview.width; ++x) {
+            if (preview.get_pixel(x, y).r < 128) {
+                ++preview_ink;
+                if (y > 17 || x > 48) ++overflow;
+            }
+        }
+    }
+    OMEGA_CHECK(preview_ink > 12 && overflow == 0);
+
     // PNG encode/write/read round trip
     const auto png_path = std::filesystem::temp_directory_path() / "omega_mixed_canvas_test.png";
     std::filesystem::remove(png_path);

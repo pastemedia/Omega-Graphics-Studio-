@@ -6,6 +6,7 @@
 #include "omega/prepress/print_presets.hpp"
 #include "omega/typography/text_shaper.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -45,7 +46,7 @@ int main() {
     doc::Layer text;
     text.common.name = "Title";
     text.common.kind = doc::LayerKind::Text;
-    text.text.text_utf8 = "Omega ꯃꯩꯇꯩ";
+    text.text.text_utf8 = "Omega Ω";
     text.text.font_path = typo::TextShaper::find_default_system_font();
     text.text.font_size_px = 40.0;
     text.text.origin_x = 120.0;
@@ -56,6 +57,9 @@ int main() {
 
     // 1. Compressed PDF/X-4 bytes & structural validation
     PdfExportOptions opts;
+    OMEGA_CHECK(!PdfXWriter::export_pdf_bytes(doc, opts));
+    opts.output_profile = OMEGA_TEST_PROFILE;
+    opts.title = "Proof <press> & PDF/X-1a:2001";
     opts.standard = PdfStandard::PdfX4;
     opts.bleed = preset.bleed;
     opts.safe = preset.safe;
@@ -65,12 +69,23 @@ int main() {
 
     auto res = PdfXWriter::export_pdf_bytes(doc, opts);
     OMEGA_CHECK(res.ok());
+    if (!res) {
+        std::cerr << res.error().message << "\n";
+        return omega_test::finish("integration.phase5_pdfx");
+    }
     const auto& [bytes, summary] = res.value();
     OMEGA_CHECK(summary.bytes_written > 500);
     OMEGA_CHECK(summary.raster_images_emitted == 1);
     OMEGA_CHECK(summary.vector_paths_emitted >= 2);
     OMEGA_CHECK(summary.text_layers_emitted == 1);
-    OMEGA_CHECK(summary.embedded_fonts >= 1);
+    OMEGA_CHECK(summary.embedded_fonts == 0);
+    const std::string pdf(bytes.begin(),bytes.end());
+    OMEGA_CHECK(pdf.find("/FontFile")==std::string::npos);
+    OMEGA_CHECK(pdf.find("/CreationDate (D:")!=std::string::npos);
+    OMEGA_CHECK(pdf.find("/ModDate (D:")!=std::string::npos);
+    auto missing=doc.snapshot();
+    missing.layers.at(tid).text.text_utf8="Missing \xF4\x8F\xBF\xBF";
+    OMEGA_CHECK(!PdfXWriter::export_pdf_bytes(missing,opts));
 
     const auto val = PdfXWriter::validate_pdf_bytes(bytes);
     OMEGA_CHECK(val.valid);
@@ -90,11 +105,30 @@ int main() {
     opts.compress_streams = false;
     auto ures = PdfXWriter::export_pdf_bytes(doc, opts);
     OMEGA_CHECK(ures.ok());
+    if (!ures) return omega_test::finish("integration.phase5_pdfx");
     OMEGA_CHECK(PdfXWriter::validate_pdf_bytes(ures.value().first).valid);
+
+    // A plausible title or valid-looking PDF text cannot repair broken objects.
+    for (const std::string token : {"acsp", "/DestOutputProfile", "/TrimBox", "pdfxid:GTS_PDFXVersion"}) {
+        auto damaged = ures.value().first;
+        auto pos = std::search(damaged.begin(), damaged.end(), token.begin(), token.end());
+        OMEGA_CHECK(pos != damaged.end());
+        if (pos != damaged.end()) *pos = '!';
+        OMEGA_CHECK(!PdfXWriter::validate_pdf_bytes(damaged).valid);
+    }
+    auto truncated = bytes;
+    truncated.resize(bytes.size() - 10);
+    OMEGA_CHECK(!PdfXWriter::validate_pdf_bytes(truncated).valid);
+    std::ifstream profile(opts.output_profile, std::ios::binary);
+    const std::vector<uint8_t> source(std::istreambuf_iterator<char>(profile), {});
+    const auto& plain = ures.value().first;
+    OMEGA_CHECK(source.size() > 132);
+    OMEGA_CHECK(std::search(plain.begin(), plain.end(), source.begin(), source.end()) != plain.end());
 
     // 3. Unified export_document(..., ExportFormat::Pdf) round-trip to disk
     const auto pdf_path = std::filesystem::temp_directory_path() / "omega_p5_export.pdf";
     formats::ExportOptions eopts;
+    eopts.output_profile = OMEGA_TEST_PROFILE;
     eopts.format = formats::ExportFormat::Pdf;
     OMEGA_CHECK(formats::export_document(doc, pdf_path, eopts).ok());
     {
@@ -106,6 +140,11 @@ int main() {
         in.read(reinterpret_cast<char*>(disk_bytes.data()), sz);
         OMEGA_CHECK(PdfXWriter::validate_pdf_bytes(disk_bytes).valid);
     }
+    // A rejected profile must never replace the last good export.
+    const auto previous_size = std::filesystem::file_size(pdf_path);
+    eopts.output_profile = pdf_path;
+    OMEGA_CHECK(!formats::export_document(doc, pdf_path, eopts));
+    OMEGA_CHECK(std::filesystem::file_size(pdf_path) == previous_size);
     std::filesystem::remove(pdf_path);
 
     // 4. Reject corrupt PDF in validator

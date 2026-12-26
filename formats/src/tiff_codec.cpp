@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "path_text.hpp"
 #include "omega/formats/tiff_codec.hpp"
 
 #include "omega/formats/zip_container.hpp"
@@ -119,7 +120,7 @@ Result<void> write_tiff_rgba(const std::filesystem::path& path,
 Result<render::RenderSurface> read_tiff_rgba(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        return Error{ErrorCode::IoError, "Failed to open TIFF file: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open TIFF file: " + path_text(path)};
     }
     const auto sz = in.tellg();
     if (sz < 16) {

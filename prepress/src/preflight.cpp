@@ -4,12 +4,61 @@
 #include "omega/color/color_manager.hpp"
 #include "omega/typography/text_shaper.hpp"
 
+#include "omega/typography/text_layout.hpp"
+#include "omega/typography/font_fallback.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 
 namespace omega::prepress {
+
+void PreflightEngine::check_text(PreflightReport& report,const doc::Document& doc,
+    const doc::TextPayload& t,const Transform2d& world,const std::string& name,const SafeMargins& safe){
+    typo::TextShaper shaper;
+    typo::CharacterStyle style;
+    style.font_path=t.font_path.empty()?typo::TextShaper::find_default_system_font():t.font_path;
+    style.font_size_px=t.font_size_px;
+    style.tracking_em=t.tracking_em;
+    style.leading_multiplier=t.leading_multiplier;
+    typo::ParagraphStyle para;
+    para.align=t.align;
+    para.column_count=t.column_count;
+    para.column_gap_px=t.column_gap_px;
+    auto fonts=typo::FontFallbackChain::system_default();
+    for(const auto& f:t.fallback_fonts)fonts.add_font(f);
+    auto layout=typo::TextLayoutEngine::layout(t.text_utf8,style,para,t.layout_mode,t.frame_width,
+        t.frame_height,t.guide_path?&*t.guide_path:nullptr,t.path_start_offset,shaper,fonts);
+    if(!layout||layout.value().has_overflow){
+        report.add("TEXT_OVERFLOW",PreflightSeverity::Warning,name,"Text does not fit the frame.",
+                   "Edit the text, enlarge the frame or reduce the type size.");
+        return;
+    }
+    const auto base=Transform2d::translate(t.origin_x,t.origin_y).compose(world);
+    const double w=doc.pixel_dimensions.width,h=doc.pixel_dimensions.height;
+    const double dx=doc.dpi_x/25.4,dy=doc.dpi_y/25.4;
+    bool trim=false,edge=false,missing=false;
+    for(const auto& pg:layout.value().glyphs){
+        missing|=pg.glyph.glyph_id==0;
+        auto gx=Transform2d::translate(pg.glyph.x_offset,-pg.glyph.y_offset)
+            .compose(Transform2d::rotate(pg.rotation_rad)).compose(Transform2d::translate(pg.x,pg.y)).compose(base);
+        auto inspect=[&](double x,double y){
+            auto p=gx.map_point(x,y);
+            trim|=p.x<0||p.x>w||p.y<0||p.y>h;
+            edge|=p.x<safe.left_mm*dx||p.x>w-safe.right_mm*dx||p.y<safe.top_mm*dy||p.y>h-safe.bottom_mm*dy;
+        };
+        for(const auto& s:pg.glyph.outline.segments){
+            if(s.cmd==doc::PathCmd::Close)continue;
+            inspect(s.x1,s.y1);
+            if(s.cmd==doc::PathCmd::CubicTo){inspect(s.x2,s.y2);inspect(s.x3,s.y3);}
+        }
+    }
+    if(missing)report.add("TEXT_GLYPH",PreflightSeverity::Warning,name,"Some characters are unavailable.","Choose another font.");
+    if(trim)report.add("TEXT_TRIM",PreflightSeverity::Warning,name,"Text may be cut off at the page edge.",
+                       "Choose Fit text or Wrap, or move the layer inward.");
+    else if(edge)report.add("TEXT_SAFE",PreflightSeverity::Warning,name,"Text enters the print safety margin.",
+                            "Move the text inward before trimming.");
+}
 
 std::string_view PreflightEngine::severity_name(PreflightSeverity sev) noexcept {
     switch (sev) {
@@ -99,6 +148,17 @@ PreflightReport PreflightEngine::run(const doc::Document& doc, const PreflightCo
         report.add("PREFLIGHT_SUBOPTIMAL_DPI", PreflightSeverity::Warning, "", buf,
                    "Consider 300 DPI for sharp offset/digital print.");
     }
+
+    auto inspect=[&](auto&& self,const Uuid& id,Transform2d parent,size_t depth)->void{
+        auto* layer=doc.find_layer(id);
+        if(!layer||!layer->common.visible||depth>256)return;
+        auto world=layer->common.transform.compose(parent);
+        if(layer->common.kind==doc::LayerKind::Text)
+            check_text(report,doc,layer->text,world,layer->common.name,cfg.required_safe);
+        if(layer->common.kind==doc::LayerKind::Group)
+            for(auto child:layer->group.child_ids)self(self,child,world,depth+1);
+    };
+    for(auto id:doc.root_layer_ids)inspect(inspect,id,{},0);
 
     // 4. Per-layer inspection
     for (const auto& [_, layer] : doc.layers) {

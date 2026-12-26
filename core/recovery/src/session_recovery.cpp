@@ -218,14 +218,15 @@ Result<std::filesystem::path> SessionRecoveryManager::begin_session(
         return Error{ErrorCode::IoError, "Failed to create recovery dir: " + ec.message()};
     }
 
-    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd"); !r) {
+    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd", formats::SavePurpose::Recovery); !r) {
         return r.error();
     }
 
     JsonValue meta = JsonValue::make_object();
     meta["document_id"] = uuid_to_string(doc.id);
     meta["title"] = doc.title;
-    meta["original_ogd_path"] = original_ogd_path.string();
+    const auto path_utf8 = original_ogd_path.u8string();
+    meta["original_ogd_path"] = std::string(path_utf8.begin(), path_utf8.end());
     meta["checkpoint_revision"] = doc.revision;
     const std::string meta_str = meta.dump(2);
     if (auto r = formats::atomic_write_file(
@@ -236,7 +237,7 @@ Result<std::filesystem::path> SessionRecoveryManager::begin_session(
         return r.error();
     }
 
-    (void)journal_for(doc.id).checkpoint_and_truncate();
+    if (auto r = journal_for(doc.id).checkpoint_and_truncate(); !r) return r.error();
     return dir / "session.wal";
 }
 
@@ -244,7 +245,7 @@ Result<void> SessionRecoveryManager::checkpoint(const doc::Document& doc) {
     const auto dir = session_dir_for(doc.id);
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd"); !r) {
+    if (auto r = formats::save_ogd(doc, dir / "checkpoint.ogd", formats::SavePurpose::Recovery); !r) {
         return r;
     }
     return journal_for(doc.id).checkpoint_and_truncate();
@@ -289,7 +290,7 @@ std::vector<RecoveredSessionInfo> SessionRecoveryManager::scan_incomplete_sessio
             info.title = t->as_string();
         }
         if (const auto* orig = parsed.value().find("original_ogd_path"); orig && orig->is_string()) {
-            info.original_ogd_path = orig->as_string();
+            info.original_ogd_path = std::filesystem::u8path(orig->as_string());
         }
         if (const auto* rev = parsed.value().find("checkpoint_revision")) {
             info.checkpoint_revision = rev->as_uint64(0);

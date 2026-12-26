@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "path_text.hpp"
 #include "omega/formats/psd_format.hpp"
 
 #include <algorithm>
@@ -612,7 +613,7 @@ Result<PsdImportResult> import_psd_bytes(std::span<const uint8_t> bytes, std::st
 Result<PsdImportResult> import_psd(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        return Error{ErrorCode::IoError, "Failed to open PSD file: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open PSD file: " + path_text(path)};
     }
     const auto sz = in.tellg();
     if (sz <= 0) {
@@ -624,7 +625,7 @@ Result<PsdImportResult> import_psd(const std::filesystem::path& path) {
     if (!in) {
         return Error{ErrorCode::IoError, "Failed to read PSD file bytes"};
     }
-    return import_psd_bytes(bytes, path.stem().string());
+    return import_psd_bytes(bytes, path_text(path.stem()));
 }
 
 } // namespace omega::formats

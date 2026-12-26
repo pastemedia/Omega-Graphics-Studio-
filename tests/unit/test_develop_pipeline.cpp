@@ -3,8 +3,11 @@
 
 #include "omega/compositor/adjustments.hpp"
 #include "omega/compositor/compositor.hpp"
+#include "omega/compositor/photo_recipe.hpp"
 #include "omega/compositor/develop_pipeline.hpp"
 #include "omega/formats/ogd_format.hpp"
+#include "omega/formats/document_exporter.hpp"
+#include "omega/formats/png_codec.hpp"
 #include "omega/render/software_backend.hpp"
 #include "omega/typography/text_shaper.hpp"
 
@@ -153,5 +156,49 @@ int main() {
         std::filesystem::remove(ogd_path);
     }
 
+    {
+        auto d=doc::Document::create_from_physical("Live colour",{32,32,PhysicalUnit::Pixels},300,300);
+        doc::Layer base;
+        base.common.kind=doc::LayerKind::Raster;
+        base.raster.tiles.fill_rect(0,0,32,32,{64,64,64,255});
+        auto id=base.common.id;
+        PhotoRecipe grade;grade.grade.exposure_ev=1;
+        base.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        d.layers.emplace(id,std::move(base));d.root_layer_ids.push_back(id);
+        auto path=std::filesystem::temp_directory_path()/"omega-live-recipe.ogd";
+        OMEGA_CHECK(formats::save_ogd(d,path).ok());
+        auto saved=formats::load_ogd(path);OMEGA_CHECK(saved.ok());
+        auto& layer=saved.value().layers.at(id);
+        OMEGA_CHECK(layer.raster.tiles.get_pixel(0,0).r==64);
+        render::SoftwareRenderBackend backend;
+        typo::TextShaper fonts;
+        TiledCompositor comp;
+        render::RenderSurface canvas(32,32);
+        auto sample=[&]{
+            auto r=comp.render(saved.value(),{},backend,canvas,fonts,{0,0,0,0});
+            return r.ok()?canvas.get_pixel(16,16).r:0;
+        };
+        OMEGA_CHECK(sample()==128);
+        grade.zone=3;layer.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        OMEGA_CHECK(sample()==64);
+        grade.zone=1;layer.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        OMEGA_CHECK(sample()>64&&sample()<128);
+        grade.enabled=false;layer.common.extra_metadata[PhotoRecipe::key]=grade.json();
+        OMEGA_CHECK(sample()==64);
+        layer.raster_mask.emplace();
+        OMEGA_CHECK(sample()==0);
+        layer.raster_mask->alpha_tiles.set_pixel(4,4,{128,128,128,128});
+        auto png=std::filesystem::temp_directory_path()/"omega-live-alpha.png";
+        formats::ExportOptions options;
+        options.transparent_png=true;
+        OMEGA_CHECK(formats::export_document(saved.value(),png,options).ok());
+        auto cut=formats::read_png_rgba(png);
+        OMEGA_CHECK(cut.ok()&&cut.value().get_pixel(0,0).a==0&&cut.value().get_pixel(4,4).a==128);
+        OMEGA_CHECK(formats::export_document(saved.value(),png).ok());
+        auto white=formats::read_png_rgba(png);
+        OMEGA_CHECK(white.ok()&&white.value().get_pixel(0,0).a==255);
+        std::filesystem::remove(png);
+        std::filesystem::remove(path);
+    }
     return omega_test::finish("unit.develop_pipeline");
 }

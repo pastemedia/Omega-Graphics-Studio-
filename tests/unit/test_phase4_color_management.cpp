@@ -22,6 +22,40 @@ int main() {
     using color::ColorManager;
     using color::ColorProfileId;
 
+    {
+        auto flat=doc::Document::create_from_physical("Runs",{520,1,PhysicalUnit::Pixels},96,96);
+        doc::Layer raster;
+        raster.common.kind=doc::LayerKind::Raster;
+        for(int x=0;x<520;++x){
+            auto a=static_cast<uint8_t>((x/20%3)*100);
+            raster.raster.tiles.set_pixel(x,0,{0,a,0,a});
+        }
+        const auto key=raster.common.id;
+        flat.layers.emplace(key,raster);flat.root_layer_ids.push_back(key);
+        OMEGA_CHECK(ColorManager::convert_profile(flat,ColorProfileId::DisplayP3).ok());
+        const auto expected=ColorManager::transform_rgb8({0,255,0,255},ColorProfileId::Srgb,ColorProfileId::DisplayP3);
+        for(int x=0;x<520;++x){
+            const auto pix=flat.layers.at(key).raster.tiles.get_pixel(x,0);
+            const int a=(x/20%3)*100;
+            OMEGA_CHECK(pix.a==a && pix.r==(expected.r*a+127)/255 &&
+                        pix.g==(expected.g*a+127)/255 && pix.b==(expected.b*a+127)/255);
+        }
+    }
+    {
+        auto dense=doc::Document::create_from_physical("Photo",{256,256,PhysicalUnit::Pixels},96,96);
+        doc::Layer layer;
+        layer.common.kind=doc::LayerKind::Raster;
+        for(int y=0;y<256;++y)for(int x=0;x<256;++x)
+            layer.raster.tiles.set_pixel(x,y,{uint8_t(x),uint8_t(y),uint8_t(x+y),255});
+        const auto key=layer.common.id;
+        dense.layers.emplace(key,layer);dense.root_layer_ids.push_back(key);
+        OMEGA_CHECK(ColorManager::convert_profile(dense,ColorProfileId::DisplayP3).ok());
+        for(int y=0;y<256;y+=11)for(int x=0;x<256;x+=7){
+            auto expected=ColorManager::transform_rgb8(layer.raster.tiles.get_pixel(x,y),ColorProfileId::Srgb,ColorProfileId::DisplayP3);
+            auto pixel=dense.layers.at(key).raster.tiles.get_pixel(x,y);
+            OMEGA_CHECK(pixel.r==expected.r && pixel.g==expected.g && pixel.b==expected.b && pixel.a==255);
+        }
+    }
     // 1. Reference colorimetric accuracy (matches LittleCMS 2 / ICC spec matrices)
     const doc::Rgba8 srgb_red{255, 0, 0, 255};
     const doc::Rgba8 adobe_red =
@@ -85,6 +119,24 @@ int main() {
     const doc::Rgba8 conv_r = doc.find_layer(rid)->raster.tiles.get_pixel(2, 2);
     OMEGA_CHECK(abs_diff(conv_r.r, 219) <= 2);
 
+    {
+        auto check=doc.snapshot();
+        doc::Layer art;
+        art.common.kind=doc::LayerKind::Vector;
+        art.vector.raw_svg="<svg/>";
+        auto key=art.common.id;
+        check.root_layer_ids.push_back(key);check.layers.emplace(key,std::move(art));
+        doc::Layer text;
+        text.common.kind=doc::LayerKind::Text;
+        text.text.text_utf8="A";
+        text.text.inks.push_back({0,1,{.6f,.25f,.17f,.8f}});
+        auto id=text.common.id;
+        check.root_layer_ids.push_back(id);check.layers.emplace(id,std::move(text));
+        OMEGA_CHECK(ColorManager::convert_profile(check,ColorProfileId::DisplayP3).ok());
+        OMEGA_CHECK(check.layers.at(key).vector.raw_svg.empty());
+        auto ink=check.layers.at(id).text.ink_at(0);
+        OMEGA_CHECK(ink.r!=.6f&&ink.a==.8f);
+    }
     // 3. Soft-proofing & out-of-gamut detection under FOGRA39 CMYK
     OMEGA_CHECK(!ColorManager::is_in_gamut({0.0f, 1.0f, 0.0f, 1.0f}, ColorProfileId::Srgb,
                                            ColorProfileId::CmykFogra39));

@@ -28,6 +28,8 @@ SvgImportResult import_svg(std::string_view raw_svg);
 
 std::vector<doc::VectorPath> parse_svg_paths(std::string_view sanitized_svg);
 
+std::string svg_path_fragment(const std::vector<doc::VectorPath>& paths, std::size_t& grad_idx);
+
 std::string serialize_paths_to_svg(const std::vector<doc::VectorPath>& paths,
                                    double width, double height);
 

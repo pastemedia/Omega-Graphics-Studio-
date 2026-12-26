@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "omega/compositor/compositor.hpp"
+#include "omega/compositor/photo_recipe.hpp"
 
 #include "omega/color/color_manager.hpp"
 #include "omega/compositor/adjustments.hpp"
@@ -102,6 +103,7 @@ Result<void> TiledCompositor::render(const doc::Document& doc,
     const bool has_advanced = [&]() {
         for (const auto& [_, l] : doc.layers) {
             if (l.common.kind == doc::LayerKind::Adjustment || layer_has_active_mask(l) ||
+                (l.common.kind==doc::LayerKind::Raster && l.common.extra_metadata.find(PhotoRecipe::key)) ||
                 l.common.clipping_base_id.has_value()) {
                 return true;
             }
@@ -126,6 +128,7 @@ Result<void> TiledCompositor::render(const doc::Document& doc,
         backend.end_frame();
 
         AlphaCache alpha_cache;
+        for (const auto& id:clip_bases) alpha_cache.try_emplace(id);
         for (const Uuid& root_id : doc.root_layer_ids) {
             if (const doc::Layer* layer = doc.find_layer(root_id)) {
                 render_layer(doc, *layer, request.doc_to_device, visible, zoom, backend, target,
@@ -216,7 +219,7 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
     const std::vector<uint8_t>* clip_alpha = nullptr;
     if (layer.common.clipping_base_id.has_value()) {
         auto it = alpha_cache.find(*layer.common.clipping_base_id);
-        if (it != alpha_cache.end()) {
+        if (it != alpha_cache.end() && !it->second.empty()) {
             clip_alpha = &it->second;
         }
     }
@@ -232,7 +235,9 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
         return;
     }
 
-    if (layer.common.kind == doc::LayerKind::Group && !layer_has_active_mask(layer) && !clip_alpha) {
+    if (layer.common.kind == doc::LayerKind::Group && !layer_has_active_mask(layer) && !clip_alpha &&
+        layer.common.opacity==1.f && layer.common.blend_mode==doc::BlendMode::Normal &&
+        !alpha_cache.contains(layer.common.id)) {
         for (const Uuid& cid : layer.group.child_ids) {
             if (const doc::Layer* child = doc.find_layer(cid)) {
                 render_layer(doc, *child, world_xform, visible_doc_rect, zoom_factor, backend,
@@ -245,11 +250,23 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
     // Render layer to isolated viewport-sized surface for masks, clipping, and alpha caching.
     render::RenderSurface layer_surf(target.width, target.height);
     backend.begin_frame(layer_surf, {0.0f, 0.0f, 0.0f, 0.0f});
-    render_layer_direct(doc, layer, parent_to_device, visible_doc_rect, zoom_factor, backend,
-                        shaper);
-    backend.end_frame();
+    if (layer.common.kind==doc::LayerKind::Group) {
+        backend.end_frame();
+        for (auto cid:layer.group.child_ids) {
+            if (const auto* child=doc.find_layer(cid))
+                render_layer(doc,*child,world_xform,visible_doc_rect,zoom_factor,backend,layer_surf,shaper,alpha_cache);
+        }
+        if (layer.common.opacity<1.f)
+            for (auto& byte:layer_surf.rgba8) byte=uint8_t(std::lround(byte*layer.common.opacity));
+    } else {
+        render_layer_direct(doc, layer, parent_to_device, visible_doc_rect, zoom_factor, backend,shaper);
+        backend.end_frame();
+    }
 
-    alpha_cache[layer.common.id] = extract_alpha(layer_surf);
+    if (layer.common.kind==doc::LayerKind::Raster) {
+        if (const auto* recipe=layer.common.extra_metadata.find(PhotoRecipe::key))
+            PhotoRecipe::read(*recipe).apply(layer_surf);
+    }
 
     if (layer_has_active_mask(layer) || clip_alpha != nullptr) {
         const render::RenderSurface mask =
@@ -270,6 +287,8 @@ void TiledCompositor::render_layer(const doc::Document& doc, const doc::Layer& l
         }
     }
 
+    if (auto it=alpha_cache.find(layer.common.id);it!=alpha_cache.end())
+        it->second=extract_alpha(layer_surf);
     composite_surface_over(target, layer_surf, layer.common.blend_mode);
 }
 
@@ -379,6 +398,7 @@ void TiledCompositor::render_layer_direct(const doc::Document& doc, const doc::L
             Transform2d::translate(layer.text.origin_x, layer.text.origin_y).compose(world_xform);
         doc::FillStyle fill{layer.text.fill_color, doc::FillRule::NonZero};
         for (const auto& pg : laid.value().glyphs) {
+            fill=doc::FillStyle{layer.text.ink_at(pg.byte_offset),doc::FillRule::NonZero};
             if (std::abs(pg.rotation_rad) > 1e-6 && !pg.glyph.outline.segments.empty()) {
                 const Transform2d gx =
                     Transform2d::translate(pg.glyph.x_offset, -pg.glyph.y_offset)

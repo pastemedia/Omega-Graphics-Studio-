@@ -13,6 +13,25 @@
 int main() {
     using namespace omega;
 
+    {
+        doc::VectorPath curve;
+        curve.move_to(123456.123456789, 1.e-7);
+        curve.cubic_to(200001.12345, 0.000123456789, 3.4, -9.8, 240000.025, 210000.125);
+        auto round=formats::import_svg(formats::serialize_paths_to_svg({curve},250000,250000));
+        OMEGA_CHECK(round.paths.size()==1 && round.paths[0].segments.size()==2);
+        const auto& pts=round.paths.front().segments;
+        OMEGA_CHECK(pts[0].x1==curve.segments[0].x1 && pts[0].y1==curve.segments[0].y1);
+        OMEGA_CHECK(pts[1].x1==curve.segments[1].x1 && pts[1].y1==curve.segments[1].y1);
+        OMEGA_CHECK(pts[1].x3==curve.segments[1].x3 && pts[1].y3==curve.segments[1].y3);
+    }
+    for(float alpha:{0.f,.5f,.9f,1.f}){
+        auto path=tools::make_rectangle(Rect2d{0,0,12,12});
+        path.fill=doc::FillStyle{{1,0,0,alpha},doc::FillRule::NonZero};
+        path.stroke=doc::StrokeStyle{{0,1,0,alpha},1};
+        auto round=formats::import_svg(formats::serialize_paths_to_svg({path},20,20));
+        OMEGA_CHECK(round.paths.size()==1&&round.paths.front().fill->color.a==alpha&&
+                    round.paths.front().stroke->color.a==alpha);
+    }
     // 1. Hardened SVG round trip (gradients, EvenOdd, caps/joins, dasharray)
     {
         doc::VectorPath vp = tools::make_rectangle(Rect2d{5, 5, 40, 30});
@@ -20,7 +39,7 @@ int main() {
         fs.rule = doc::FillRule::EvenOdd;
         fs.kind = doc::PaintKind::LinearGradient;
         fs.linear_gradient = doc::LinearGradient{
-            5, 5, 45, 5, {{0.0, {1, 0, 0, 1}}, {1.0, {0, 0, 1, 1}}}};
+            5, 5, 45, 5, {{0.0, {1, 0, 0, .25f}}, {1.0, {0, 0, 1, 1}}}};
         vp.fill = fs;
         doc::StrokeStyle st;
         st.color = {0.1f, 0.2f, 0.3f, 1.0f};
@@ -38,6 +57,7 @@ int main() {
         const auto imp = formats::import_svg(svg);
         OMEGA_CHECK(imp.paths.size() == 1);
         OMEGA_CHECK(imp.paths[0].fill && imp.paths[0].fill->kind == doc::PaintKind::LinearGradient);
+        OMEGA_CHECK(imp.paths[0].fill->linear_gradient->stops.front().color.a==.25f);
         OMEGA_CHECK(imp.paths[0].fill->rule == doc::FillRule::EvenOdd);
         OMEGA_CHECK(imp.paths[0].stroke && imp.paths[0].stroke->cap == doc::LineCap::Round);
         OMEGA_CHECK(imp.paths[0].stroke->join == doc::LineJoin::Bevel);

@@ -83,6 +83,10 @@ public:
         return omega_doc_export(handle_, format.c_str(), path.c_str()) == OMEGA_STATUS_OK;
     }
 
+    bool export_to(const std::string& format, const std::string& path, const std::string& profile) const {
+        return omega_doc_export_profiled(handle_, format.c_str(), path.c_str(), profile.c_str()) == OMEGA_STATUS_OK;
+    }
+
     [[nodiscard]] std::string preflight_json() const {
         std::size_t len = 0;
         (void)omega_doc_preflight_json(handle_, nullptr, 0, &len);

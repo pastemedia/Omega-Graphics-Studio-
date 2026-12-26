@@ -60,6 +60,8 @@ OMEGA_C_API omega_status_t omega_doc_add_raster_rect(omega_doc_t* doc, const cha
 
 OMEGA_C_API omega_status_t omega_doc_export(const omega_doc_t* doc, const char* format_name,
                                             const char* path_utf8);
+OMEGA_C_API omega_status_t omega_doc_export_profiled(const omega_doc_t* doc, const char* format_name,
+                                                     const char* path_utf8, const char* profile_utf8);
 OMEGA_C_API omega_status_t omega_doc_preflight_json(const omega_doc_t* doc, char* out_buf,
                                                     size_t out_cap, size_t* out_len);
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "path_text.hpp"
 #include "omega/formats/ogd_format.hpp"
 
 #include "omega/compositor/compositor.hpp"
@@ -80,7 +81,7 @@ PhysicalUnit unit_from_string(std::string_view s) {
 
 } // namespace
 
-Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path) {
+Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& path, SavePurpose purpose) {
     if (auto inv = doc.validate_invariants(); !inv) {
         return inv;
     }
@@ -202,11 +203,25 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
             tj["tracking_em"] = layer.text.tracking_em;
             tj["leading_multiplier"] = layer.text.leading_multiplier;
             tj["path_start_offset"] = layer.text.path_start_offset;
+            if (layer.text.guide_path) {
+                JsonValue::Array segments;
+                for (const auto& s : layer.text.guide_path->segments) {
+                    segments.emplace_back(JsonValue::Array{int(s.cmd),s.x1,s.y1,s.x2,s.y2,s.x3,s.y3});
+                }
+                tj["guide_path"] = std::move(segments);
+            }
             JsonValue ff = JsonValue::make_array();
             for (const auto& f : layer.text.fallback_fonts) {
                 ff.as_array().push_back(f);
             }
             tj["fallback_fonts"] = std::move(ff);
+            JsonValue inks=JsonValue::make_array();
+            for(const auto& ink:layer.text.inks){
+                auto run=JsonValue::make_array();
+                run.as_array()={double(ink.start),double(ink.end),serialize_color(ink.color)};
+                inks.as_array().push_back(std::move(run));
+            }
+            if(!layer.text.inks.empty())tj["inks"]=std::move(inks);
             const std::string entry_path = "layers/text/" + id_str + ".json";
             entries[entry_path] = str_to_bytes(tj.dump(2));
             lj["text_path"] = entry_path;
@@ -296,23 +311,25 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
     doc_json["layers"] = std::move(layers_arr);
     entries["document.json"] = str_to_bytes(doc_json.dump(2));
 
-    // Render compact preview.png (capped at 256px max side)
-    const int32_t max_side = 256;
-    const double src_w = std::max(1.0, static_cast<double>(doc.pixel_dimensions.width));
-    const double src_h = std::max(1.0, static_cast<double>(doc.pixel_dimensions.height));
-    const double scale = std::min(1.0, static_cast<double>(max_side) / std::max(src_w, src_h));
-    const int32_t pw = std::max(1, static_cast<int32_t>(src_w * scale));
-    const int32_t ph = std::max(1, static_cast<int32_t>(src_h * scale));
-    render::RenderSurface preview(pw, ph);
-    render::SoftwareRenderBackend backend;
-    typo::TextShaper shaper;
-    compositor::TiledCompositor comp;
-    render::ViewportRenderRequest req;
-    req.doc_to_device = Transform2d::scale(scale, scale);
-    req.visible_doc_rect = Rect2d{0.0, 0.0, src_w, src_h};
-    if (comp.render(doc, req, backend, preview, shaper)) {
-        if (auto png = encode_png_rgba(preview)) {
-            entries["preview.png"] = std::move(png.value());
+    if (purpose == SavePurpose::Project) {
+        // Render compact preview.png (capped at 256px max side)
+        const int32_t max_side = 256;
+        const double src_w = std::max(1.0, static_cast<double>(doc.pixel_dimensions.width));
+        const double src_h = std::max(1.0, static_cast<double>(doc.pixel_dimensions.height));
+        const double scale = std::min(1.0, static_cast<double>(max_side) / std::max(src_w, src_h));
+        const int32_t pw = std::max(1, static_cast<int32_t>(src_w * scale));
+        const int32_t ph = std::max(1, static_cast<int32_t>(src_h * scale));
+        render::RenderSurface preview(pw, ph);
+        render::SoftwareRenderBackend backend;
+        typo::TextShaper shaper;
+        compositor::TiledCompositor comp;
+        render::ViewportRenderRequest req;
+        req.doc_to_device = Transform2d::scale(scale, scale);
+        req.visible_doc_rect = Rect2d{0.0, 0.0, src_w, src_h};
+        if (comp.render(doc, req, backend, preview, shaper)) {
+            if (auto png = encode_png_rgba(preview)) {
+                entries["preview.png"] = std::move(png.value());
+            }
         }
     }
 
@@ -320,7 +337,7 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
     JsonValue manifest = JsonValue::make_object();
     manifest["format"] = "omega-ogd";
     manifest["schema_version"] = static_cast<uint64_t>(doc.schema_version);
-    manifest["app_version"] = "0.1.0";
+    manifest["app_version"] = OMEGA_APP_VERSION;
     JsonValue files_obj = JsonValue::make_object();
     for (const auto& [name, data] : entries) {
         JsonValue info = JsonValue::make_object();
@@ -331,6 +348,13 @@ Result<void> save_ogd(const doc::Document& doc, const std::filesystem::path& pat
     manifest["files"] = std::move(files_obj);
     entries["manifest.json"] = str_to_bytes(manifest.dump(2));
 
+    const ZipSecurityLimits defaults;
+    uint64_t remaining=defaults.max_total_uncompressed_bytes;
+    for(const auto& entry:entries){
+        if(entry.second.size()>defaults.max_entry_uncompressed_bytes||entry.second.size()>remaining)
+            return Error{ErrorCode::ResourceLimit,"Project exceeds the supported reopening limits"};
+        remaining-=entry.second.size();
+    }
     auto zip_bytes = build_zip_bytes(entries);
     if (!zip_bytes) {
         return zip_bytes.error();
@@ -342,12 +366,14 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                                const ZipSecurityLimits& limits) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        return Error{ErrorCode::IoError, "Failed to open .ogd archive: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open .ogd archive: " + path_text(path)};
     }
     const auto sz = in.tellg();
     if (sz <= 0) {
         return Error{ErrorCode::ParseError, ".ogd archive is empty"};
     }
+    if(static_cast<uint64_t>(sz)>UINT32_MAX)
+        return Error{ErrorCode::ResourceLimit,"Project exceeds supported archive size"};
     in.seekg(0, std::ios::beg);
     std::vector<uint8_t> archive(static_cast<std::size_t>(sz));
     if (!in.read(reinterpret_cast<char*>(archive.data()), sz)) {
@@ -372,6 +398,8 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
     if (!files_meta || !files_meta->is_object()) {
         return Error{ErrorCode::IntegrityError, "manifest.json missing files map"};
     }
+    if(files_meta->as_object().size()!=files.size()-1||files_meta->find("manifest.json"))
+        return Error{ErrorCode::IntegrityError,"Archive and manifest file lists disagree"};
     for (const auto& [name, meta] : files_meta->as_object()) {
         auto it = files.find(name);
         if (it == files.end()) {
@@ -567,7 +595,31 @@ Result<doc::Document> load_ogd(const std::filesystem::path& path,
                             if (const auto* cg = tj.find("column_gap_px")) layer.text.column_gap_px = cg->as_number(16.0);
                             if (const auto* tr = tj.find("tracking_em")) layer.text.tracking_em = tr->as_number(0.0);
                             if (const auto* ld = tj.find("leading_multiplier")) layer.text.leading_multiplier = ld->as_number(1.25);
+                            if (const auto* guide = tj.find("guide_path"); guide && guide->is_array()) {
+                                doc::VectorPath path_data;
+                                for (const auto& segment : guide->as_array()) {
+                                    if (!segment.is_array() || segment.as_array().size()!=7)
+                                        return Error{ErrorCode::InvalidArgument,"Invalid text guide segment"};
+                                    const auto& v = segment.as_array();
+                                    auto command = v[0].as_int64(-1);
+                                    if (command<0 || command>int(doc::PathCmd::Close))
+                                        return Error{ErrorCode::InvalidArgument,"Invalid text guide command"};
+                                    path_data.segments.push_back({doc::PathCmd(command),v[1].as_number(),v[2].as_number(),
+                                        v[3].as_number(),v[4].as_number(),v[5].as_number(),v[6].as_number()});
+                                }
+                                layer.text.guide_path = std::move(path_data);
+                            }
                             if (const auto* po = tj.find("path_start_offset")) layer.text.path_start_offset = po->as_number(0.0);
+                            if(auto* inks=tj.find("inks");inks&&inks->is_array()){
+                                for(auto& run:inks->as_array()){
+                                    if(!run.is_array()||run.as_array().size()!=3)continue;
+                                    auto& v=run.as_array();
+                                    double a=v[0].as_number(-1),b=v[1].as_number(-1);
+                                    if(!(a>=0&&a<b&&b<=layer.text.text_utf8.size()))continue;
+                                    if(!layer.text.inks.empty()&&layer.text.inks.back().end>a)continue;
+                                    layer.text.inks.push_back({std::size_t(a),std::size_t(b),deserialize_color(&v[2],layer.text.fill_color)});
+                                }
+                            }
                             if (const auto* ff = tj.find("fallback_fonts"); ff && ff->is_array()) {
                                 for (const auto& f : ff->as_array()) {
                                     if (f.is_string()) layer.text.fallback_fonts.push_back(f.as_string());

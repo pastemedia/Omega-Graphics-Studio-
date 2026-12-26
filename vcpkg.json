@@ -1,6 +1,6 @@
 {
   "name": "omega-graphics-studio",
-  "version": "0.1.0",
+  "version": "1.0.0-rc.1",
   "description": "Offline-first desktop raster-vector graphics editor",
   "homepage": "https://github.com/pastemedia/Omega-Graphics-Studio-",
   "license": "GPL-3.0-or-later",
@@ -13,6 +13,7 @@
     "libwebp",
     "zlib",
     "sqlite3",
+    "qpdf",
     "expat"
   ],
   "features": {

@@ -457,7 +457,19 @@ void SoftwareRenderBackend::draw_glyph_run(const typo::ShapedGlyphRun& run,
     const float eff_op = std::clamp(opacity * state_stack_.back().opacity * fill.color.a, 0.0f, 1.0f);
     double pen_x = 0.0;
     double pen_y = 0.0;
+    // A bitmap at the original font size is valid only for translation.
+    // Transform the outline and the baseline together on scaled previews,
+    // rotated objects and other non-identity linear transforms.
+    const bool transformed = xform.a != 1 || xform.b != 0 || xform.c != 0 || xform.d != 1;
     for (const auto& g : run.glyphs) {
+        if (transformed && !g.outline.segments.empty()) {
+            const auto glyph = Transform2d::translate(pen_x + g.x_offset, pen_y - g.y_offset)
+                                   .compose(xform);
+            draw_vector_path(g.outline, &fill, nullptr, glyph, opacity);
+            pen_x += static_cast<double>(g.x_advance);
+            pen_y += static_cast<double>(g.y_advance);
+            continue;
+        }
         const DocumentCoord origin =
             xform.map_point(pen_x + g.x_offset + g.bitmap_left,
                             pen_y - g.y_offset - g.bitmap_top);

@@ -18,6 +18,8 @@
 | **HarfBuzz** | `MIT` | Linked library (`typography/`) | Compatible | Preserve MIT copyright notice |
 | **FreeType** | `FTL OR GPL-2.0-or-later` | Linked library (`typography/`) | Compatible | Preserve FreeType License notice / credit clause |
 | **ICU** | `Unicode-3.0` | Linked library (`typography/`) | Compatible | Preserve Unicode/ICU copyright & permission notice |
+| **QPDF** | `Apache-2.0` | PDF structure and content parsing | Compatible with GPLv3 | Include license and applicable notices |
+| **Expat** | `MIT` | XML metadata parsing | Compatible | Preserve copyright notice and license |
 | **LittleCMS 2** | `MIT` | Linked library (`color-management/`) | Compatible | Preserve MIT copyright notice |
 | **libzip** | `BSD-3-Clause` | Linked library (`formats/`) | Compatible | Preserve BSD-3-Clause notice |
 | **SQLite** | `blessing` (Public Domain) | Linked library (`apps/desktop/`) | Compatible | Acknowledge public-domain dedication |
@@ -38,3 +40,19 @@
 - [ ] **Pinned Version Audit**: Re-verify exact licenses of transitive dependencies (including `vcpkg`, Cargo crates via `cargo-deny`/`cargo-license`, and Linux packages) after Phase 0 dependency pinning and before every public release.
 - [ ] **Original Branding & Assets**: Use exclusively original product naming, icons, visual identity, and properly licensed fonts/ICC profiles. Do not copy proprietary Adobe branding or UI assets.
 - [ ] **Code Signing & Offline Integrity**: Sign Windows installers, publish SHA-256 release checksums, and verify zero unexpected network calls during offline operation.
+
+### Bundled fallback fonts
+
+Omega includes unmodified Noto Sans Meetei Mayek, Noto Sans Bengali and
+Noto Sans Devanagari Regular from Debian fonts-noto-core, licensed under
+SIL Open Font License 1.1. See typography/fonts/OFL.txt or Help → Noto font license.
+
+### Meitei Mayek phonetic reference
+
+Omega uses its own Qt implementation. Its alternate reading for Roman words
+was checked against the Latin input direction of Mayek AI's MayekScript
+by SB Luwang, Omega Offset Printers. The reference identifies the
+meiteilon/meitei-mayek phonetic specification v0.2.0 under Apache-2.0.
+Reference file https://github.com/pastemedia/Manipuri-AI/blob/main/training/mayekscript.py
+Git blob bca1acc89a0bf1c483ec4d15fc585f6d01c6be6f.
+Omega does not bundle the Mayek AI translation model or its memory.

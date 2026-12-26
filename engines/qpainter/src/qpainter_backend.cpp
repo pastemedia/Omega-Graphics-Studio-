@@ -80,6 +80,9 @@ void QPainterRenderBackend::draw_raster_tile(const TileImageView& tile, const Tr
     painter_->setTransform(to_qtransform(xform), true);
     painter_->setOpacity(std::clamp(opacity, 0.0f, 1.0f));
     painter_->setCompositionMode(to_comp_mode(mode));
+    // Adjacent tiles share an edge. Partial coverage on both sides would
+    // blend the background into that edge. Keep smooth image interpolation.
+    painter_->setRenderHint(QPainter::Antialiasing,false);
     painter_->drawImage(tile.origin_x, tile.origin_y, img);
     painter_->restore();
 }
@@ -99,7 +102,19 @@ void QPainterRenderBackend::draw_vector_path(const doc::VectorPath& path,
     painter_->setTransform(to_qtransform(xform), true);
     painter_->setOpacity(std::clamp(opacity, 0.0f, 1.0f));
     if (fill) {
-        painter_->fillPath(qp, to_qcolor(fill->color));
+        QBrush brush(to_qcolor(fill->color));
+        if(fill->kind==doc::PaintKind::LinearGradient && fill->linear_gradient){
+            const auto& g=*fill->linear_gradient;
+            QLinearGradient gradient(g.x1,g.y1,g.x2,g.y2);
+            for(auto stop:g.stops)gradient.setColorAt(stop.offset,to_qcolor(stop.color));
+            brush=gradient;
+        }else if(fill->kind==doc::PaintKind::RadialGradient && fill->radial_gradient){
+            const auto& g=*fill->radial_gradient;
+            QRadialGradient gradient(g.cx,g.cy,g.r);
+            for(auto stop:g.stops)gradient.setColorAt(stop.offset,to_qcolor(stop.color));
+            brush=gradient;
+        }
+        painter_->fillPath(qp,brush);
     }
     if (stroke && stroke->width > 0.0) {
         QPen pen(to_qcolor(stroke->color), stroke->width);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "path_text.hpp"
 #include "omega/formats/ora_format.hpp"
 
 #include "omega/compositor/compositor.hpp"
@@ -223,7 +224,7 @@ Result<void> export_ora(const doc::Document& doc, const std::filesystem::path& p
 Result<OraImportResult> import_ora(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        return Error{ErrorCode::IoError, "Failed to open ORA file: " + path.string()};
+        return Error{ErrorCode::IoError, "Failed to open ORA file: " + path_text(path)};
     }
     const auto sz = in.tellg();
     if (sz <= 0) {
@@ -262,7 +263,7 @@ Result<OraImportResult> import_ora(const std::filesystem::path& path) {
     OraImportResult result;
     result.report.source_format = "ORA";
     doc::Document& doc = result.document;
-    doc.title = path.stem().string();
+    doc.title = path_text(path.stem());
     doc.pixel_dimensions = PixelSize{512, 512};
     doc.dpi_x = 72.0;
     doc.dpi_y = 72.0;

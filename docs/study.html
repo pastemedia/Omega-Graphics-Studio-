@@ -1,0 +1,69 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Omega | Moderated workflow study</title>
+<style>
+*{box-sizing:border-box}body{background:#111622;color:#f2f3fa;font:16px/1.5 system-ui;margin:4vh auto;padding:16px;max-width:840px}
+h1,h2{line-height:1.16}h1{font-size:clamp(30px,6vw,48px);margin:12px 0}h2{font-size:20px}
+small,output{color:#a6e6d3;font-weight:600}p{color:#bbc6da}section{background:#1c2333;border:1px solid #333f56;padding:20px;margin:18px 0;border-radius:14px}
+input,button,select,textarea{font:inherit;color:inherit;border:1px solid #49546b;background:#121827;border-radius:7px;padding:9px;max-width:100%}
+button{background:#adf3db;color:#112827;font-weight:700;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+textarea{margin-top:12px;width:100%}label{display:block;margin:12px 0}output{margin:0 12px}label input{width:100%}
+</style>
+<small>OMEGA &nbsp; / &nbsp; FIELD STUDY &nbsp; 01</small>
+<h1>From artwork to press</h1>
+<p>Use one form per consenting professional. Record a participant code only. Start each task after reading its goal. Stop when the participant finishes or abandons it. Record every hint. Export before closing. This page sends nothing and stores no session on disk automatically.</p>
+<form>
+<label>Participant code <input required name="participant" maxlength="32"></label>
+<label>Role <select name="role"><option>Designer</option><option>Publication designer</option><option>Prepress operator</option></select></label>
+<label>Build, Windows version or other OS, display scaling and input device <input required name="environment"></label>
+<div id="tasks"></div>
+<label>Overall professional readiness, 0 to 10 <input type="number" min="0" max="10" step=".1" required name="rating"></label>
+<label>What would prevent you from using this for a paid job?<textarea name="feedback"></textarea></label>
+<button>Export anonymized observations</button><p id="status" role="status"></p>
+</form>
+<script>
+const tasks=[
+'Open Studio.ogbook from a folder named Édition Ω. Identify the two publication pages and the shared artwork.',
+'Change OMEGA to FIELD in one place. Confirm both pages update and the folios still differ.',
+'Put Frequency first, duplicate Loktak and omit the shared artwork on the cover only. Save a new book and reopen it.',
+'Make an editable vector change on the last page. Undo, redo and check that the other copy did not change.',
+'Produce a three-page proof. Verify the page order, type, logo placement and numbering against the brief.',
+'Use the test CMYK profile to produce separate print files. Explain how you would verify bleed, ink coverage and printer approval.'
+];
+const form=document.querySelector('form'), elapsed=[], buttons=[];
+let running=-1, start;
+tasks.forEach((goal,i)=>{
+ const row=document.createElement('section');
+ row.innerHTML='<small>TASK 0'+(i+1)+'</small><h2>'+goal+'</h2>'+
+ '<button type="button">Start task</button><output>Untimed</output>'+
+ '<label>Outcome <select required name="outcome'+i+'"><option value="">Choose outcome</option><option>Independent</option><option>Assisted</option><option>Failed</option><option>Blocked</option></select></label>'+
+ '<label>Worst issue <select name="severity'+i+'"><option>None</option><option>Minor friction</option><option>Major rework</option><option>Critical loss or wrong output</option></select></label>'+
+ '<textarea name="notes'+i+'" aria-label="Task '+(i+1)+' observations" placeholder="First wrong turn, hints, errors, recovery and evidence"></textarea>';
+ document.querySelector('#tasks').append(row);
+ const button=row.querySelector('button'),timer=row.querySelector('output');
+ buttons.push(button);
+ button.onclick=()=>{
+  if(running<0){
+   running=i;start=performance.now();button.textContent='Stop task';timer.textContent='Timing…';
+   buttons.forEach((b,j)=>b.disabled=j!==i);
+  }else{
+   elapsed[i]=Math.round(performance.now()-start)/1000;running=-1;
+   button.textContent='Recorded';timer.textContent=elapsed[i]+' s';
+   buttons.forEach((b,j)=>b.disabled=elapsed[j]!==undefined);
+  }
+ };
+});
+form.onsubmit=event=>{
+ event.preventDefault();
+ const status=document.querySelector('#status');
+ if(tasks.some((_,i)=>elapsed[i]===undefined)){status.textContent='Time all six attempts before exporting.';return}
+ const record=Object.fromEntries(new FormData(form));
+ record.seconds=elapsed;record.tasks=tasks;
+ record.independent=tasks.filter((_,i)=>record['outcome'+i]==='Independent').length;
+ const url=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download='omega-study-'+record.participant.replace(/[^a-zA-Z0-9_-]/g,'_')+'.json';a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),3000);
+ status.textContent=record.independent+' of 6 independent. Check the downloaded JSON before closing.';
+};
+</script></html>

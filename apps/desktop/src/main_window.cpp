@@ -1,4 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <set>
+#include <map>
+#include "omega/typography/bundled_fonts.hpp"
+#include <QPlainTextEdit>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include "omega/tools/vector_shapes.hpp"
+#include "safe_output.hpp"
+#include "workspace.hpp"
+#include "staged_output.hpp"
+#include <QSaveFile>
+#include <QClipboard>
 #include "main_window.hpp"
 #include "studio_icons.hpp"
 #include "theme_manager.hpp"
@@ -9,7 +21,8 @@
 #include "omega/prepress/pdf_writer.hpp"
 #include "omega/prepress/preflight.hpp"
 #include "omega/prepress/print_presets.hpp"
-#include "omega/tools/boolean_ops.hpp"
+#include "suite_paths.hpp"
+#include <QPainterPathStroker>
 #include "omega/tools/brush_engine.hpp"
 #include "omega/tools/retouch_engine.hpp"
 #include "omega/tools/vector_arrange.hpp"
@@ -19,6 +32,14 @@
 #include "omega/workers/trace_studio.hpp"
 
 #include <QAction>
+#include <QMenu>
+#include <QToolButton>
+#include <QSignalBlocker>
+#include <QScreen>
+#include <QStandardPaths>
+#include <QFileInfo>
+#include "studio_art.hpp"
+#include "omega/render/qpainter_backend.hpp"
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -26,6 +47,11 @@
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QCloseEvent>
+#include <QTimer>
+#include <QTime>
+#include <QApplication>
+#include <QAbstractButton>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -34,6 +60,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
@@ -44,6 +71,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include <future>
+#include <atomic>
+#include <QProgressDialog>
 namespace omega::ui {
 
 namespace {
@@ -68,30 +98,71 @@ doc::ColorRgba to_omega_color(const QColor& c) {
                           static_cast<float>(c.blueF()), static_cast<float>(c.alphaF())};
 }
 
+class ProfileEdit final : public cmd::ICommand {
+    doc::Document alternate_;
+    bool convert_;
+public:
+    ProfileEdit(doc::Document next,bool convert):alternate_(std::move(next)),convert_(convert){}
+    std::string name()const override{return convert_?"Convert profile":"Assign profile";}
+    Result<void> validate(const doc::Document& d)const override{
+        if(d.id!=alternate_.id||d.revision!=alternate_.revision)
+            return Error{ErrorCode::StaleRevision,"Document changed during conversion"};
+        return {};
+    }
+    void execute(doc::Document& d)override{
+        if(convert_)d.layers.swap(alternate_.layers);
+        d.icc_profile_name.swap(alternate_.icc_profile_name);
+        std::swap(d.extra_metadata,alternate_.extra_metadata);
+    }
+    void undo(doc::Document& d)override{execute(d);}
+};
 } // namespace
 
 MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
-                       recovery::SessionRecoveryManager& recovery, QWidget* parent)
+                       recovery::SessionRecoveryManager& recovery, std::filesystem::path library_path,
+                       bool recovered, QWidget* parent, std::filesystem::path initial_path)
     : QMainWindow(parent),
+      library_path_(std::move(library_path)),
       doc_(std::move(doc)),
-      active_journal_(recovery.journal_for(doc_.id)),
-      dispatcher_(undo_, &active_journal_),
+      dispatcher_(undo_),
       settings_(settings),
-      recovery_(recovery) {
+      recovery_(recovery), current_path_(std::move(initial_path)) {
     setWindowTitle(QStringLiteral("Omega Graphics Studio"));
-    resize(1440, 880);
+
     setDockNestingEnabled(true);
 
-    (void)recovery_.begin_session(doc_);
+    if (!recovered) saved_revision_ = doc_.revision;
+    recovery_status_=new QLabel;
+    recovery_status_->setTextFormat(Qt::PlainText);
+    recovery_status_->setAccessibleName("Recovery status");
+    statusBar()->addPermanentWidget(recovery_status_);
+    if(!update_recovery(true))QMessageBox::warning(this,"Recovery","Could not start crash recovery. Save frequently.");
+    else if(recovered)recovery_status_->setText("Recovered · Save a copy");
+    undo_.on_commit=[this](const doc::Document& changed){
+        if(&changed==&doc_){if(invalidate_preflight_)invalidate_preflight_();update_recovery(false);}
+    };
+    auto* checkpoint = new QTimer(this);
+    connect(checkpoint, &QTimer::timeout, this, [this] {
+        if(!recovery_ready_||doc_.revision!=checkpoint_revision_)update_recovery(false);
+    });
+    checkpoint->start(60000);
 
     canvas_ = new CanvasViewportWidget(doc_, dispatcher_, this);
     canvas_->on_state_changed = [this] { refresh_panels(); };
-    canvas_->on_frame_rendered = [this](const render::RenderSurface& surf, const Rect2d& vis) {
-        if (histogram_) {
+    canvas_->on_frame_rendered = [this, cached=QImage(), key=Uuid{}, revision=doc_.revision]
+        (const render::RenderSurface& surf, const Rect2d& vis) mutable {
+        if (histogram_ && (histogram_->isVisible() || !histogram_->data().total_pixels)) {
             histogram_->set_histogram(compositor::DevelopPipeline::compute_histogram(surf));
         }
-        if (navigator_) {
-            navigator_->update_preview(surf, vis, doc_.pixel_dimensions);
+        if (navigator_ && (cached.isNull() || navigator_->isVisible())) {
+            if (cached.isNull() || key!=doc_.id || revision!=doc_.revision) {
+                const auto width=std::clamp(int(std::min(214.,116.*double(doc_.pixel_dimensions.width)/
+                    double(doc_.pixel_dimensions.height))),1,214);
+                cached=artwork_preview(doc_,width).toImage();
+                key=doc_.id;
+                revision=doc_.revision;
+            }
+            navigator_->update_preview(cached,vis,doc_.pixel_dimensions);
         }
     };
     canvas_->on_cursor_moved = [this](DocumentCoord pt) {
@@ -105,22 +176,122 @@ MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
 
     build_menus_and_bars();
     build_docks();
+
+    connect(histogram_dock_,&QDockWidget::visibilityChanged,this,[this](bool shown){if(shown)canvas_->update();});
+    build_library();
+    build_production();
+    build_context();
+    build_suite();
+    canvas_->on_curve=[this](Uuid id,std::size_t index,doc::VectorPath path){
+        auto* l=doc_.find_layer(id);
+        if(!l||l->common.lock_flags||index>=l->vector.paths.size())return;
+        edit_layer(id,[&](auto& layer){layer.vector.paths[index]=std::move(path);},"Reshape curve");
+    };
+    canvas_->on_edit_text=[this](Uuid id){ edit_type({},id); };
+    for (auto* dock : {vector_dock_,char_dock_,para_dock_,preflight_dock_,colour_dock_,
+                       trace_dock_,adjustments_dock_}) {
+        auto* content=dock->widget();
+        auto* scroll=new QScrollArea;
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setWidget(content);
+        dock->setWidget(scroll);
+    }
+    for (auto* dock : findChildren<QDockWidget*>()) dock->setObjectName(dock->windowTitle());
     build_command_palette();
     apply_theme(settings_.get_theme());
     switch_persona(StudioPersona::Photo);
+    if (!doc_.root_layer_ids.empty()) canvas_->set_selected_layer(doc_.root_layer_ids.back());
     refresh_panels();
+    standard_layout_=saveState();
+    // Qt resolves hidden dock tabs during the first layout pass.
+    QTimer::singleShot(0,this,[this]{
+        if(!isWindow() || isMaximized() || isFullScreen()) return;
+        QSize initial(1440,880);
+        if (screen() && QApplication::platformName()!="offscreen")
+            initial=initial.boundedTo(screen()->availableGeometry().size()-QSize(24,60));
+        resize(initial);
+        if(initial.width()<1050) library_->hide();
+        resizeDocks({library_,layers_dock_},{235,300},Qt::Horizontal);
+        resizeDocks({histogram_dock_,layers_dock_,props_dock_},{135,295,295},Qt::Vertical);
+        canvas_->fit_page();
+    });
 }
 
-MainWindow::~MainWindow() {
-    (void)recovery_.end_session_clean(doc_.id);
+MainWindow::~MainWindow() = default;
+
+bool MainWindow::update_recovery(bool start){
+    // A failed session needs its metadata as well as a fresh checkpoint.
+    // Recreate both on the next edit or timer tick.
+    recovery_ready_=(start||!recovery_ready_)
+        ?recovery_.begin_session(doc_,current_path_).ok():recovery_.checkpoint(doc_).ok();
+    if(recovery_ready_){
+        checkpoint_revision_=doc_.revision;
+        recovery_status_->setText(start?QString():"Recovery copy "+QTime::currentTime().toString("HH:mm:ss"));
+    }else{
+        recovery_status_->setText("Recovery unavailable · Save now");
+        statusBar()->showMessage("Check disk space and permissions. Recovery will retry.",15000);
+    }
+    return recovery_ready_;
 }
 
 void MainWindow::apply_theme(settings::ThemeKind theme) {
-    setStyleSheet(stylesheet_for_theme(theme));
+    const bool dark=theme==settings::ThemeKind::Dark;
+    const QString fg=dark ? "#e4e7ee" : "#252935";
+    const QString accent=dark ? "#a69bff" : "#5840bd";
+    setStyleSheet(stylesheet_for_theme(theme) + QString(R"(
+        QWidget {font-size: 13px;}
+        QLabel, QCheckBox, QGroupBox, QDockWidget, QAbstractScrollArea > QWidget > QWidget {color:%1;}
+        QPlainTextEdit {background:%3; color:%1; padding:8px;}
+        QDockWidget::title {padding:7px 10px; font-weight:600;}
+        QToolBar {spacing:5px;}
+        QToolBar#Studio {padding:5px 6px;border:none;background:%3;}
+        QToolBar#Selection {padding:4px;border:none;}
+        QWidget#modes QPushButton {padding:6px 9px;border:none;background:transparent;font-weight:600;color:%1;}
+        QWidget#modes QPushButton:hover {background:#504871;color:white;}
+        QWidget#modes QPushButton:checked {background:#6450cd;color:white;}
+        QToolBar#Studio QPushButton {border-radius:6px;}
+        QDockWidget::title {letter-spacing:0.4px;}
+        QLineEdit:focus,QComboBox:focus,QDoubleSpinBox:focus {border:1px solid %2;}
+        QMainWindow::separator:hover {background:%2;}
+        QToolButton#activeTool {background:#433a74; color:white; border-radius:5px; padding:4px 14px 4px 7px;}
+        QToolButton#activeTool:hover {background:#5c4f9e;}
+        QToolBar#Tools {background:#272932; padding:5px;}
+        QToolBar#Tools QToolButton {padding:5px;}
+        QToolBar#Tools QToolButton:checked, QPushButton:checked {background:#5547ae; color:white; border-color:#9e91fd;}
+        QToolBar#Tools QToolButton:hover {background:#484760;}
+        QToolButton#starter {padding:6px; border-radius:7px; background:%3;}
+        QToolButton#starter:hover {border:1px solid %2;}
+        QLabel#section {font-size:11px; letter-spacing:1px; color:%2; font-weight:700; padding:5px 0;}
+        QLabel#project {font-weight:600; padding:0 10px;}
+        QPushButton#element {font-size:19px; padding:4px;}
+        QPushButton#primary {background:#6a54db; border:1px solid #9f8afa; color:white; font-weight:600; padding:6px 16px;}
+        QPushButton#primary:hover {background:#806aef;}
+        QListWidget::item {padding:6px; border-radius:4px;}
+        QListWidget::item:selected {background:#514694; color:white;}
+        QTabBar::tab:selected {border-top:2px solid %2; color:%2;}
+        QSlider::sub-page:horizontal {background:%2;}
+        QSlider::handle:horizontal {background:%2; border:none;}
+        QScrollArea, QScrollArea > QWidget > QWidget {background:%3;}
+        QMainWindow::separator {width:4px; height:4px; background:%3;}
+        QPushButton:focus, QToolButton:focus {border:1px solid %2;}
+        QToolTip {background:#343748; color:white; padding:6px; border:1px solid #706a98;}
+    )").arg(fg,accent,dark ? "#20222b" : "#eceef5"));
+    if(settings_.get_preference("contrast")=="yes"){
+        setStyleSheet(styleSheet()+R"(
+          QMainWindow, QMenu, QDialog, QToolBar, QDockWidget::title, QMenuBar, QStatusBar {background:#080b10;color:white;}
+          QToolBar#Studio,QToolBar#Tools,QToolBar#Selection {background:#080b10;color:white;}
+          QLineEdit,QSpinBox,QDoubleSpinBox,QComboBox,QPushButton,QListWidget,QToolButton {background:#10151d;color:white;border:1px solid #b3c7dd;}
+          QPushButton:focus,QToolButton:focus,QLineEdit:focus,QComboBox:focus {border:2px solid #ffe56b;}
+          QPushButton:checked,QToolButton:checked,QListWidget::item:selected {background:#122c80;color:white;}
+          QLabel,QCheckBox,QGroupBox {color:white;}
+        )");
+    }
     (void)settings_.set_theme(theme);
 }
 
 void MainWindow::switch_persona(StudioPersona persona) {
+    if(persona!=persona_&&!resolve_develop())persona=persona_;
     persona_ = persona;
     for (int i = 0; i < 4; ++i) {
         if (persona_btns_[i]) {
@@ -148,24 +319,38 @@ void MainWindow::switch_persona(StudioPersona persona) {
     set_vis(char_dock_, is_prepress || is_vector);
     set_vis(para_dock_, is_prepress);
     set_vis(preflight_dock_, is_prepress);
-    set_vis(props_dock_, is_photo || is_vector);
-    set_vis(history_dock_, is_photo || is_develop);
+    const bool compactPhoto=is_photo && property("compactPanels").toBool();
+    props_dock_->setProperty("collapsedForHeight",compactPhoto);
+    history_dock_->setProperty("collapsedForHeight",compactPhoto);
+    set_vis(props_dock_, (is_photo && !compactPhoto) || is_vector);
+    set_vis(history_dock_, (is_photo && !compactPhoto) || is_develop);
 
     if (is_develop && develop_dock_) develop_dock_->raise();
     if (is_vector && vector_dock_) vector_dock_->raise();
     if (is_prepress && preflight_dock_) preflight_dock_->raise();
-    if (is_photo && layers_dock_) layers_dock_->raise();
+    if (is_photo && layers_dock_) { layers_dock_->raise(); histogram_dock_->raise(); if(!compactPhoto)props_dock_->raise(); }
 
     refresh_panels();
 }
 
 void MainWindow::build_menus_and_bars() {
     auto* file_menu = menuBar()->addMenu("&File");
-    file_menu->addAction("&New Document...", this, &MainWindow::on_new_document, QKeySequence::New);
-    file_menu->addAction("&Open .ogd...", this, &MainWindow::on_open_ogd, QKeySequence::Open);
+    file_menu->addAction("&New Document...", this, &MainWindow::new_project_dialog, QKeySequence::New);
+    file_menu->addAction("&Open project or book…", this, &MainWindow::on_open_ogd, QKeySequence::Open);
     file_menu->addAction("&Save .ogd...", this, &MainWindow::on_save_ogd, QKeySequence::Save);
+    auto* placeAction=file_menu->addAction("Place image…",this,[this]{
+        place_image(QFileDialog::getOpenFileName(this,"Place image",{},"Images (*.jpg *.jpeg *.png *.bmp *.webp)"));
+    },QKeySequence("Ctrl+Shift+I"));
+    placeAction->setObjectName("placeImage");
+    file_menu->addAction("Version history…",this,&MainWindow::versions);
+    commands_.push_back({"Version history","File",[this]{versions();}});
+    file_menu->addAction("Save &As...", [this] {
+        save_project(true);
+    }, QKeySequence::SaveAs);
     file_menu->addSeparator();
+    file_menu->addAction("Export PDF for sharing…",[this]{on_export("share");});
     file_menu->addAction("Export &PNG...", [this] { on_export("png"); });
+    file_menu->addAction("Export transparent PNG…",this,[this]{on_export("alpha");});
     file_menu->addAction("Export &JPEG...", [this] { on_export("jpg"); });
     file_menu->addAction("Export &WebP...", [this] { on_export("webp"); });
     file_menu->addAction("Export &BMP...", [this] { on_export("bmp"); });
@@ -180,8 +365,13 @@ void MainWindow::build_menus_and_bars() {
     auto* edit_menu = menuBar()->addMenu("&Edit");
     edit_menu->addAction("&Undo", [this] { (void)undo_.undo(doc_); refresh_panels(); canvas_->update(); },
                          QKeySequence::Undo);
-    edit_menu->addAction("&Redo", [this] { (void)undo_.redo(doc_); refresh_panels(); canvas_->update(); },
-                         QKeySequence::Redo);
+    auto* redoAction=edit_menu->addAction("&Redo",this,[this] {
+        (void)undo_.redo(doc_);refresh_panels();canvas_->update();
+    });
+    redoAction->setShortcuts({QKeySequence("Ctrl+Shift+Z"),QKeySequence("Ctrl+Y")});
+    edit_menu->addAction("Cut objects",this,[this]{clipboard_objects(false,true);},QKeySequence::Cut);
+    edit_menu->addAction("Copy objects",this,[this]{clipboard_objects(false);},QKeySequence::Copy);
+    edit_menu->addAction("Paste objects or image",this,[this]{clipboard_objects(true);},QKeySequence::Paste);
     edit_menu->addAction("Clear &Selection", [this] { canvas_->clear_selection(); });
     edit_menu->addSeparator();
     edit_menu->addAction("Quick &Command Palette...", [this] { open_command_palette(); },
@@ -222,29 +412,33 @@ void MainWindow::build_menus_and_bars() {
         doc::Layer l;
         l.common.name = "Raster Layer";
         l.common.kind = doc::LayerKind::Raster;
-        l.raster.tiles.fill_rect(40, 40, 160, 120, doc::Rgba8{40, 130, 220, 255});
+
         canvas_->set_selected_layer(l.common.id);
         (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(l)));
         refresh_panels();
         canvas_->update();
     });
-    layer_menu->addAction("New &Text Layer", [this] {
-        doc::Layer l;
-        l.common.name = "Text Layer";
-        l.common.kind = doc::LayerKind::Text;
-        l.text.text_utf8 = "Omega";
-        l.text.font_path = typo::TextShaper::find_default_system_font();
-        l.text.origin_x = 60.0;
-        l.text.origin_y = 140.0;
-        canvas_->set_selected_layer(l.common.id);
-        (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(l)));
-        refresh_panels();
-        canvas_->update();
-    });
+    layer_menu->addAction("New &Text Layer", [this] { edit_type({60,100}); });
+    layer_menu->addAction("Rename layer...", [this] {
+        const auto id=canvas_->selected_layer();
+        const auto* layer=id ? doc_.find_layer(*id) : nullptr;
+        if(!layer) return;
+        const auto name=QInputDialog::getText(this,"Rename layer","Layer name",QLineEdit::Normal,
+            QString::fromStdString(layer->common.name)).trimmed();
+        if(!name.isEmpty()) edit_layer(*id,[&](auto& l){l.common.name=name.toStdString();},"Rename layer");
+    }, QKeySequence("F2"));
 
     auto* view_menu = menuBar()->addMenu("&View");
     view_menu->addAction("Zoom &In", [this] { canvas_->set_zoom(canvas_->zoom() * 1.25); });
     view_menu->addAction("Zoom &Out", [this] { canvas_->set_zoom(canvas_->zoom() * 0.8); });
+    auto frameSelection=[this]{
+        auto b=canvas_->bounds();
+        if (b.empty()) {statusBar()->showMessage("Select artwork to frame.",3000);return;}
+        canvas_->set_zoom(std::min((canvas_->width()-96.)/b.w,(canvas_->height()-96.)/b.h));
+        canvas_->centre_on({b.x+b.w*.5,b.y+b.h*.5});
+    };
+    view_menu->addAction("Zoom to selection",QKeySequence("Ctrl+2"),this,frameSelection);
+    commands_.push_back({"Zoom to selection","View",frameSelection});
     view_menu->addAction("&Reset View", [this] { canvas_->reset_view(); });
     view_menu->addSeparator();
     auto* act_split = view_menu->addAction("Develop &Split View (Before/After)");
@@ -264,8 +458,15 @@ void MainWindow::build_menus_and_bars() {
     act_snap->setChecked(true);
     connect(act_snap, &QAction::toggled, canvas_, &CanvasViewportWidget::set_snap_enabled);
     view_menu->addSeparator();
-    view_menu->addAction("&Dark Theme", [this] { apply_theme(settings::ThemeKind::Dark); });
-    view_menu->addAction("&Light Theme", [this] { apply_theme(settings::ThemeKind::Light); });
+    auto theme=[this](settings::ThemeKind kind,bool contrast){
+        (void)settings_.set_preference("contrast",contrast?"yes":"no");
+        if(auto* workspace=dynamic_cast<Workspace*>(window())){
+            for(int i=0;i<workspace->count();++i)workspace->page(i)->apply_theme(kind);
+        }else apply_theme(kind);
+    };
+    view_menu->addAction("&Dark Theme",[theme]{theme(settings::ThemeKind::Dark,false);});
+    view_menu->addAction("&Light Theme",[theme]{theme(settings::ThemeKind::Light,false);});
+    view_menu->addAction("High contrast",[theme]{theme(settings::ThemeKind::Dark,true);});
 
     auto* window_menu = menuBar()->addMenu("&Window");
     window_menu->addAction("Photo Persona", [this] { switch_persona(StudioPersona::Photo); });
@@ -273,31 +474,103 @@ void MainWindow::build_menus_and_bars() {
     window_menu->addAction("Vector Persona", [this] { switch_persona(StudioPersona::Vector); });
     window_menu->addAction("Prepress Persona", [this] { switch_persona(StudioPersona::Prepress); });
     window_menu->addSeparator();
+    auto inspect=[this]{props_dock_->show();props_dock_->raise();if(refresh_inspector_)refresh_inspector_();};
+    window_menu->addAction("Selection inspector",this,inspect,QKeySequence("F4"));
+    commands_.push_back({"Selection inspector","Window",inspect});
+    auto panel=[this,window_menu](QString title,auto show){
+        window_menu->addAction(title,this,show);
+        commands_.push_back({title,"Window",show});
+    };
+    auto reveal=[this](QDockWidget* dock){
+        dock->show();dock->raise();
+        if(!dock->isFloating()&&dock->height()<400&&layers_dock_->isVisible())
+            resizeDocks({layers_dock_,dock},{185,420},Qt::Vertical);
+    };
+    panel("Text styles",[this,reveal]{reveal(char_dock_);refresh_type_();});
+    panel("Paragraph layout",[this]{para_dock_->show();para_dock_->raise();refresh_type_();});
+    panel("Preflight review",[this,reveal]{
+        reveal(preflight_dock_);
+        preflight_dock_->findChild<QPushButton*>("runChecks")->click();
+    });
+    panel("Create recovery checkpoint",[this]{
+        if(update_recovery(false))statusBar()->showMessage("Recovery copy updated. Save the project to keep a permanent copy.",6000);
+    });
+    window_menu->addAction("Reset panel layout",this,&MainWindow::reset_layout);
+    commands_.push_back({"Reset panel layout","Window",[this]{reset_layout();}});
     window_menu->addAction("Save Workspace &Preset...", [this] {
         bool ok = false;
         const QString name = QInputDialog::getText(this, "Save Workspace Preset",
                                                    "Preset name:", QLineEdit::Normal, "Default", &ok);
         if (ok && !name.isEmpty()) {
             const QByteArray state = saveState().toBase64();
-            (void)settings_.save_workspace_preset(name.toStdString(), state.toStdString());
+            if(!settings_.save_workspace_preset(name.toStdString(), state.toStdString()))
+                statusBar()->showMessage("Could not save the layout",5000);
+            else statusBar()->showMessage("Saved layout · "+name,3500);
         }
     });
 
+    auto* restore=window_menu->addMenu("Restore workspace");
+    connect(restore,&QMenu::aboutToShow,this,[this,restore]{
+        restore->clear();
+        for(const auto& name:settings_.list_workspace_presets()) {
+            restore->addAction(QString::fromStdString(name),[this,name]{
+                auto state=settings_.load_workspace_preset(name);
+                if(!state || !restoreState(QByteArray::fromBase64(QByteArray::fromStdString(*state))))
+                    statusBar()->showMessage("Could not restore this workspace",4000);
+            });
+        }
+        if(restore->isEmpty()) restore->addAction("Save a workspace first")->setEnabled(false);
+    });
+    auto* panels=window_menu->addMenu("Panels");
+    connect(panels,&QMenu::aboutToShow,this,[this,panels]{
+        panels->clear();
+        for(auto* dock:findChildren<QDockWidget*>()) panels->addAction(dock->toggleViewAction());
+    });
+
     auto* help_menu = menuBar()->addMenu("&Help");
+    help_menu->addAction("Noto font license", [this] {
+        auto* view = new QPlainTextEdit(QString::fromUtf8(typo::font_license()), this);
+        view->setWindowFlag(Qt::Window);
+        view->setAttribute(Qt::WA_DeleteOnClose);
+        view->setReadOnly(true);
+        view->setWindowTitle("Noto Sans · Meetei Mayek, Bengali and Devanagari");
+        view->resize(600, 460);
+        view->show();
+    });
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 1.0\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 1.0 RC1\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
     // Top Persona Switcher + Contextual Tool Options Bar
     auto* top_bar = addToolBar("Studio Bar");
     top_bar->setMovable(false);
+    top_bar->setObjectName("Studio");
+    auto* historyBar=new QWidget;
+    auto* historyRow=new QHBoxLayout(historyBar);
+    historyRow->setContentsMargins(0,0,0,0);
+    historyRow->setSpacing(2);
+    for(bool back:{true,false}){
+        auto* step=new QPushButton(back?"↶":"↷");
+        step->setObjectName(back?"historyUndo":"historyRedo");
+        step->setAccessibleName(back?"Undo":"Redo");
+        step->setToolTip(back?"Undo   Ctrl+Z":"Redo   Ctrl+Shift+Z");
+        step->setFixedSize(29,28);
+        step->setStyleSheet("QPushButton {font-size:18px;padding:0;} QPushButton:disabled {color:#88899c;}");
+        connect(step,&QPushButton::clicked,this,[this,back]{
+            if(back)(void)undo_.undo(doc_);else (void)undo_.redo(doc_);
+            refresh_panels();canvas_->update();
+        });
+        historyRow->addWidget(step);
+    }
+    top_bar->addWidget(historyBar)->setObjectName("railBrand");
     auto* persona_container = new QWidget(top_bar);
+    persona_container->setObjectName("modes");
     auto* p_layout = new QHBoxLayout(persona_container);
     p_layout->setContentsMargins(4, 2, 8, 2);
-    p_layout->setSpacing(4);
+    p_layout->setSpacing(1);
 
     const char* p_names[4] = {"Photo", "Develop", "Vector", "Prepress"};
     const char* p_icons[4] = {"photo", "develop", "vector", "prepress"};
@@ -314,27 +587,49 @@ void MainWindow::build_menus_and_bars() {
 
     auto* brush_sz_spin = new QDoubleSpinBox(top_bar);
     brush_sz_spin->setRange(1.0, 512.0);
+    brush_sz_spin->setDecimals(0);
+    brush_sz_spin->setObjectName("brushSize");
+    canvas_->size_changed=[brush_sz_spin](double px){
+        QSignalBlocker blocker(brush_sz_spin);
+        brush_sz_spin->setValue(px);
+    };
     brush_sz_spin->setValue(18.0);
-    brush_sz_spin->setPrefix("Brush ");
+    brush_sz_spin->setPrefix("Size ");
     brush_sz_spin->setSuffix(" px");
     connect(brush_sz_spin, &QDoubleSpinBox::valueChanged, canvas_,
             &CanvasViewportWidget::set_brush_size);
-    top_bar->addWidget(brush_sz_spin);
+    top_bar->addWidget(brush_sz_spin)->setObjectName("brushControl");
 
-    auto* brush_col_btn = new QPushButton("Brush Color", top_bar);
-    connect(brush_col_btn, &QPushButton::clicked, this, [this] {
-        const QColor c = QColorDialog::getColor(QColor(25, 115, 230), this, "Brush Color");
-        if (c.isValid()) canvas_->set_brush_color(to_omega_color(c));
+    ink_button_=new QPushButton;
+    ink_button_->setToolTip("Brush, shape and text colour");
+    connect(ink_button_,&QPushButton::clicked,this,[this]{
+        choose_ink(QColorDialog::getColor(ink_,this,"Studio colour"));
     });
-    top_bar->addWidget(brush_col_btn);
-
-    auto* cmd_btn = new QPushButton("Quick Command (Ctrl+K)", top_bar);
-    connect(cmd_btn, &QPushButton::clicked, this, [this] { open_command_palette(); });
-    top_bar->addWidget(cmd_btn);
+    top_bar->addWidget(ink_button_);
+    project_title_=new QLabel;
+    project_title_->setObjectName("project");
+    project_title_->setTextFormat(Qt::PlainText);
+    project_title_->setAlignment(Qt::AlignCenter);
+    project_title_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+    top_bar->addWidget(project_title_)->setObjectName("railTitle");
+    auto* cmd_btn=new QPushButton("Search   Ctrl+K");
+    connect(cmd_btn,&QPushButton::clicked,this,[this]{ open_command_palette(); });
+    top_bar->addWidget(cmd_btn)->setObjectName("railSearch");
+    auto* save=new QPushButton("Save");
+    connect(save,&QPushButton::clicked,this,&MainWindow::on_save_ogd);
+    top_bar->addWidget(save);
+    auto* export_btn=new QPushButton("Export");
+    export_btn->setObjectName("primary");
+    auto* exports=new QMenu(export_btn);
+    for(auto* action:file_menu->actions())
+        if(action->text().startsWith("Export")) exports->addAction(action);
+    export_btn->setMenu(exports);
+    top_bar->addWidget(export_btn);
 
     // Left Studio Tool Palette with crisp vector icons & single-key shortcuts
     auto* left_bar = addToolBar("Tools");
     left_bar->setMovable(false);
+    left_bar->setObjectName("Tools");
     left_bar->setIconSize(QSize(20, 20));
     addToolBar(Qt::LeftToolBarArea, left_bar);
     auto* tool_group = new QActionGroup(this);
@@ -343,12 +638,13 @@ void MainWindow::build_menus_and_bars() {
     auto add_tool = [&](const char* label, const char* icon_key, const char* shortcut,
                         ActiveTool tool, bool checked = false) {
         auto* act = left_bar->addAction(make_tool_icon(icon_key), label);
+        act->setData(int(tool));
         act->setCheckable(true);
         act->setChecked(checked);
         act->setShortcut(QKeySequence(shortcut));
         act->setToolTip(QString("%1 (%2)").arg(label, shortcut));
         tool_group->addAction(act);
-        connect(act, &QAction::triggered, this, [this, tool] { canvas_->set_active_tool(tool); });
+        connect(act, &QAction::triggered, this, [this, tool] { canvas_->set_active_tool(tool); update_context();canvas_->setFocus(); });
     };
 
     add_tool("Move", "move", "V", ActiveTool::Move, true);
@@ -370,11 +666,67 @@ void MainWindow::build_menus_and_bars() {
     add_tool("Hand", "hand", "H", ActiveTool::Hand);
     add_tool("Zoom", "zoom", "Z", ActiveTool::Zoom);
 
+    auto* fit=new QPushButton("Fit page");
+    fit->setShortcut(QKeySequence("Ctrl+0"));
+    connect(fit,&QPushButton::clicked,canvas_,&CanvasViewportWidget::fit_page);
+    auto* customize=window_menu->addMenu("Tool rail");
+    auto* large=customize->addAction("Large tools with labels");
+    large->setCheckable(true);
+    connect(large,&QAction::toggled,this,[this,left_bar](bool on){
+        left_bar->setIconSize(on?QSize(26,26):QSize(20,20));
+        left_bar->setToolButtonStyle(on?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonIconOnly);
+        (void)settings_.set_preference("rail.labels",on?"1":"0");
+    });
+    large->setChecked(settings_.get_preference("rail.labels")=="1");
+    auto* essentials=customize->addAction("Show essentials only");
+    essentials->setCheckable(true);
+    auto* visibility=customize->addMenu("Choose visible tools");
+    for(auto* tool:tool_group->actions()){
+        auto* choice=visibility->addAction(tool->icon(),tool->text());
+        choice->setCheckable(true);
+        choice->setChecked(true);
+        if(auto* button=left_bar->widgetForAction(tool))button->setAccessibleName(tool->text());
+        connect(choice,&QAction::toggled,tool,&QAction::setVisible);
+        connect(essentials,&QAction::toggled,choice,[choice,tool](bool simple){
+            choice->setChecked(!simple||QStringList{"Move","Text","Brush","Eraser","Shape","Crop","Zoom","Hand","Pen"}.contains(tool->text()));
+        });
+    }
+    connect(essentials,&QAction::toggled,this,[this](bool simple){
+        (void)settings_.set_preference("rail.simple",simple?"yes":"no");
+    });
+    essentials->setChecked(settings_.get_preference("rail.simple")=="yes");
+    auto* mode=new QComboBox;
+    mode->addItems({"All tools","Essentials"});
+    mode->setCurrentIndex(essentials->isChecked()?1:0);
+    mode->setAccessibleName("Workspace tool set");
+    mode->setToolTip("Essentials keeps nine common tools on the rail. All tools remain available in Search.");
+    connect(mode,&QComboBox::currentIndexChanged,essentials,[essentials](int index){essentials->setChecked(index==1);});
+    connect(essentials,&QAction::toggled,mode,[mode](bool simple){mode->setCurrentIndex(simple?1:0);});
+    top_bar->insertWidget(top_bar->findChild<QAction*>("railBrand"),mode)->setObjectName("toolSet");
+    canvas_->setAccessibleName("Design canvas");
+    save->setObjectName("saveProject");
+    save->setAccessibleName("Save editable project");
+    export_btn->setAccessibleName("Export a copy");
+    project_title_->setMinimumWidth(0);
+    statusBar()->addPermanentWidget(fit);
+    for(auto label:QStringList{"−","100%","+"}) {
+        auto* btn=new QPushButton(label);
+        connect(btn,&QPushButton::clicked,this,[this,label]{
+            canvas_->set_zoom(label=="100%" ? 1 : canvas_->zoom()*(label=="+" ? 1.25 : 0.8));
+        });
+        statusBar()->addPermanentWidget(btn);
+    }
     // Status bar
     cursor_label_ = new QLabel(QStringLiteral("X: 0  Y: 0"), this);
     status_label_ = new QLabel(this);
+    cursor_label_->setMaximumWidth(175);
     statusBar()->addWidget(cursor_label_);
-    statusBar()->addPermanentWidget(status_label_);
+    statusBar()->addWidget(status_label_,1);
+    // A book may open before the status bar receives its first show event.
+    connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message){
+        cursor_label_->setVisible(message.isEmpty());
+        status_label_->setVisible(message.isEmpty());
+    });
 }
 
 void MainWindow::build_docks() {
@@ -387,6 +739,12 @@ void MainWindow::build_docks() {
     // 2. Live Navigator Dock
     nav_dock_ = new QDockWidget("Navigator", this);
     navigator_ = new NavigatorWidget(nav_dock_);
+    navigator_->setCursor(Qt::CrossCursor);
+    navigator_->setToolTip("Click to centre the canvas here");
+    navigator_->on_navigate=[this](DocumentCoord point){canvas_->centre_on(point);};
+    connect(nav_dock_,&QDockWidget::visibilityChanged,this,[this](bool visible){
+        if(visible) canvas_->update();
+    });
     nav_dock_->setWidget(navigator_);
     addDockWidget(Qt::RightDockWidgetArea, nav_dock_);
 
@@ -402,17 +760,47 @@ void MainWindow::build_docks() {
     opacity_slider_->setValue(100);
     blend_row->addWidget(blend_combo_);
     blend_row->addWidget(opacity_slider_);
+    opacity_value_=new QLabel("100%");
+    blend_row->addWidget(opacity_value_);
+    layer_filter_=new QLineEdit;
+    layer_filter_->setClearButtonEnabled(true);
+    layer_filter_->setPlaceholderText("Find layers by name or type");
+    layer_filter_->setAccessibleName("Filter layers");
+    ll->addWidget(layer_filter_);
+    connect(layer_filter_,&QLineEdit::textChanged,this,[this]{filter_layers();});
     ll->addLayout(blend_row);
 
     layers_list_ = new QListWidget(lw);
+    layers_list_->setToolTip("Tick to show or hide · Double-click text or an effect to edit · F2 to rename");
     ll->addWidget(layers_list_);
+    connect(layers_list_,&QListWidget::itemChanged,this,[this](QListWidgetItem* item){
+        if(syncing_layers_ui_) return;
+        const auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
+        if(!id) return;
+        const bool visible=item->checkState()==Qt::Checked;
+        QTimer::singleShot(0,this,[this,id,visible]{
+            edit_layer(*id,[visible](auto& l){ l.common.visible=visible; },"Layer visibility");
+        });
+    });
+    connect(layers_list_,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
+        auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
+        if(!id)return;
+        const auto* l=doc_.find_layer(*id);
+        if(l&&l->common.kind==doc::LayerKind::Adjustment)effect_dialog(l->adjustment.filter_id,id);
+        else edit_type({},id);
+    });
 
     auto* btn_row = new QHBoxLayout();
-    auto* add_r_btn = new QPushButton("+R", lw);
-    auto* dup_btn = new QPushButton("Dup", lw);
+    auto* add_r_btn = new QPushButton("+", lw);
+    auto* dup_btn = new QPushButton("Duplicate", lw);
     auto* del_btn = new QPushButton("Del", lw);
-    auto* up_btn = new QPushButton("Up", lw);
-    auto* dn_btn = new QPushButton("Dn", lw);
+    auto* up_btn = new QPushButton("↑", lw);
+    auto* dn_btn = new QPushButton("↓", lw);
+    add_r_btn->setToolTip("New paint layer");
+    dup_btn->setToolTip("Duplicate selected layer");
+    del_btn->setToolTip("Delete selected layer");
+    up_btn->setToolTip("Raise layer");
+    dn_btn->setToolTip("Lower layer");
     btn_row->addWidget(add_r_btn);
     btn_row->addWidget(dup_btn);
     btn_row->addWidget(del_btn);
@@ -422,31 +810,27 @@ void MainWindow::build_docks() {
     layers_dock_->setWidget(lw);
     addDockWidget(Qt::RightDockWidgetArea, layers_dock_);
 
-    connect(layers_list_, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (syncing_layers_ui_) return;
-        if (row >= 0 && static_cast<std::size_t>(row) < doc_.root_layer_ids.size()) {
-            const Uuid id = doc_.root_layer_ids[static_cast<std::size_t>(row)];
-            canvas_->set_selected_layer(id);
-            if (const auto* l = doc_.find_layer(id)) {
-                syncing_layers_ui_ = true;
-                blend_combo_->setCurrentIndex(static_cast<int>(l->common.blend_mode));
-                opacity_slider_->setValue(static_cast<int>(std::lround(l->common.opacity * 100.0f)));
-                syncing_layers_ui_ = false;
-            }
+    layers_list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    connect(layers_list_,&QListWidget::itemSelectionChanged,this,[this]{
+        if(syncing_layers_ui_)return;
+        std::vector<Uuid> ids;
+        for(auto* item:layers_list_->selectedItems()){
+            const auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
+            if(id)ids.push_back(*id);
         }
+        canvas_->select_objects(ids);
+        sync_selection();
+        update_context();
     });
     connect(blend_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (syncing_layers_ui_) return;
         if (const auto sid = canvas_->selected_layer()) {
-            if (auto* l = doc_.find_layer(*sid)) {
-                l->common.blend_mode = static_cast<doc::BlendMode>(std::clamp(idx, 0, 3));
-                ++doc_.revision;
-                canvas_->update();
-            }
+            edit_layer(*sid,[idx](auto& l){l.common.blend_mode=static_cast<doc::BlendMode>(std::clamp(idx,0,3));},"Blend mode");
         }
     });
     connect(opacity_slider_, &QSlider::valueChanged, this, [this](int val) {
         if (syncing_layers_ui_) return;
+        opacity_value_->setText(QString::number(val)+"%");
         if (const auto sid = canvas_->selected_layer()) {
             (void)dispatcher_.dispatch(
                 doc_, std::make_unique<cmd::SetLayerOpacityCommand>(
@@ -458,33 +842,43 @@ void MainWindow::build_docks() {
         doc::Layer l;
         l.common.name = "Raster Layer";
         l.common.kind = doc::LayerKind::Raster;
-        l.raster.tiles.fill_rect(30, 30, 120, 80, doc::Rgba8{40, 140, 225, 255});
+
         canvas_->set_selected_layer(l.common.id);
         (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(l)));
         refresh_panels();
         canvas_->update();
     });
     connect(dup_btn, &QPushButton::clicked, this, [this] {
-        if (const auto sid = canvas_->selected_layer()) {
-            if (const auto* src = doc_.find_layer(*sid)) {
-                doc::Layer copy = src->snapshot();
-                copy.common.id = generate_uuid_v4();
-                copy.common.name += " Copy";
-                canvas_->set_selected_layer(copy.common.id);
-                (void)dispatcher_.dispatch(
-                    doc_, std::make_unique<cmd::AddLayerCommand>(std::move(copy)));
-                refresh_panels();
-                canvas_->update();
+        std::vector<std::unique_ptr<cmd::ICommand>> steps;
+        std::vector<Uuid> ids;
+        for(auto id:canvas_->objects()){
+            auto copy=doc_.layers.at(id).snapshot();
+            if(copy.common.kind==doc::LayerKind::Group||copy.common.clipping_base_id){
+                statusBar()->showMessage("Ungroup or release clipping before copying",5000);return;
             }
+            copy.common.id=generate_uuid_v4();
+            copy.common.name+=" Copy";
+            ids.push_back(copy.common.id);
+            steps.push_back(std::make_unique<cmd::AddLayerCommand>(std::move(copy)));
         }
+        if(!steps.empty()&&dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Duplicate layers",std::move(steps))))
+            canvas_->select_objects(ids);
+        refresh_panels();
     });
     connect(del_btn, &QPushButton::clicked, this, [this] {
-        if (const auto sid = canvas_->selected_layer()) {
-            (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::RemoveLayerCommand>(*sid));
-            canvas_->set_selected_layer(std::nullopt);
-            refresh_panels();
-            canvas_->update();
+        std::vector<std::unique_ptr<cmd::ICommand>> steps;
+        for(auto id:canvas_->objects()){
+            if(doc_.layers.at(id).common.kind==doc::LayerKind::Group){
+                statusBar()->showMessage("Ungroup before deleting the layers",5000);return;
+            }
+            for(const auto& [key,l]:doc_.layers)if(l.common.clipping_base_id==id){
+                statusBar()->showMessage("Release clipping before deleting its base",5000);return;
+            }
+            steps.push_back(std::make_unique<cmd::RemoveLayerCommand>(id));
         }
+        if(!steps.empty()&&dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Delete layers",std::move(steps))))
+            canvas_->set_selected_layer(std::nullopt);
+        refresh_panels();canvas_->update();
     });
     connect(up_btn, &QPushButton::clicked, this, [this] {
         if (const auto sid = canvas_->selected_layer()) {
@@ -517,37 +911,12 @@ void MainWindow::build_docks() {
         }
     });
 
-    // 4. Adjustments Dock (1-click non-destructive layers)
+    connect(opacity_slider_,&QSlider::sliderReleased,this,&MainWindow::refresh_panels);
+    // Editable adjustments
     adjustments_dock_ = new QDockWidget("Adjustments", this);
     auto* adj_w = new QWidget(adjustments_dock_);
     auto* adj_l = new QVBoxLayout(adj_w);
-    auto add_adj_btn = [&](const char* label, const char* filter_id, JsonValue params) {
-        auto* b = new QPushButton(label, adj_w);
-        adj_l->addWidget(b);
-        connect(b, &QPushButton::clicked, this, [this, label, filter_id, params] {
-            doc::Layer al;
-            al.common.name = label;
-            al.common.kind = doc::LayerKind::Adjustment;
-            al.adjustment.filter_id = filter_id;
-            al.adjustment.parameters = params;
-            canvas_->set_selected_layer(al.common.id);
-            (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(al)));
-            refresh_panels();
-            canvas_->update();
-        });
-    };
-    JsonValue bc = JsonValue::make_object();
-    bc["brightness"] = 0.08;
-    bc["contrast"] = 0.15;
-    add_adj_btn("Brightness / Contrast", "brightness_contrast", bc);
-    JsonValue ex = JsonValue::make_object();
-    ex["stops"] = 0.35;
-    add_adj_btn("Exposure (+0.35 EV)", "exposure", ex);
-    JsonValue hs = JsonValue::make_object();
-    hs["saturation"] = 0.25;
-    add_adj_btn("Hue / Saturation", "hue_saturation", hs);
-    add_adj_btn("Levels", "levels", JsonValue::make_object());
-    add_adj_btn("Invert", "invert", JsonValue::make_object());
+    build_effects(adj_l);
     adj_l->addStretch();
     adjustments_dock_->setWidget(adj_w);
     addDockWidget(Qt::RightDockWidgetArea, adjustments_dock_);
@@ -563,6 +932,7 @@ void MainWindow::build_docks() {
     for (const auto& pr : compositor::DevelopPipeline::presets()) {
         dev_preset_combo->addItem(QString::fromStdString(pr.name), QString::fromStdString(pr.id));
     }
+    dev_preset_combo->setObjectName("developPreset");
     dev_l->addWidget(dev_preset_combo);
     connect(dev_preset_combo, &QComboBox::currentIndexChanged, this, [this, dev_preset_combo] {
         apply_develop_preset(dev_preset_combo->currentData().toString().toStdString());
@@ -582,6 +952,9 @@ void MainWindow::build_docks() {
         connect(sl, &QSlider::valueChanged, this, [this, target, scale](int v) {
             *target = static_cast<double>(v) * scale;
             canvas_->set_live_develop(develop_settings_);
+    develop_dock_->setWindowTitle(develop_settings_.is_identity()?"Develop Studio":"Develop · Unapplied preview");
+    if(auto* button=develop_dock_->findChild<QPushButton*>("applyGrade"))
+        button->setEnabled(!develop_settings_.is_identity());
         });
         form->addRow(label, sl);
     };
@@ -604,25 +977,23 @@ void MainWindow::build_docks() {
     auto* dev_commit = new QPushButton("Commit Develop Layer", dev_w);
     dev_btns->addWidget(dev_reset);
     dev_btns->addWidget(dev_commit);
-    dev_l->addLayout(dev_btns);
+    auto* shelf=new QWidget;
+    auto* stack=new QVBoxLayout(shelf);
+    stack->setContentsMargins(5,4,5,4);
+    dev_commit->setText("Apply grade");
+    dev_commit->setToolTip("Create an editable adjustment layer");
+    dev_commit->setObjectName("applyGrade");
+    dev_commit->setEnabled(false);
+    dev_commit->setStyleSheet("QPushButton:enabled {background:#5940cb;color:white;}");
+    stack->addLayout(dev_btns);
+    stack->addWidget(dev_scroll,1);
     dev_l->addStretch();
     dev_scroll->setWidget(dev_w);
-    develop_dock_->setWidget(dev_scroll);
+    develop_dock_->setWidget(shelf);
     addDockWidget(Qt::RightDockWidgetArea, develop_dock_);
 
     connect(dev_reset, &QPushButton::clicked, this, [this] { apply_develop_preset("neutral"); });
-    connect(dev_commit, &QPushButton::clicked, this, [this] {
-        if (develop_settings_.is_identity()) return;
-        doc::Layer al;
-        al.common.name = "Develop Grade";
-        al.common.kind = doc::LayerKind::Adjustment;
-        al.adjustment.filter_id = "develop";
-        al.adjustment.parameters = develop_settings_.to_json();
-        (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(al)));
-        apply_develop_preset("neutral");
-        refresh_panels();
-        canvas_->update();
-    });
+    connect(dev_commit,&QPushButton::clicked,this,[this]{commit_develop();});
 
     // 6. Illustrator-class Vector & Pathfinder Dock
     vector_dock_ = new QDockWidget("Vector & Pathfinder", this);
@@ -630,22 +1001,32 @@ void MainWindow::build_docks() {
     auto* vl = new QVBoxLayout(vw);
 
     auto* shape_combo = new QComboBox(vw);
-    shape_combo->addItems({"Rectangle", "Rounded Rect", "Ellipse", "Polygon (6)", "Star (5)"});
+    shape_combo->setObjectName("shapePreset");
+    shape_combo->addItems({"Rectangle", "Rounded Rect", "Ellipse", "Polygon", "Star"});
     connect(shape_combo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         canvas_->set_shape_kind(static_cast<ShapeToolKind>(std::clamp(idx, 0, 4)));
     });
     vl->addWidget(shape_combo);
+    auto* vertices=new QSpinBox;
+    vertices->setObjectName("shapeVertices");
+    vertices->setRange(3,100);vertices->setValue(5);vertices->setPrefix("Points  ");
+    vertices->setEnabled(false);
+    connect(shape_combo,&QComboBox::currentIndexChanged,vertices,[vertices](int i){vertices->setEnabled(i>=3);});
+    connect(vertices,&QSpinBox::valueChanged,canvas_,&CanvasViewportWidget::set_vertices);
+    vl->addWidget(vertices);
 
     auto* style_row = new QHBoxLayout();
     auto* fill_btn = new QPushButton("Fill", vw);
     auto* stroke_btn = new QPushButton("Stroke", vw);
+    stroke_btn->setObjectName("strokeColour");
     auto* sw_spin = new QDoubleSpinBox(vw);
+    sw_spin->setObjectName("outlineWidth");
     sw_spin->setRange(0.0, 64.0);
     sw_spin->setValue(2.0);
     sw_spin->setSuffix(" px");
     connect(fill_btn, &QPushButton::clicked, this, [this] {
         const QColor c = QColorDialog::getColor(QColor(61, 133, 240), this, "Shape Fill");
-        if (c.isValid()) canvas_->set_shape_fill_color(to_omega_color(c));
+        if (c.isValid()) choose_ink(c);
     });
     connect(stroke_btn, &QPushButton::clicked, this, [this] {
         const QColor c = QColorDialog::getColor(QColor(26, 30, 40), this, "Shape Stroke");
@@ -658,7 +1039,7 @@ void MainWindow::build_docks() {
     style_row->addWidget(sw_spin);
     vl->addLayout(style_row);
 
-    auto* pf_box = new QGroupBox("Pathfinder (top 2 vector layers)", vw);
+    auto* pf_box = new QGroupBox("Pathfinder · 2–32 objects", vw);
     auto* pf_l = new QVBoxLayout(pf_box);
     auto add_pf_btn = [&](const char* label, int op_kind) {
         auto* b = new QPushButton(label, pf_box);
@@ -669,7 +1050,7 @@ void MainWindow::build_docks() {
     add_pf_btn("Intersect", 1);
     add_pf_btn("Subtract Front", 2);
     add_pf_btn("Exclude", 3);
-    add_pf_btn("Offset Path (+4 px)", 4);
+    add_pf_btn("Offset and warp…", 4);
     vl->addWidget(pf_box);
 
     auto* align_box = new QGroupBox("Align & Distribute", vw);
@@ -678,7 +1059,7 @@ void MainWindow::build_docks() {
         auto* b = new QPushButton(label, align_box);
         align_l->addWidget(b);
         connect(b, &QPushButton::clicked, this, [this, edge] {
-            (void)tools::align_layers(doc_, dispatcher_, doc_.root_layer_ids, edge);
+            (void)tools::align_layers(doc_, dispatcher_, canvas_->objects(), edge);
             refresh_panels();
             canvas_->update();
         });
@@ -688,7 +1069,7 @@ void MainWindow::build_docks() {
     add_align("Align Top", tools::AlignEdge::Top);
     auto* dist_h = new QPushButton("Distribute Horizontal", align_box);
     connect(dist_h, &QPushButton::clicked, this, [this] {
-        (void)tools::distribute_layers(doc_, dispatcher_, doc_.root_layer_ids,
+        (void)tools::distribute_layers(doc_, dispatcher_, canvas_->objects(),
                                        tools::DistributeAxis::Horizontal);
         refresh_panels();
         canvas_->update();
@@ -734,10 +1115,7 @@ void MainWindow::build_docks() {
 
     // 8. Properties & History
     props_dock_ = new QDockWidget("Properties", this);
-    properties_label_ = new QLabel(props_dock_);
-    properties_label_->setMargin(8);
-    properties_label_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    props_dock_->setWidget(properties_label_);
+    build_inspector();
     addDockWidget(Qt::RightDockWidgetArea, props_dock_);
 
     history_dock_ = new QDockWidget("History", this);
@@ -768,141 +1146,58 @@ void MainWindow::build_docks() {
     auto selected_profile = [profile_combo]() {
         return color::ColorManager::profile_from_name(profile_combo->currentText().toStdString());
     };
-    connect(assign_btn, &QPushButton::clicked, this, [this, selected_profile] {
-        (void)color::ColorManager::assign_profile(doc_, selected_profile());
+    profile_combo->setObjectName("documentProfile");
+    profile_combo->setCurrentText(QString::fromStdString(doc_.icc_profile_name));
+    auto changeProfile=[this,selected_profile](bool convert){
+        const auto target=selected_profile();
+        if(!resolve_develop())return;
+        finish_typing();
+        auto next=doc_.snapshot();
+        if(convert){
+            if(color::ColorManager::profile_from_name(doc_.icc_profile_name)==target)return;
+            QProgressDialog progress("Converting colour on a working copy…","Cancel",0,0,this);
+            progress.setWindowModality(Qt::ApplicationModal);
+            progress.setMinimumDuration(0);
+            std::atomic_bool cancelled=false;
+            connect(&progress,&QProgressDialog::canceled,this,[&]{cancelled=true;});
+            try{
+                auto work=std::async(std::launch::async,[&]{
+                    return color::ColorManager::convert_profile(next,target,
+                        color::RenderingIntent::RelativeColorimetric,[&]{return cancelled.load();});
+                });
+                QTimer poll;
+                connect(&poll,&QTimer::timeout,&progress,[&]{
+                    if(work.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)progress.accept();
+                });
+                if(work.wait_for(std::chrono::milliseconds(60))!=std::future_status::ready){
+                    poll.start(30);
+                    if(progress.exec()!=QDialog::Accepted)cancelled=true;
+                    poll.stop();
+                }
+                auto result=work.get();
+                if(cancelled)return;
+                if(!result){QMessageBox::warning(this,"Colour",QString::fromStdString(result.error().message));return;}
+            }catch(const std::exception&){
+                QMessageBox::warning(this,"Colour","Conversion failed. The original is unchanged.");return;
+            }
+        }else{
+            if(!color::ColorManager::assign_profile(next,target))return;
+            next.layers.clear();
+        }
+        auto result=dispatcher_.dispatch(doc_,std::make_unique<ProfileEdit>(std::move(next),convert),false);
+        if(!result)QMessageBox::warning(this,"Colour",QString::fromStdString(result.error().message));
         refresh_panels();
         canvas_->update();
-    });
-    connect(convert_btn, &QPushButton::clicked, this, [this, selected_profile] {
-        (void)color::ColorManager::convert_profile(doc_, selected_profile());
-        refresh_panels();
-        canvas_->update();
-    });
+    };
+    connect(assign_btn,&QPushButton::clicked,this,[changeProfile]{changeProfile(false);});
+    connect(convert_btn,&QPushButton::clicked,this,[changeProfile]{changeProfile(true);});
     connect(soft_proof_cb, &QCheckBox::toggled, this,
             [this](bool on) { canvas_->set_soft_proof(on); });
     connect(gamut_cb, &QCheckBox::toggled, this,
             [this](bool on) { canvas_->set_gamut_warning(on); });
 
-    // 10. Typography Docks (Character / Paragraph)
-    char_dock_ = new QDockWidget("Character", this);
-    auto* char_widget = new QWidget(char_dock_);
-    auto* char_layout = new QVBoxLayout(char_widget);
-    auto* font_size_spin = new QDoubleSpinBox(char_widget);
-    font_size_spin->setRange(4.0, 512.0);
-    font_size_spin->setValue(36.0);
-    font_size_spin->setSuffix(" px");
-    auto* tracking_spin = new QDoubleSpinBox(char_widget);
-    tracking_spin->setRange(-0.5, 2.0);
-    tracking_spin->setSingleStep(0.05);
-    tracking_spin->setSuffix(" em");
-    auto* leading_spin = new QDoubleSpinBox(char_widget);
-    leading_spin->setRange(0.8, 3.0);
-    leading_spin->setValue(1.25);
-    leading_spin->setSingleStep(0.05);
-    auto* save_style_btn = new QPushButton("Save Text Style...", char_widget);
-    auto* outline_btn = new QPushButton("Convert Top Text to Outlines", char_widget);
-    char_layout->addWidget(font_size_spin);
-    char_layout->addWidget(tracking_spin);
-    char_layout->addWidget(leading_spin);
-    char_layout->addWidget(save_style_btn);
-    char_layout->addWidget(outline_btn);
-    char_layout->addStretch();
-    char_dock_->setWidget(char_widget);
-    addDockWidget(Qt::RightDockWidgetArea, char_dock_);
-
-    para_dock_ = new QDockWidget("Paragraph", this);
-    auto* para_widget = new QWidget(para_dock_);
-    auto* para_layout = new QVBoxLayout(para_widget);
-    auto* align_combo = new QComboBox(para_widget);
-    align_combo->addItems({"Left", "Center", "Right", "Justify"});
-    auto* col_spin = new QSpinBox(para_widget);
-    col_spin->setRange(1, 6);
-    col_spin->setValue(1);
-    auto* gap_spin = new QDoubleSpinBox(para_widget);
-    gap_spin->setRange(0.0, 200.0);
-    gap_spin->setValue(16.0);
-    gap_spin->setSuffix(" px");
-    para_layout->addWidget(align_combo);
-    para_layout->addWidget(col_spin);
-    para_layout->addWidget(gap_spin);
-    para_layout->addStretch();
-    para_dock_->setWidget(para_widget);
-    addDockWidget(Qt::RightDockWidgetArea, para_dock_);
-
-    connect(save_style_btn, &QPushButton::clicked, this,
-            [this, font_size_spin, tracking_spin, leading_spin, align_combo, col_spin, gap_spin] {
-                bool ok = false;
-                const QString name = QInputDialog::getText(this, "Save Text Style", "Style name:",
-                                                           QLineEdit::Normal, "Body", &ok);
-                if (!ok || name.isEmpty()) return;
-                typo::TextStylePreset preset;
-                preset.name = name.toStdString();
-                preset.character.font_size_px = font_size_spin->value();
-                preset.character.tracking_em = tracking_spin->value();
-                preset.character.leading_multiplier = leading_spin->value();
-                preset.paragraph.align = static_cast<doc::TextAlign>(align_combo->currentIndex());
-                preset.paragraph.column_count = col_spin->value();
-                preset.paragraph.column_gap_px = gap_spin->value();
-                (void)settings_.save_text_style(preset.name, preset.to_json().dump(2));
-            });
-
-    connect(outline_btn, &QPushButton::clicked, this, [this] {
-        for (auto it = doc_.root_layer_ids.rbegin(); it != doc_.root_layer_ids.rend(); ++it) {
-            const auto* l = doc_.find_layer(*it);
-            if (l && l->common.kind == doc::LayerKind::Text) {
-                typo::TextShaper shaper;
-                const auto fb = typo::FontFallbackChain::system_default();
-                auto res = typo::TextLayoutEngine::convert_text_layer_to_outlines(
-                    doc_, dispatcher_, *it, shaper, fb, true);
-                if (res) {
-                    refresh_panels();
-                    canvas_->update();
-                }
-                return;
-            }
-        }
-    });
-
-    // 11. Preflight Dock
-    preflight_dock_ = new QDockWidget("Preflight", this);
-    auto* preflight_widget = new QWidget(preflight_dock_);
-    auto* preflight_layout = new QVBoxLayout(preflight_widget);
-    auto* pf_preset_combo = new QComboBox(preflight_widget);
-    for (const auto& preset : prepress::PrintPresetCatalog::all_presets()) {
-        pf_preset_combo->addItem(QString::fromStdString(preset.name),
-                                 QString::fromStdString(preset.id));
-    }
-    auto* pf_run_btn = new QPushButton("Run Preflight", preflight_widget);
-    auto* pf_findings = new QListWidget(preflight_widget);
-    preflight_layout->addWidget(pf_preset_combo);
-    preflight_layout->addWidget(pf_run_btn);
-    preflight_layout->addWidget(pf_findings);
-    preflight_dock_->setWidget(preflight_widget);
-    addDockWidget(Qt::RightDockWidgetArea, preflight_dock_);
-
-    connect(pf_run_btn, &QPushButton::clicked, this, [this, pf_preset_combo, pf_findings] {
-        pf_findings->clear();
-        prepress::PreflightConfig cfg;
-        const std::string pid = pf_preset_combo->currentData().toString().toStdString();
-        if (auto preset = prepress::PrintPresetCatalog::find_by_id(pid)) {
-            cfg.min_effective_dpi = preset->min_effective_dpi;
-            cfg.warn_effective_dpi = preset->dpi;
-            cfg.required_bleed = preset->bleed;
-            cfg.required_safe = preset->safe;
-            cfg.require_cmyk_or_print_profile =
-                (preset->target_profile == color::ColorProfileId::CmykFogra39 ||
-                 preset->target_profile == color::ColorProfileId::CmykSwopV2);
-        }
-        const auto rep = prepress::PreflightEngine::run(doc_, cfg);
-        for (const auto& f : rep.findings) {
-            const QString sev =
-                QString::fromStdString(std::string(prepress::PreflightEngine::severity_name(f.severity)))
-                    .toUpper();
-            pf_findings->addItem(QString("[%1] %2: %3")
-                                     .arg(sev, QString::fromStdString(f.code),
-                                          QString::fromStdString(f.message)));
-        }
-    });
+    build_type_panels();
+    build_preflight_panel();
 
     // Cleanly stack/tabify docks so workspace stays uncluttered
     tabifyDockWidget(histogram_dock_, nav_dock_);
@@ -918,16 +1213,19 @@ void MainWindow::build_docks() {
 }
 
 void MainWindow::build_command_palette() {
-    commands_.clear();
     commands_.push_back({"Switch to Photo Persona", "Persona", [this] { switch_persona(StudioPersona::Photo); }});
-    commands_.push_back({"Switch to Develop Persona (Lightroom)", "Persona", [this] { switch_persona(StudioPersona::Develop); }});
-    commands_.push_back({"Switch to Vector Persona (Illustrator)", "Persona", [this] { switch_persona(StudioPersona::Vector); }});
+    commands_.push_back({"Switch to Develop", "Persona", [this] { switch_persona(StudioPersona::Develop); }});
+    commands_.push_back({"Switch to Vector", "Persona", [this] { switch_persona(StudioPersona::Vector); }});
     commands_.push_back({"Switch to Prepress Persona", "Persona", [this] { switch_persona(StudioPersona::Prepress); }});
-    commands_.push_back({"Brush Tool (B)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::Brush); }});
-    commands_.push_back({"Clone Stamp (S)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::CloneStamp); }});
-    commands_.push_back({"Healing Brush (J)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::Heal); }});
-    commands_.push_back({"Pen Tool (P)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::Pen); }});
-    commands_.push_back({"Node Edit Tool (A)", "Tool", [this] { canvas_->set_active_tool(ActiveTool::NodeEdit); }});
+    commands_.push_back({"New blank document", "File", [this]{new_project_dialog();}});
+    commands_.push_back({"Place image","File",[this]{findChild<QAction*>("placeImage")->trigger();}});
+    commands_.push_back({"Open project or book", "File", [this]{on_open_ogd();}});
+    commands_.push_back({"Save project", "File", [this]{on_save_ogd();}});
+    commands_.push_back({"Fit page", "View", [this]{canvas_->fit_page();}});
+    commands_.push_back({"Loktak", "Starter", [this]{start_art(0);}});
+    commands_.push_back({"Frequency", "Starter", [this]{start_art(1);}});
+    for(auto* action:findChild<QToolBar*>("Tools")->actions())
+        if(action->isCheckable()) commands_.push_back({action->toolTip(),"Tool",[action]{action->trigger();}});
     commands_.push_back({"Pathfinder: Unite", "Vector", [this] { run_pathfinder(0); }});
     commands_.push_back({"Pathfinder: Intersect", "Vector", [this] { run_pathfinder(1); }});
     commands_.push_back({"Pathfinder: Subtract", "Vector", [this] { run_pathfinder(2); }});
@@ -940,7 +1238,9 @@ void MainWindow::build_command_palette() {
                                  apply_develop_preset(pid);
                              }});
     }
+    commands_.push_back({"Export PDF for sharing","Export",[this]{on_export("share");}});
     commands_.push_back({"Export PNG", "Export", [this] { on_export("png"); }});
+    commands_.push_back({"Export transparent PNG","Export",[this]{on_export("alpha");}});
     commands_.push_back({"Export JPEG", "Export", [this] { on_export("jpg"); }});
     commands_.push_back({"Export WebP", "Export", [this] { on_export("webp"); }});
     commands_.push_back({"Export PDF/X-4", "Export", [this] { on_export("pdf"); }});
@@ -948,14 +1248,78 @@ void MainWindow::build_command_palette() {
 }
 
 void MainWindow::open_command_palette() {
-    CommandPaletteDialog dlg(commands_, this);
+    auto entries=commands_;
+    for(auto* tool:findChild<QToolBar*>("Tools")->actions()){
+        if(!tool->isCheckable())continue;
+        for(auto& entry:entries)if(entry.category=="Tool"&&entry.label==tool->toolTip()){
+            entry.action=[this,tool]{
+                canvas_->set_active_tool(ActiveTool(tool->data().toInt()));
+                tool->setChecked(true);
+                update_context();
+                canvas_->setFocus();
+            };
+        }
+    }
+    for(auto* category:menuBar()->actions()){
+        if(!category->menu())continue;
+        for(auto* action:category->menu()->actions()){
+            if(action->isSeparator()||action->menu()||!action->isVisible())continue;
+            auto name=action->text().remove('&').remove("...").remove("…");
+            if(name.isEmpty()||name.contains("Command Palette")||
+               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label.section(" · ",0,0)==name;}))continue;
+            entries.push_back({name,category->text().remove('&'),[action,this]{
+                if(action->isEnabled())action->trigger();
+                else statusBar()->showMessage("Select compatible artwork first.",4500);
+            }});
+        }
+    }
+    CommandPaletteDialog dlg(std::move(entries), this);
     dlg.exec();
+}
+
+bool MainWindow::commit_develop(){
+    if(develop_settings_.is_identity())return true;
+    doc::Layer layer;
+    layer.common.name="Develop Grade";
+    layer.common.kind=doc::LayerKind::Adjustment;
+    layer.adjustment.filter_id="develop";
+    layer.adjustment.parameters=develop_settings_.to_json();
+    if(!dispatcher_.dispatch(doc_,std::make_unique<cmd::AddLayerCommand>(std::move(layer)))){
+        QMessageBox::warning(this,"Develop","Could not apply the grade. Your preview is still available.");
+        return false;
+    }
+    apply_develop_preset("neutral");
+    refresh_panels();canvas_->update();
+    return true;
+}
+
+bool MainWindow::resolve_develop(){
+    if(develop_settings_.is_identity())return true;
+    QMessageBox prompt(QMessageBox::Question,"Unapplied Develop preview",
+        "Apply the preview to "+windowTitle().section("   —   ",0,0)+" as an editable layer?",
+        QMessageBox::Cancel,this);
+    auto* apply=prompt.addButton("Apply grade",QMessageBox::AcceptRole);
+    auto* discard=prompt.addButton("Discard preview",QMessageBox::DestructiveRole);
+    prompt.setDefaultButton(apply);
+    prompt.exec();
+    if(prompt.clickedButton()==apply)return commit_develop();
+    if(prompt.clickedButton()!=discard)return false;
+    apply_develop_preset("neutral");
+    return true;
 }
 
 void MainWindow::apply_develop_preset(const std::string& preset_id) {
     auto found = compositor::DevelopPipeline::find_preset(preset_id);
     if (!found) return;
     develop_settings_ = found->settings;
+    if(auto* presets=findChild<QComboBox*>("developPreset")){
+        QSignalBlocker block(presets);
+        presets->setCurrentIndex(presets->findData(QString::fromStdString(preset_id)));
+    }
+    sync_develop_controls();
+}
+
+void MainWindow::sync_develop_controls() {
     const double vals[12] = {
         develop_settings_.temperature, develop_settings_.tint,
         develop_settings_.exposure_ev * 10.0, develop_settings_.contrast,
@@ -972,86 +1336,172 @@ void MainWindow::apply_develop_preset(const std::string& preset_id) {
         }
     }
     canvas_->set_live_develop(develop_settings_);
+    develop_dock_->setWindowTitle(develop_settings_.is_identity()?"Develop Studio":"Develop · Unapplied preview");
+    if(auto* button=develop_dock_->findChild<QPushButton*>("applyGrade"))
+        button->setEnabled(!develop_settings_.is_identity());
 }
 
 void MainWindow::run_pathfinder(int op_kind) {
-    std::vector<Uuid> vec_ids;
-    for (auto it = doc_.root_layer_ids.rbegin();
-         it != doc_.root_layer_ids.rend() && vec_ids.size() < 2; ++it) {
-        if (const auto* l = doc_.find_layer(*it);
-            l && (l->common.kind == doc::LayerKind::Vector ||
-                  l->common.kind == doc::LayerKind::Shape) &&
-            !l->vector.paths.empty()) {
-            vec_ids.push_back(*it);
+    const auto chosen=canvas_->objects();
+    if(op_kind==4){vector_lab();return;}
+    auto fail=[&](QString text){statusBar()->showMessage(text,6000);};
+    if(chosen.size()<2||chosen.size()>32){fail("Shift-click 2 to 32 vector layers. Subtract cuts the bottom layer.");return;}
+    size_t count=0,segments=0;
+    QPainterPath result;
+    for(auto id:doc_.root_layer_ids){
+        if(std::find(chosen.begin(),chosen.end(),id)==chosen.end())continue;
+        const auto& layer=doc_.layers.at(id);
+        if(layer.vector.paths.empty()||!layer.common.visible||layer.raster_mask||layer.vector_mask||layer.common.clipping_base_id){
+            fail("Select visible, unmasked vector layers at the top level.");return;
         }
+        const auto& t=layer.common.transform;
+        QTransform transform(t.a,t.b,t.c,t.d,t.tx,t.ty);
+        QPainterPath shape;
+        for(const auto& path:layer.vector.paths){
+            segments+=path.segments.size();
+            if(segments>5000){fail("Simplify the selection to 5,000 segments first.");return;}
+            auto outline=curve(path);
+            if(!path.fill&&path.stroke){
+                QPainterPathStroker stroker;stroker.setWidth(path.stroke->width);
+                stroker.setCapStyle(Qt::RoundCap);stroker.setJoinStyle(Qt::RoundJoin);
+                outline=stroker.createStroke(outline);
+            }
+            shape=shape.united(transform.map(outline));
+        }
+        if(!count||op_kind==0)result=result.united(shape);
+        else if(op_kind==1)result=result.intersected(shape);
+        else if(op_kind==2)result=result.subtracted(shape);
+        else result=result.united(shape).subtracted(result.intersected(shape));
+        ++count;
     }
-    if (vec_ids.empty()) return;
-
-    doc::VectorPath result;
-    std::string label = "Pathfinder";
-    if (op_kind == 4) {
-        const auto* a = doc_.find_layer(vec_ids[0]);
-        result = tools::offset_path_native(a->vector.paths.front(), 4.0);
-        label = "Offset Path";
-    } else if (vec_ids.size() >= 2) {
-        const auto* top = doc_.find_layer(vec_ids[0]);
-        const auto* bot = doc_.find_layer(vec_ids[1]);
-        tools::BooleanOp bop = tools::BooleanOp::Union;
-        if (op_kind == 1) bop = tools::BooleanOp::Intersection;
-        else if (op_kind == 2) bop = tools::BooleanOp::Difference;
-        else if (op_kind == 3) bop = tools::BooleanOp::Exclusion;
-        result = tools::boolean_op_native(bot->vector.paths.front(), top->vector.paths.front(), bop);
-    } else {
-        return;
-    }
-
-    doc::Layer out_layer;
-    out_layer.common.name = label;
-    out_layer.common.kind = doc::LayerKind::Vector;
-    out_layer.vector.paths.push_back(std::move(result));
-    canvas_->set_selected_layer(out_layer.common.id);
-    (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(out_layer)));
-    refresh_panels();
-    canvas_->update();
+    if(count!=chosen.size()){fail("Ungroup nested objects before combining them.");return;}
+    if(result.isEmpty()||result.boundingRect().isEmpty()){fail("The operation produced no area. Originals are unchanged.");return;}
+    auto path=vector_path(result);
+    path.fill=doc::FillStyle{paint(ink_),result.fillRule()==Qt::OddEvenFill?doc::FillRule::EvenOdd:doc::FillRule::NonZero};
+    doc::Layer layer;
+    layer.common.name=std::array{"Union","Intersection","Difference","Exclusion"}.at(size_t(op_kind));
+    layer.common.kind=doc::LayerKind::Vector;
+    layer.vector.paths.push_back(std::move(path));
+    insert_layer(std::move(layer));
+    fail("New silhouette added in the current ink. Source layers are preserved.");
 }
 
+void MainWindow::sync_selection() {
+    const QSignalBlocker blockBlend(blend_combo_), blockOpacity(opacity_slider_);
+    const auto id=canvas_->selected_layer();
+    const auto* l=id ? doc_.find_layer(*id) : nullptr;
+    blend_combo_->setEnabled(l);
+    opacity_slider_->setEnabled(l);
+    blend_combo_->setCurrentIndex(l ? int(l->common.blend_mode) : 0);
+    opacity_slider_->setValue(l ? int(std::lround(l->common.opacity*100)) : 100);
+    opacity_value_->setText(QString::number(opacity_slider_->value())+"%");
+}
+
+#include "preflight_panel.inc"
+
 void MainWindow::refresh_panels() {
+    if(auto* profile=findChild<QComboBox*>("documentProfile"))
+        profile->setCurrentText(QString::fromStdString(doc_.icc_profile_name));
+    if(auto id=canvas_->selected_layer();id&&std::find(doc_.root_layer_ids.begin(),doc_.root_layer_ids.end(),*id)==doc_.root_layer_ids.end())
+        canvas_->select_objects(canvas_->objects());
+    const auto title=current_path_.empty() ? QString::fromStdString(doc_.title) :
+        QFileInfo(QString::fromStdU16String(current_path_.u16string())).fileName();
+    if(auto* undo=findChild<QPushButton*>("historyUndo"))undo->setEnabled(undo_.can_undo());
+    if(auto* redo=findChild<QPushButton*>("historyRedo"))redo->setEnabled(undo_.can_redo());
+    const auto shown=title+(saved_revision_==doc_.revision ? "" : "  •");
+    project_title_->setText(project_title_->fontMetrics().elidedText(title,Qt::ElideMiddle,145));
+    project_title_->setToolTip(shown);
+    if(auto* save=findChild<QPushButton*>("saveProject")){
+        const bool changed=saved_revision_!=doc_.revision;
+        save->setText(changed?"●  Save":"Save");
+        save->setToolTip(changed?"Unsaved edits · Ctrl+S":current_path_.empty()?"Save your first project · Ctrl+S":"Saved · Ctrl+S");
+    }
+    setWindowTitle(shown+"   —   Omega Graphics Studio");
     syncing_layers_ui_ = true;
     layers_list_->clear();
     int sel_row = -1;
     const auto sid = canvas_->selected_layer();
     for (std::size_t i = 0; i < doc_.root_layer_ids.size(); ++i) {
-        const Uuid& rid = doc_.root_layer_ids[i];
+        const Uuid& rid = doc_.root_layer_ids[doc_.root_layer_ids.size()-1-i];
         if (const auto* l = doc_.find_layer(rid)) {
-            layers_list_->addItem(QString("%1 %2")
-                                      .arg(layer_kind_badge(l->common.kind),
-                                           QString::fromStdString(l->common.name)));
+            auto* item=new QListWidgetItem(QString::fromStdString(l->common.name),layers_list_);
+            item->setData(Qt::UserRole,QString::fromStdString(uuid_to_string(rid)));
+            item->setCheckState(l->common.visible ? Qt::Checked : Qt::Unchecked);
+            auto tip=layer_kind_badge(l->common.kind)+"  "+item->text();
+            if(l->common.extra_metadata.find("omega.photo.v1"))tip+="\nLive colour   Ctrl+Alt+P";
+            if(l->raster_mask)tip+="\nMask studio   Ctrl+Alt+M";
+            item->setToolTip(tip);
+            QPixmap icon(24,24);
+            icon.fill(Qt::transparent);
+            QPainter painter(&icon);
+            painter.setPen(Qt::NoPen);
+            QColor tint("#555e79");
+            if (!l->vector.paths.empty() && l->vector.paths.front().fill) {
+                auto c=l->vector.paths.front().fill->color;
+                tint=QColor::fromRgbF(c.r,c.g,c.b);
+            }
+            painter.setBrush(tint);
+            painter.drawRoundedRect(icon.rect(),4,4);
+            if (l->common.kind!=doc::LayerKind::Vector) {
+                painter.setPen(Qt::white);
+                painter.drawText(icon.rect(),Qt::AlignCenter,layer_kind_badge(l->common.kind).mid(1,1));
+            }
+            painter.end();
+            if(i<60 && !l->vector.paths.empty() && l->vector.paths.size()<1000){
+                Rect2d b{};
+                for(const auto& p:l->vector.paths)b=b.united(tools::compute_path_bounds(p));
+                if(!b.empty()){
+                    const double scale=22/std::max(b.w,b.h);
+                    auto t=Transform2d::translate(-b.x-b.w*.5,-b.y-b.h*.5)
+                        .compose(Transform2d::scale(scale,scale)).compose(Transform2d::translate(12,12));
+                    render::RenderSurface pixels(24,24);
+                    render::QPainterRenderBackend backend;
+                    backend.begin_frame(pixels,{.24f,.26f,.32f,1});
+                    for(const auto& path:l->vector.paths){
+                        auto stroke=path.stroke;
+                        if(stroke)stroke->width=std::max(stroke->width,1/scale);
+                        backend.draw_vector_path(path,path.fill?&*path.fill:nullptr,stroke?&*stroke:nullptr,t,1);
+                    }
+                    backend.end_frame();
+                    icon=QPixmap::fromImage(QImage(pixels.rgba8.data(),24,24,QImage::Format_RGBA8888_Premultiplied));
+                }
+            }else if(i<60 && l->common.kind==doc::LayerKind::Raster){
+                const auto b=l->raster.tiles.compute_bounds();
+                if(!b.empty()){
+                    QImage thumb(24,24,QImage::Format_RGBA8888_Premultiplied);
+                    thumb.fill(Qt::transparent);
+                    double scale=std::max(b.w,b.h)/24;
+                    for(int y=0;y<24;++y)for(int x=0;x<24;++x){
+                        auto c=l->raster.tiles.get_pixel(int(b.x+b.w/2+(x-11.5)*scale),int(b.y+b.h/2+(y-11.5)*scale));
+                        auto* q=thumb.scanLine(y)+x*4;
+                        q[0]=c.r;q[1]=c.g;q[2]=c.b;q[3]=c.a;
+                    }
+                    icon=QPixmap::fromImage(thumb);
+                }
+            }
+            item->setIcon(QIcon(icon));
             if (sid && *sid == rid) {
                 sel_row = static_cast<int>(i);
             }
         }
     }
-    if (sel_row >= 0) {
-        layers_list_->setCurrentRow(sel_row);
+    if(sel_row>=0)layers_list_->setCurrentRow(sel_row,QItemSelectionModel::NoUpdate);
+    const auto ids=canvas_->objects();
+    for(int i=0;i<layers_list_->count();++i){
+        const auto id=doc_.root_layer_ids[doc_.root_layer_ids.size()-1-size_t(i)];
+        layers_list_->item(i)->setSelected(std::find(ids.begin(),ids.end(),id)!=ids.end());
     }
     syncing_layers_ui_ = false;
+    filter_layers();
 
+    sync_selection();
+    update_context();
     history_list_->clear();
     history_list_->addItem(QString("Undo steps: %1 | Redo steps: %2")
                                .arg(undo_.undo_count())
                                .arg(undo_.redo_count()));
 
-    properties_label_->setText(
-        QString("Title: %1\nSize: %2 x %3 px\nDPI: %4 x %5\nArtboards: %6\nGuides: %7\nLayers: %8")
-            .arg(QString::fromStdString(doc_.title))
-            .arg(doc_.pixel_dimensions.width)
-            .arg(doc_.pixel_dimensions.height)
-            .arg(doc_.dpi_x)
-            .arg(doc_.dpi_y)
-            .arg(doc_.artboards.size())
-            .arg(doc_.guides.size())
-            .arg(doc_.root_layer_ids.size()));
-
+    for (const auto& name:undo_.undo_names()) history_list_->addItem(QString::fromStdString(name));
     const char* p_label = (persona_ == StudioPersona::Develop)   ? "Develop"
                           : (persona_ == StudioPersona::Vector)  ? "Vector"
                           : (persona_ == StudioPersona::Prepress) ? "Prepress"
@@ -1066,53 +1516,175 @@ void MainWindow::refresh_panels() {
             .arg(doc_.revision));
 }
 
-void MainWindow::on_new_document() {
+bool MainWindow::confirm_unsaved() {
+    if(!resolve_develop())return false;
+    finish_typing();
+    if (saved_revision_ == doc_.revision) return true;
+    const auto choice = QMessageBox::warning(
+        this, "Unsaved changes", QString("Save changes to “%1”?").arg(current_path_.empty()?QString::fromStdString(doc_.title):QFileInfo(QString::fromStdU16String(current_path_.u16string())).fileName()),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    return choice == QMessageBox::Discard || (choice == QMessageBox::Save && on_save_ogd());
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    finish_typing();
+    if (!confirm_unsaved()) {
+        event->ignore();
+        return;
+    }
     (void)recovery_.end_session_clean(doc_.id);
-    doc_ = doc::Document::create_from_physical("Untitled", {210.0, 297.0, PhysicalUnit::Millimeters},
-                                               150.0, 150.0);
-    active_journal_ = recovery_.journal_for(doc_.id);
-    (void)recovery_.begin_session(doc_);
-    current_path_.clear();
+    event->accept();
+}
+
+void MainWindow::replace_document(doc::Document next, std::filesystem::path path) {
+    if(invalidate_preflight_)invalidate_preflight_();
+    (void)recovery_.end_session_clean(doc_.id);
+    doc_ = std::move(next);
+    current_path_ = std::move(path);
+    remember_file();
+    saved_revision_ = doc_.revision;
+    checkpoint_revision_ = doc_.revision;
+    undo_.reset(doc_.id);
+
+    if (!update_recovery(true)) {
+        QMessageBox::warning(this, "Recovery", "Could not start crash recovery.");
+    }
+    canvas_->reset_document_state();
+    if (!doc_.root_layer_ids.empty()) canvas_->set_selected_layer(doc_.root_layer_ids.back());
+    develop_settings_ = {};
+    sync_develop_controls();
     refresh_panels();
-    canvas_->update();
+}
+
+void MainWindow::on_new_document() {
+    if (!confirm_unsaved()) return;
+    replace_document(doc::Document::create_from_physical(
+        "Untitled", {210.0, 297.0, PhysicalUnit::Millimeters}, 150.0, 150.0), {});
 }
 
 void MainWindow::on_open_ogd() {
-    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega Document (*.ogd)");
-    if (file.isEmpty()) return;
-    auto loaded = formats::load_ogd(file.toStdString());
-    if (!loaded) {
-        QMessageBox::warning(this, "Open Failed", QString::fromStdString(loaded.error().message));
-        return;
-    }
-    (void)recovery_.end_session_clean(doc_.id);
-    doc_ = std::move(loaded.value());
-    current_path_ = file.toStdString();
-    active_journal_ = recovery_.journal_for(doc_.id);
-    (void)recovery_.begin_session(doc_, current_path_);
-    refresh_panels();
-    canvas_->update();
+    const QString file = QFileDialog::getOpenFileName(this, "Open Project", {}, "Omega (*.ogd *.OGD *.ogbook *.OGBOOK);;All files (*)");
+    if(file.isEmpty())return;
+    if(open_any_){open_any_(file);return;}
+    open_project(std::filesystem::path(file.toStdU16String()));
 }
 
-void MainWindow::on_save_ogd() {
-    if (current_path_.empty()) {
-        const QString file =
-            QFileDialog::getSaveFileName(this, "Save Project", {}, "Omega Document (*.ogd)");
-        if (file.isEmpty()) return;
-        current_path_ = file.toStdString();
-    }
-    if (auto r = formats::save_ogd(doc_, current_path_); !r) {
-        QMessageBox::warning(this, "Save Failed", QString::fromStdString(r.error().message));
+void MainWindow::open_project(const std::filesystem::path& path) {
+    if (!launch_ && !confirm_unsaved()) return;
+    auto loaded = formats::load_ogd(path);
+    if (!loaded) {
+        QMessageBox::warning(this, "Open Failed", open_error(QString::fromStdU16String(path.u16string())));
         return;
     }
-    (void)recovery_.checkpoint(doc_);
+    if (launch_) launch_(std::move(loaded.value()),path);
+    else replace_document(std::move(loaded.value()), path);
+}
+
+bool MainWindow::on_save_ogd() {return save_project(false);}
+
+bool MainWindow::save_project(bool asCopy) {
+    if(!resolve_develop())return false;
+    finish_typing();
+    if(!asCopy&&!property("bookGroup").toString().isEmpty()&&current_path_.empty()){
+        QMessageBox choice(QMessageBox::Question,"Save book page","Save the whole book or just this page?",
+                           QMessageBox::Cancel,this);
+        auto* book=choice.addButton("Save book…",QMessageBox::AcceptRole);
+        auto* single=choice.addButton("Save page as…",QMessageBox::ActionRole);
+        choice.exec();
+        if(choice.clickedButton()==book){
+            auto* workspace=window();
+            if(auto* tabs=dynamic_cast<Workspace*>(workspace))tabs->pages_dialog();
+            return saved_revision_==doc_.revision;
+        }
+        if(choice.clickedButton()!=single)return false;
+    }
+    auto path = asCopy?std::filesystem::path{}:current_path_;
+    if (path.empty()) {
+        const QString file =
+            choose_output(this,"Save editable project",{},"ogd");
+        if (file.isEmpty()) return false;
+        path = std::filesystem::path(file.toStdU16String());
+        if(same_file(file,property("projectFile").toString()))path=current_path_;
+    }
+    if (path_busy_ && path_busy_(path)) {
+        QMessageBox::warning(this,"Save project","That file is already open in another tab.");
+        return false;
+    }
+    if (!save_protected(path))return false;
+    saved_revision_ = doc_.revision;
+    refresh_panels();
+    statusBar()->showMessage("Project saved",3000);
+    if (!update_recovery(true)) {
+        statusBar()->showMessage("Project saved, recovery checkpoint failed.", 15000);
+    }
+    return true;
+}
+
+bool MainWindow::check_output_text(bool print){
+    if(!resolve_develop())return false;
+    finish_typing();
+    auto warnings=text_warnings(doc_,print);
+    if(warnings.isEmpty())return true;
+    for(auto& [id,layer]:doc_.layers){
+        if(layer.common.kind!=doc::LayerKind::Text||!layer.common.visible||layer.common.lock_flags)continue;
+        if(!warnings.first().startsWith(QString::fromStdString(layer.common.name)+" — "))continue;
+        prepress::PreflightReport report;
+        prepress::PreflightEngine::check_text(report,doc_,layer.text,layer.common.transform,layer.common.name);
+        bool match=false;
+        for(auto& f:report.findings)if(QString::fromStdString(f.layer_name+" — "+f.message)==warnings.first())match=true;
+        if(!match&&QString::fromStdString(layer.common.name)+" — "+layout_conflict(doc_,id)!=warnings.first())continue;
+        return confirm_text(this,warnings,[this,id](int layout){
+            canvas_->set_selected_layer(id);refresh_panels();canvas_->update();
+            if(layout!=2)edit_type({},id,layout);
+        });
+    }
+    return confirm_text(this,warnings);
 }
 
 void MainWindow::on_export(const std::string& ext) {
-    const QString filter = QString("Export (*.%1)").arg(QString::fromStdString(ext));
-    const QString file = QFileDialog::getSaveFileName(this, "Export Document", {}, filter);
-    if (file.isEmpty()) return;
+    if(!check_output_text(ext=="share"||ext.starts_with("pdf")))return;
+    const bool pdf = ext == "pdf" || ext == "pdfx1a";
     formats::ExportOptions opts;
+    opts.outline_text_in_svg=true;
+    if (pdf) {
+        const auto profile = QFileDialog::getOpenFileName(
+            this, "Select printer CMYK profile", {}, "Printer ICC (*.icc *.icm *.ICC *.ICM)");
+        if (profile.isEmpty()) return;
+        opts.output_profile = std::filesystem::path(profile.toStdU16String());
+        const auto report=prepress::PreflightEngine::run(doc_);
+        QMessageBox review(QMessageBox::Warning,"Print proof",
+            QString("%1 errors, %2 warnings · %3\nBuilt-in RGB profiles convert through sRGB. Verify the final PDF/X independently before printing.")
+                .arg(report.error_count()).arg(report.warning_count()).arg(QFileInfo(profile).fileName()),
+            QMessageBox::Cancel,this);
+        review.setTextFormat(Qt::PlainText);
+        QStringList details;
+        for(const auto& f:report.findings)details<<QString::fromStdString(f.code+" "+f.layer_name+" "+f.message+" "+f.remediation);
+        if(!details.isEmpty())review.setDetailedText(details.join("\n"));
+        auto* proceed=review.addButton("Export proof…",QMessageBox::AcceptRole);
+        review.setDefaultButton(QMessageBox::Cancel);
+        review.exec();
+        if(review.clickedButton()!=proceed)return;
+    }
+    opts.transparent_png=ext=="alpha";
+    const auto extension=opts.transparent_png?"png":(pdf||ext=="share"?"pdf":ext);
+    const QString file=choose_output(this,opts.transparent_png?"Export transparent PNG":"Export a copy",{},QString::fromStdString(extension));
+    if (file.isEmpty()) return;
+    if(ext=="share"){
+        prepress::PdfExportOptions options;
+        options.standard=prepress::PdfStandard::Pdf16;
+        options.bleed=prepress::BleedMargins::uniform(0);
+        options.marks.crop_marks=options.marks.registration_marks=options.marks.page_info=false;
+        auto result=staged_output(this,file,[snapshot=doc_.snapshot(),options](const auto& stage)->Result<void>{
+            auto pdf=prepress::PdfXWriter::export_pdf_bytes(snapshot,options);
+            if(!pdf)return pdf.error();
+            return formats::atomic_write_file(stage,pdf.value().first);
+        },[]{return true;});
+        if(!result){
+            if(result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
+            else QMessageBox::warning(this,"PDF",QString::fromStdString(result.error().message));
+        }else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
+        return;
+    }
     if (ext == "bmp") opts.format = formats::ExportFormat::Bmp;
     else if (ext == "tiff") opts.format = formats::ExportFormat::Tiff;
     else if (ext == "jpg" || ext == "jpeg") opts.format = formats::ExportFormat::Jpeg;
@@ -1122,12 +1694,317 @@ void MainWindow::on_export(const std::string& ext) {
     else if (ext == "pdf") opts.format = formats::ExportFormat::Pdf;
     else if (ext == "pdfx1a") opts.format = formats::ExportFormat::PdfX1a;
     else opts.format = formats::ExportFormat::Png;
-    if (auto r = formats::export_document(doc_, file.toStdString(), opts); !r) {
-        QMessageBox::warning(this, "Export Failed", QString::fromStdString(r.error().message));
-    }
+    auto result=staged_output(this,file,[snapshot=doc_.snapshot(),opts](const auto& stage){
+        return formats::export_document(snapshot,stage,opts);
+    },[]{return true;});
+    if(!result){
+        if(result.error().code==ErrorCode::Cancelled)statusBar()->showMessage("Export cancelled",4000);
+        else QMessageBox::warning(this, "Export Failed", QString::fromStdString(result.error().message));
+    } else statusBar()->showMessage("Exported "+QFileInfo(file).fileName(),5000);
 }
 
-bool MainWindow::run_smoke_test() {
+bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
+    // Adjacent opaque raster tiles must not leak the background at fractional zoom.
+    for (double factor:{.37,.63,1.15}) {
+        render::RenderSurface surface(160,160);
+        render::QPainterRenderBackend backend;
+        backend.begin_frame(surface,{0,0,0,0});
+        auto transform=Transform2d::scale(factor,factor);
+        transform.tx=80.4-256*factor;
+        transform.ty=79.7-256*factor;
+        doc::TileData tile;
+        std::fill(tile.pixels.begin(),tile.pixels.end(),uint8_t(255));
+        for (int y:{0,256}) for (int x:{0,256})
+            backend.draw_raster_tile({tile.pixels.data(),256,256,x,y},transform,1.f,doc::BlendMode::Normal);
+        backend.end_frame();
+        for (const auto byte:surface.rgba8) if (byte!=255) return false;
+    }
+    // Rejected and failed writes must never change the destination.
+    const auto guardPath=sandbox/"staged-output.txt";
+    const auto guardFile=QString::fromStdU16String(guardPath.u16string());
+    auto write=[](const std::filesystem::path& path,QString text)->Result<void>{
+        QFile f(QString::fromStdU16String(path.u16string()));
+        auto bytes=text.toUtf8();
+        if(!f.open(QIODevice::WriteOnly)||f.write(bytes)!=bytes.size())return Error{ErrorCode::IoError,"Write failed"};
+        return {};
+    };
+    if(!write(guardPath,"original"))return false;
+    auto conflict=staged_output(this,guardFile,[&](const auto& stage){return write(stage,"changed");},[]{return false;});
+    if(conflict||conflict.error().code!=ErrorCode::StaleRevision)return false;
+    auto failed=staged_output(this,guardFile,[](const auto&)->Result<void>{
+        return Error{ErrorCode::WorkerFailure,"Simulated failure"};
+    },[]{return true;});
+    QFile originalFile(guardFile);
+    if(failed||!originalFile.open(QIODevice::ReadOnly)||originalFile.readAll()!="original")return false;
+    originalFile.close();
+    start_art(0);
+    {
+        auto copy=doc_.snapshot();
+        auto initial=copy.icc_profile_name;
+        auto next=copy.snapshot();
+        if(!color::ColorManager::assign_profile(next,color::ColorProfileId::DisplayP3))return false;
+        history::UndoStack stack;
+        history::CommandDispatcher commands(stack);
+        CanvasViewportWidget probe(copy,commands);
+        doc::Layer pixels;
+        pixels.common.kind=doc::LayerKind::Raster;
+        const auto id=pixels.common.id;
+        copy.root_layer_ids.push_back(id);
+        copy.layers.emplace(id,std::move(pixels));
+        for(auto layer:copy.root_layer_ids){
+            probe.set_selected_layer(layer);
+            auto& chosen=copy.layers.at(layer);
+            if(chosen.common.kind!=doc::LayerKind::Raster&&probe.find_target_raster_layer())return false;
+        }
+        probe.set_selected_layer(std::nullopt);
+        if(probe.find_target_raster_layer())return false;
+        probe.set_selected_layer(id);
+        if(probe.find_target_raster_layer()!=id)return false;
+        auto& target=copy.layers.at(id).common;
+        target.visible=false;
+        if(probe.find_target_raster_layer())return false;
+        target.visible=true;
+        target.lock_flags=doc::LockPixels;
+        if(probe.find_target_raster_layer())return false;
+        target.lock_flags=0;
+        target.transform.tx=10;
+        if(probe.find_target_raster_layer())return false;
+        copy.root_layer_ids.pop_back();
+        copy.layers.erase(id);
+        auto rev=copy.revision;
+        if(!commands.dispatch(copy,std::make_unique<ProfileEdit>(std::move(next),false),false)||
+           copy.revision==rev||copy.icc_profile_name!="Display P3"||
+           !stack.undo(copy)||copy.icc_profile_name!=initial||!stack.redo(copy)||copy.icc_profile_name!="Display P3")return false;
+    }
+    // Exercise the real Qt pointer and keyboard handlers on a disposable document.
+    {
+        auto copy=doc_.snapshot();
+        history::UndoStack stack;
+        history::CommandDispatcher commands(stack);
+        CanvasViewportWidget probe(copy,commands);
+        probe.set_snap_enabled(false);
+        probe.set_active_tool(ActiveTool::Pen);
+        auto mouse=[&](QEvent::Type type,double x,double y,Qt::KeyboardModifiers mods={}){
+            auto p=probe.canvas_position({x,y});
+            QMouseEvent e(type,p,p,type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton,
+                          type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton,mods);
+            QApplication::sendEvent(&probe,&e);
+        };
+        auto key=[&](int k,Qt::KeyboardModifiers mods={}){
+            QKeyEvent e(QEvent::KeyPress,k,mods);
+            QApplication::sendEvent(&probe,&e);
+        };
+        auto click=[&](double x,double y,Qt::KeyboardModifiers mods={}){
+            mouse(QEvent::MouseButtonPress,x,y,mods);
+            mouse(QEvent::MouseButtonRelease,x,y,mods);
+        };
+        mouse(QEvent::MouseButtonPress,100,100);
+        mouse(QEvent::MouseMove,150,140);
+        mouse(QEvent::MouseButtonRelease,150,140);
+        click(300,100);
+        click(400,300);
+        key(Qt::Key_Backspace);
+        key(Qt::Key_Return);
+        auto id=probe.selected_layer();
+        if(!id || !copy.layers.contains(*id))return false;
+        auto& paths=copy.layers.at(*id).vector.paths;
+        if(paths.size()!=1 || paths[0].fill || !paths[0].stroke || paths[0].segments.size()!=2 ||
+           paths[0].segments[1].cmd!=doc::PathCmd::CubicTo)return false;
+        int commits=0;
+        probe.on_curve=[&](Uuid layer,size_t index,doc::VectorPath path){
+            copy.layers.at(layer).vector.paths.at(index)=std::move(path);
+            ++commits;
+        };
+        probe.set_active_tool(ActiveTool::NodeEdit);
+        click(100,100);
+        click(300,100,Qt::ShiftModifier);
+        key(Qt::Key_Right,Qt::ShiftModifier);
+        auto near=[](double a,double b){return std::abs(a-b)<1.e-6;};
+        if(commits!=1 || !near(paths[0].segments[0].x1,110) ||
+           !near(paths[0].segments[1].x3,310) || !near(paths[0].segments[1].x1,160))return false;
+        mouse(QEvent::MouseButtonPress,110,100);
+        mouse(QEvent::MouseMove,150,110);
+        key(Qt::Key_Escape);
+        mouse(QEvent::MouseButtonRelease,150,110);
+        if(commits!=1)return false;
+        key(Qt::Key_Escape);
+        click(110,100);
+        key(Qt::Key_Insert);
+        if(commits!=2 || paths[0].segments.size()!=3)return false;
+        key(Qt::Key_Delete);
+        if(commits!=3 || paths[0].segments.size()!=2)return false;
+        paths.push_back(tools::make_rectangle({200,200,300,200}));
+        probe.edit_nodes(CanvasViewportWidget::NodeAction::Next);
+        probe.edit_nodes(CanvasViewportWidget::NodeAction::All);
+        key(Qt::Key_Up);
+        if(commits!=4 || !near(paths[1].segments[0].y1,199) || !near(paths[0].segments[0].y1,100))return false;
+        copy.layers.at(*id).common.lock_flags=doc::LockPixels;
+        key(Qt::Key_Left);
+        if(commits!=4)return false;
+    }
+    if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests() || !suite_tests()) return false;
+    if (height()>1000 || width()>1540) return false;
+    const auto type_id = *canvas_->selected_layer();
+    const auto before=doc_.layers.size();
+    typing_language_->setCurrentIndex(1);
+    canvas_type({130,160},{});
+    auto* inlineText=canvas_->findChild<QPlainTextEdit*>("canvasText");
+    if(!inlineText)return false;
+    auto key=[&](int k,QString input={},Qt::KeyboardModifiers mods={}){
+        QKeyEvent event(QEvent::KeyPress,k,mods,input);
+        QApplication::sendEvent(inlineText,&event);
+    };
+    auto typeWord=[&](QString word){
+        for(QChar c:word)key(c.toUpper().unicode(),QString(c));
+    };
+    typeWord("Omega");
+    key(Qt::Key_0,"0",Qt::AltModifier);
+    if(inlineText->toPlainText()!="Omega")return false;
+    inlineText->selectAll();
+    typeWord("meitei");
+    key(Qt::Key_Z,{},Qt::ControlModifier);
+    typeWord("i");
+    if(inlineText->toPlainText()!="ꯃꯩꯇꯩ")return false;
+    inlineText->selectAll();
+    typeWord("imphal");
+    if(inlineText->toPlainText()!="ꯏꯝꯐꯥꯜ")return false;
+    key(Qt::Key_M,"m",Qt::AltModifier);
+    if(inlineText->toPlainText()!="ꯏꯝꯐꯜ")return false;
+    inlineText->selectAll();
+    key(Qt::Key_M,"m");
+    typeWord("ei");
+    key(Qt::Key_Tab);
+    key(Qt::Key_Space," ");
+    key(Qt::Key_Alt,{},Qt::AltModifier);
+    key(Qt::Key_1,"1",Qt::AltModifier);
+    if(inlineText->toPlainText()!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ")return false;
+    key(Qt::Key_Space," ");
+    key(Qt::Key_F6);
+    typeWord("banlga");
+    auto* first=canvas_->findChild<QPushButton*>("candidate0");
+    if(!first||first->isHidden())return false;
+    first->click();
+    key(Qt::Key_Space," ");
+    key(Qt::Key_F6);
+    typeWord("hindix");
+    key(Qt::Key_Backspace);
+    key(Qt::Key_Return,{},Qt::ControlModifier);
+    auto typed=canvas_->selected_layer();
+    if(!typed||doc_.layers.size()!=before+1||
+        doc_.layers.at(*typed).text.text_utf8!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ বাংলা हिन्दी")return false;
+    canvas_type({},typed);
+    inlineText=canvas_->findChild<QPlainTextEdit*>("canvasText");
+    if(!inlineText)return false;
+    typeWord("namaste");
+    if(inlineText->toPlainText()!="नमस्ते")return false;
+    key(Qt::Key_Escape);
+    if(doc_.layers.at(*typed).text.text_utf8!="ꯃꯩꯇꯩ ꯃꯌꯦꯛ বাংলা हिन्दी"||
+        !undo_.undo(doc_)||doc_.layers.size()!=before)return false;
+    typing_language_->setCurrentIndex(0);
+    canvas_->set_selected_layer(type_id);
+    refresh_panels();
+    auto* sizeField=props_dock_->findChild<QDoubleSpinBox*>("inspectSize");
+    if(!sizeField||!sizeField->isEnabled())return false;
+    const auto previousSize=doc_.layers.at(type_id).text.font_size_px;
+    sizeField->setValue(82.25);
+    if(doc_.layers.at(type_id).text.font_size_px!=82.25||!undo_.undo(doc_)||
+       doc_.layers.at(type_id).text.font_size_px!=previousSize)return false;
+    refresh_panels();
+    auto* sizeControl=char_dock_->findChild<QDoubleSpinBox*>("characterSize");
+    auto* check=preflight_dock_->findChild<QPushButton*>("runChecks");
+    auto* issues=preflight_dock_->findChild<QListWidget*>("checkList");
+    if(!check||!issues||!sizeControl||!sizeControl->isEnabled())return false;
+    QTimer::singleShot(0,this,[]{
+        if(auto* d=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){
+            d->setTextValue("Headline • বাংলা");d->accept();
+        }
+    });
+    char_dock_->findChild<QPushButton*>("saveTextStyle")->click();
+    sizeControl->setValue(54.5);
+    auto styleSample=doc_.layers.at(type_id).snapshot();
+    styleSample.common.id=generate_uuid_v4();styleSample.common.name="Multilingual sample";
+    styleSample.text.text_utf8="ꯃꯩꯇꯩ বাংলা हिन्दी";styleSample.text.inks.clear();
+    styleSample.common.extra_metadata["linked_path"]="omega-test-missing-proof.png";
+    auto key2=styleSample.common.id;
+    insert_layer(std::move(styleSample));
+    check->click();
+    auto found=issues->findItems("Multilingual sample",Qt::MatchContains);
+    if(found.isEmpty())return false;
+    issues->setCurrentItem(found.front());
+    canvas_->set_selected_layer(type_id);
+    preflight_dock_->findChild<QPushButton*>("locateFinding")->click();
+    if(canvas_->selected_layer()!=key2)return false;
+    canvas_->select_objects({type_id,key2});refresh_panels();
+    char_dock_->findChild<QPushButton*>("applyTextStyle")->click();
+    if(issues->count()||doc_.layers.at(key2).text.font_size_px!=previousSize||
+       doc_.layers.at(type_id).text.font_size_px!=previousSize||
+       doc_.layers.at(key2).text.text_utf8!="ꯃꯩꯇꯩ বাংলা हिन्दी"||!undo_.undo(doc_)||
+       doc_.layers.at(type_id).text.font_size_px!=54.5||doc_.layers.at(key2).text.font_size_px!=54.5||
+       !undo_.undo(doc_)||!undo_.undo(doc_))return false;
+    canvas_->set_selected_layer(type_id);refresh_panels();
+    auto initialRoots=doc_.root_layer_ids;
+    QTimer::singleShot(0,this,[]{
+        if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->accept();
+    });
+    type_echo();
+    if(doc_.layers.size()!=before+1||!doc_.validate_invariants()||!undo_.undo(doc_)||
+       doc_.root_layer_ids!=initialRoots)return false;
+    save_asset();
+    if (assets_->count()!=1) return false;
+    edit_layer(type_id,[](auto& l){l.common.visible=false;},"Visibility");
+    if(doc_.find_layer(type_id)->common.visible || !undo_.undo(doc_) ||
+       !doc_.find_layer(type_id)->common.visible) return false;
+    if(output_name("invitation","ogd")!="invitation.ogd"||output_name("birthday","png")!="birthday.png"||
+       output_name("poster.PNG","png")!="poster.PNG"||!output_name("book.OGBOOK","pdf").isEmpty()||
+       !output_name("design.ogd","png").isEmpty()||!output_name("photo.jpg","png").isEmpty())return false;
+    auto image_path=sandbox / "placed.png";
+    auto* place=findChild<QAction*>("placeImage");
+    if(!place||place->shortcut()!=QKeySequence("Ctrl+Shift+I"))return false;
+    edit_layer(type_id,[](auto& layer){layer.text.text_utf8="Recovery proof";},"Check recovery");
+    for(QSize dims:{QSize(380,295),QSize(295,380)}){
+        QImage image(dims,QImage::Format_RGB32);
+        image.fill(Qt::red);
+        if(!image.save(QString::fromStdU16String(image_path.u16string())))return false;
+        place_image(QString::fromStdU16String(image_path.u16string()));
+        auto box=canvas_->bounds();
+        bool restored=false;
+        for(const auto& session:recovery_.scan_incomplete_sessions()){
+            if(session.document_id!=doc_.id)continue;
+            auto result=recovery_.recover_session(session);
+            if(!result||!canvas_->selected_layer())return false;
+            const auto& copy=result.value();
+            const auto* imageLayer=copy.find_layer(*canvas_->selected_layer());
+            const auto* heading=copy.find_layer(type_id);
+            restored=copy.revision==doc_.revision&&heading&&heading->text.text_utf8=="Recovery proof"&&
+                imageLayer&&imageLayer->raster.tiles.get_pixel(dims.width()-1,dims.height()-1).r==255;
+        }
+        if(!restored)return false;
+        if(std::abs(box.w-dims.width())>.01||std::abs(box.h-dims.height())>.01||!undo_.undo(doc_))return false;
+    }
+    if(!undo_.undo(doc_))return false;
+    if(!artwork_preview(studio_art(1),160).save(QString::fromStdU16String(image_path.u16string()))) return false;
+    place_image(QString::fromStdU16String(image_path.u16string()));
+    if(!canvas_->selected_layer() || doc_.find_layer(*canvas_->selected_layer())->common.kind!=doc::LayerKind::Raster) return false;
+    current_path_=sandbox / "lake.ogd";
+    if(!on_save_ogd()||!on_save_ogd())return false;
+    bool archived=false;
+    QTimer::singleShot(0,this,[&]{
+        if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+            auto* versionsList=d->findChild<QListWidget*>();
+            archived=versionsList&&versionsList->count()==1;
+            d->reject();
+        }
+    });
+    versions();
+    if(!archived)return false;
+    auto lake=formats::load_ogd(current_path_);
+    if(!lake || lake.value().layers.size()!=doc_.layers.size()) return false;
+    on_new_document();
+    load_asset();
+    if(doc_.layers.size()!=1 || doc_.layers.contains(type_id) ||
+       doc_.layers.begin()->second.text.text_utf8.empty() || !undo_.undo(doc_)) return false;
+    replace_document(doc::Document::create_from_physical("Untitled",
+        {210,297,PhysicalUnit::Millimeters},150,150),{});
     // 1. Photo Persona: Raster layer, Brush stroke, Clone Stamp, Undo/Redo
     switch_persona(StudioPersona::Photo);
     doc::Layer raster;
@@ -1177,6 +2054,7 @@ bool MainWindow::run_smoke_test() {
         return false;
     }
 
+    apply_develop_preset("neutral");
     // 3. Vector Persona: 2 overlapping shapes + Pathfinder Unite + Align
     switch_persona(StudioPersona::Vector);
     doc::Layer va;
@@ -1189,7 +2067,10 @@ bool MainWindow::run_smoke_test() {
     vb.vector.paths.push_back(tools::make_ellipse(Rect2d{80, 60, 80, 60}));
     if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(va)))) return false;
     if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(vb)))) return false;
-    run_pathfinder(0); // Unite
+    canvas_->select_objects({doc_.root_layer_ids.back(),doc_.root_layer_ids[doc_.root_layer_ids.size()-2]});
+    const auto beforeUnion=doc_.layers.size();
+    run_pathfinder(0);
+    if(doc_.layers.size()!=beforeUnion+1||doc_.layers.at(doc_.root_layer_ids.back()).vector.paths.empty())return false;
     if (!tools::align_layers(doc_, dispatcher_, doc_.root_layer_ids, tools::AlignEdge::Left)) {
         return false;
     }
@@ -1206,7 +2087,62 @@ bool MainWindow::run_smoke_test() {
     (void)pf;
 
     const QPixmap shot = canvas_->grab();
-    return !shot.isNull() && shot.width() > 0 && shot.height() > 0;
+    if (shot.isNull() || shot.width() <= 0 || shot.height() <= 0) return false;
+
+    // Exercise actual modal decisions in the offscreen Qt event loop.
+    QList<QMessageBox::StandardButton> replies;
+    QTimer responder;
+    connect(&responder, &QTimer::timeout, this, [&replies] {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            if (!replies.empty()) {
+                if (auto* button = box->button(replies.front())) {
+                    replies.pop_front();
+                    button->click();
+                }
+            }
+        }
+    });
+    responder.start(20);
+    const auto original = doc_.id;
+    replies.append(QMessageBox::Cancel);
+    on_new_document();
+    if (doc_.id != original || !undo_.can_undo()) return false;
+    replies.append(QMessageBox::Cancel);
+    if (close() || doc_.id != original) return false;
+
+    // A directory cannot be replaced with a project file.
+    current_path_ = recovery_.root_dir();
+    replies.append(QMessageBox::Save);
+    replies.append(QMessageBox::Ok);
+    on_new_document();
+    if (doc_.id != original || saved_revision_ == doc_.revision) return false;
+    current_path_ = sandbox / "saved.ogd";
+    replies.append(QMessageBox::Save);
+    on_new_document();
+    if (doc_.id == original || undo_.can_undo() || undo_.can_redo()) return false;
+    const auto saved = formats::load_ogd(sandbox / "saved.ogd");
+    if (!saved || saved.value().id != original) return false;
+    if (!dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(doc::Layer{}))) return false;
+    if (!undo_.undo(doc_)) return false;
+    const auto second = doc_.id;
+    replies.append(QMessageBox::Cancel);
+    open_project(sandbox / "saved.ogd");
+    if (doc_.id != second || !undo_.can_redo()) return false;
+    replies.append(QMessageBox::Discard);
+    replies.append(QMessageBox::Ok);
+    open_project(sandbox / "missing.ogd");
+    if (doc_.id != second || !undo_.can_redo()) return false;
+    replies.append(QMessageBox::Discard);
+    open_project(sandbox / "saved.ogd");
+    auto external=doc_.snapshot();external.title="Newer external save";
+    if(!formats::save_ogd(external,current_path_))return false;
+    replies.append(QMessageBox::Ok);
+    if(on_save_ogd())return false;
+    auto guarded=formats::load_ogd(current_path_);
+    if(!guarded||guarded.value().title!=external.title)return false;
+    return doc_.id == original && replies.empty() && !undo_.can_redo() && !undo_.can_undo() &&
+           canvas_->selected_layer() == doc_.root_layer_ids.back() &&
+           saved_revision_ == doc_.revision;
 }
 
 } // namespace omega::ui

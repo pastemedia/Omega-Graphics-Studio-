@@ -29,6 +29,14 @@ struct EditableBezierPath {
 doc::VectorPath to_vector_path(const EditableBezierPath& path);
 EditableBezierPath from_vector_path(const doc::VectorPath& path);
 
+// A single MoveTo-delimited contour within a styled, possibly compound path.
+struct ContourRange { std::size_t first, end; };
+std::vector<ContourRange> contours(const doc::VectorPath& path);
+EditableBezierPath read_contour(const doc::VectorPath& path, ContourRange range);
+void replace_contour(doc::VectorPath& path, ContourRange range, const EditableBezierPath& edit);
+void reverse_curve(EditableBezierPath& path);
+void sculpt_node(EditableBezierPath& path, std::size_t index, bool smooth);
+
 class PenTool {
 public:
     void begin();

@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(OmegaGraphicsStudio
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "Offline-first desktop raster-vector graphics editor"
     LANGUAGES CXX
 )
@@ -23,6 +23,11 @@ option(OMEGA_BUILD_TESTS "Build Omega Graphics Studio unit, integration, and ben
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
 include(Dependencies)
+find_package(qpdf CONFIG REQUIRED)
+find_package(EXPAT REQUIRED)
+if(NOT OMEGA_HAS_LCMS2)
+    message(FATAL_ERROR "LittleCMS 2 is required for press profile validation and conversion")
+endif()
 include(RustBridge)
 
 # 1. Foundation (zero GUI dependencies)
@@ -34,6 +39,16 @@ add_library(omega_foundation STATIC
 )
 target_include_directories(omega_foundation PUBLIC core/foundation/include)
 omega_apply_warnings(omega_foundation)
+target_link_libraries(omega_foundation PRIVATE ZLIB::ZLIB)
+if(WIN32)
+    target_link_libraries(omega_foundation PRIVATE bcrypt)
+elseif(UNIX)
+    find_package(OpenSSL QUIET COMPONENTS Crypto)
+    if(TARGET OpenSSL::Crypto)
+        target_compile_definitions(omega_foundation PRIVATE OMEGA_USE_EVP)
+        target_link_libraries(omega_foundation PRIVATE OpenSSL::Crypto)
+    endif()
+endif()
 
 # 2. Document Core
 add_library(omega_document STATIC
@@ -57,13 +72,13 @@ target_link_libraries(omega_color PUBLIC omega_foundation omega_document)
 if(OMEGA_HAS_LCMS2)
     target_compile_definitions(omega_color PUBLIC OMEGA_HAS_LCMS2=1)
     if(TARGET PkgConfig::LCMS2)
-        target_link_libraries(omega_color PRIVATE PkgConfig::LCMS2)
+        target_link_libraries(omega_color PUBLIC PkgConfig::LCMS2)
     elseif(TARGET lcms2::lcms2)
-        target_link_libraries(omega_color PRIVATE lcms2::lcms2)
+        target_link_libraries(omega_color PUBLIC lcms2::lcms2)
     elseif(TARGET LCMS2::LCMS2)
-        target_link_libraries(omega_color PRIVATE LCMS2::LCMS2)
+        target_link_libraries(omega_color PUBLIC LCMS2::LCMS2)
     else()
-        target_link_libraries(omega_color PRIVATE lcms2)
+        target_link_libraries(omega_color PUBLIC lcms2)
     endif()
 endif()
 omega_apply_warnings(omega_color)
@@ -85,7 +100,17 @@ target_link_libraries(omega_history PUBLIC omega_commands)
 omega_apply_warnings(omega_history)
 
 # 4b. Typography (FreeType + optional HarfBuzz/ICU + layout & fallback)
+set(font_dir "${CMAKE_CURRENT_SOURCE_DIR}/typography/fonts")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundled_fonts.cpp"
+    COMMAND ${CMAKE_COMMAND} "-DDIR=${font_dir}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bundled_fonts.cpp"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BundleFonts.cmake"
+    DEPENDS cmake/BundleFonts.cmake typography/fonts/OFL.txt
+        typography/fonts/NotoSansMeeteiMayek-Regular.ttf
+        typography/fonts/NotoSansBengali-Regular.ttf
+        typography/fonts/NotoSansDevanagari-Regular.ttf
+    VERBATIM)
 add_library(omega_typography STATIC
+    "${CMAKE_CURRENT_BINARY_DIR}/bundled_fonts.cpp"
     typography/src/text_shaper.cpp
     typography/src/font_fallback.cpp
     typography/src/text_layout.cpp
@@ -212,9 +237,11 @@ add_library(omega_prepress STATIC
     prepress/src/preflight.cpp
     prepress/src/cmyk_separations.cpp
     prepress/src/pdf_writer.cpp
+    prepress/src/pdf_validation.cpp
 )
 target_include_directories(omega_prepress PUBLIC prepress/include)
 target_link_libraries(omega_prepress PUBLIC omega_foundation omega_document omega_color omega_typography omega_compositor omega_render_software ZLIB::ZLIB)
+target_link_libraries(omega_prepress PRIVATE qpdf::libqpdf EXPAT::EXPAT)
 omega_apply_warnings(omega_prepress)
 
 # 8. Formats (.ogd ZIP container, PNG/BMP/TIFF codecs, SVG sanitizer, PSD/ORA interop, unified exporter)
@@ -231,6 +258,7 @@ add_library(omega_formats STATIC
     formats/src/document_exporter.cpp
 )
 target_include_directories(omega_formats PUBLIC formats/include)
+target_compile_definitions(omega_formats PRIVATE OMEGA_APP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(omega_formats PUBLIC omega_document omega_color omega_compositor omega_prepress omega_render_software PNG::PNG ZLIB::ZLIB)
 if(OMEGA_HAS_JPEG)
     target_compile_definitions(omega_formats PUBLIC OMEGA_HAS_JPEG=1)
@@ -344,12 +372,29 @@ if(OMEGA_HAS_QT6_WIDGETS)
         apps/desktop/src/theme_manager.cpp
         apps/desktop/src/studio_icons.cpp
         apps/desktop/src/studio_widgets.cpp
+        apps/desktop/src/studio_art.cpp
+        apps/desktop/src/creative_library.cpp
+        apps/desktop/src/script_input.cpp
+        apps/desktop/src/typing_engine.cpp
         apps/desktop/src/canvas_viewport_widget.cpp
         apps/desktop/src/main_window.cpp
+        apps/desktop/src/workspace.cpp
+        apps/desktop/src/objects.cpp
+        apps/desktop/src/production.cpp
+        apps/desktop/src/studio_dialogs.cpp
+        apps/desktop/src/books.cpp
+        apps/desktop/src/publication.cpp
+        apps/desktop/src/inspector.cpp
+        apps/desktop/src/asset_browser.cpp
+        apps/desktop/src/creative_suite.cpp
+        apps/desktop/src/versions.cpp
+        apps/desktop/src/clipboard.cpp
+        apps/desktop/src/precision.cpp
+        apps/desktop/src/pixel_tools.cpp
     )
     target_include_directories(omega-desktop PRIVATE apps/desktop/src)
     target_link_libraries(omega-desktop PRIVATE
-        Qt6::Widgets
+        Qt6::Widgets qpdf::libqpdf
         omega_render_qpainter
         omega_history
         omega_compositor

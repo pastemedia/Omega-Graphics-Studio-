@@ -163,6 +163,21 @@ int main() {
         OMEGA_CHECK(comp.render(doc, req, backend, s, shaper, {0, 0, 0, 0}).ok());
         const doc::Rgba8 out = s.get_pixel(16, 16);
         OMEGA_CHECK(out.r == 215 && out.g == 155 && out.b == 55);
+        auto& grade=doc.layers.at(doc.root_layer_ids.back()).adjustment;
+        auto render_grade=[&](const char* id){
+            grade.filter_id=id;
+            OMEGA_CHECK(comp.render(doc,req,backend,s,shaper,{0,0,0,0}).ok());
+            return s.get_pixel(16,16);
+        };
+        auto mono=render_grade("monochrome");
+        OMEGA_CHECK(mono.r==mono.g && mono.g==mono.b && mono.a==255);
+        OMEGA_CHECK(render_grade("threshold").r==0);
+        grade.parameters["cutoff"]=.2;
+        OMEGA_CHECK(render_grade("threshold").g==255);
+        grade.parameters["levels"]=2;
+        OMEGA_CHECK(render_grade("posterize")==(doc::Rgba8{0,0,255,255}));
+        auto sepia=render_grade("sepia");
+        OMEGA_CHECK(sepia.r>sepia.g && sepia.g>sepia.b && sepia.a==255);
         // Non-destructive invariant: underlying base layer pixel untouched
         OMEGA_CHECK(doc.find_layer(base_id)->raster.tiles.get_pixel(16, 16) ==
                     (doc::Rgba8{40, 100, 200, 255}));

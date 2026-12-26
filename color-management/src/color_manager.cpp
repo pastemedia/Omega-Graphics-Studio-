@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <string>
 
 namespace omega::color {
@@ -302,6 +303,30 @@ cmsHPROFILE create_lcms_profile(ColorProfileId id) {
     }
     return cmsCreate_sRGBProfile();
 }
+cmsHTRANSFORM rgb_transform(ColorProfileId src,ColorProfileId dst,RenderingIntent intent){
+    if (src != ColorProfileId::CmykFogra39 && src != ColorProfileId::CmykSwopV2 &&
+        dst != ColorProfileId::CmykFogra39 && dst != ColorProfileId::CmykSwopV2) {
+        // One transform per worker and profile pair, never one per pixel.
+        struct Cached {
+            ColorProfileId from{},to{};
+            RenderingIntent intent{};
+            cmsHTRANSFORM handle=nullptr;
+            ~Cached(){if(handle)cmsDeleteTransform(handle);}
+        };
+        static thread_local Cached xf;
+        if(!xf.handle||xf.from!=src||xf.to!=dst||xf.intent!=intent){
+            if(xf.handle)cmsDeleteTransform(xf.handle);
+            auto a=create_lcms_profile(src),b=create_lcms_profile(dst);
+            xf.handle=a&&b?cmsCreateTransform(a,TYPE_RGB_FLT,b,TYPE_RGB_FLT,
+                lcms_intent(intent),cmsFLAGS_BLACKPOINTCOMPENSATION):nullptr;
+            if(a)cmsCloseProfile(a);
+            if(b)cmsCloseProfile(b);
+            xf.from=src;xf.to=dst;xf.intent=intent;
+        }
+        return xf.handle;
+    }
+    return nullptr;
+}
 #endif
 
 } // namespace
@@ -367,31 +392,10 @@ doc::ColorRgba ColorManager::transform_color(doc::ColorRgba straight_color, Colo
     }
 
 #ifdef OMEGA_HAS_LCMS2
-    if (src != ColorProfileId::CmykFogra39 && src != ColorProfileId::CmykSwopV2 &&
-        dst != ColorProfileId::CmykFogra39 && dst != ColorProfileId::CmykSwopV2) {
-        cmsHPROFILE p_src = create_lcms_profile(src);
-        cmsHPROFILE p_dst = create_lcms_profile(dst);
-        if (p_src && p_dst) {
-            cmsHTRANSFORM xf = cmsCreateTransform(
-                p_src, TYPE_RGB_FLT, p_dst, TYPE_RGB_FLT, lcms_intent(intent),
-                cmsFLAGS_BLACKPOINTCOMPENSATION);
-            if (xf) {
-                float in_rgb[3] = {straight_color.r, straight_color.g, straight_color.b};
-                float out_rgb[3] = {0.0f, 0.0f, 0.0f};
-                cmsDoTransform(xf, in_rgb, out_rgb, 1);
-                cmsDeleteTransform(xf);
-                cmsCloseProfile(p_src);
-                cmsCloseProfile(p_dst);
-                return doc::ColorRgba{
-                    static_cast<float>(clamp01(out_rgb[0])),
-                    static_cast<float>(clamp01(out_rgb[1])),
-                    static_cast<float>(clamp01(out_rgb[2])),
-                    straight_color.a,
-                };
-            }
-        }
-        if (p_src) cmsCloseProfile(p_src);
-        if (p_dst) cmsCloseProfile(p_dst);
+    if(auto xf=rgb_transform(src,dst,intent)){
+        float in[]{straight_color.r,straight_color.g,straight_color.b},out[3]{};
+        cmsDoTransform(xf,in,out,1);
+        return {float(clamp01(out[0])),float(clamp01(out[1])),float(clamp01(out[2])),straight_color.a};
     }
 #else
     (void)intent;
@@ -485,12 +489,17 @@ Result<void> ColorManager::assign_profile(doc::Document& doc, ColorProfileId pro
 }
 
 Result<void> ColorManager::convert_profile(doc::Document& doc, ColorProfileId target_profile,
-                                           RenderingIntent intent) {
+                                           RenderingIntent intent, const std::function<bool()>& cancelled) {
     const ColorProfileId src = profile_from_name(doc.icc_profile_name);
     if (src == target_profile) {
         return assign_profile(doc, target_profile);
     }
 
+#ifdef OMEGA_HAS_LCMS2
+    auto transform=rgb_transform(src,target_profile,intent);
+    std::vector<float> batch;
+    std::vector<std::size_t> starts;
+#endif
     auto convert_style_color = [&](doc::ColorRgba& c) {
         c = transform_color(c, src, target_profile, intent);
     };
@@ -498,9 +507,73 @@ Result<void> ColorManager::convert_profile(doc::Document& doc, ColorProfileId ta
     for (auto& [_, layer] : doc.layers) {
         if (layer.common.kind == doc::LayerKind::Raster) {
             for (const TileKey& key : layer.raster.tiles.tile_keys()) {
+                if(cancelled&&cancelled())return Error{ErrorCode::InvalidArgument,"Conversion cancelled"};
                 auto tile = layer.raster.tiles.get_tile(key);
                 if (!tile) continue;
                 doc::TileData copy = *tile;
+#ifdef OMEGA_HAS_LCMS2
+                // Pack only visible samples, preserving premultiplied alpha and
+                // the same 8-bit rounding used by the scalar conversion.
+                if(transform){
+                    // Dense photographic tiles need no run index. Keep the
+                    // same RGB float transform and channel rounding as below.
+                    const auto* rgba=copy.pixels.data();
+                    const auto n=copy.pixels.size()/4;
+                    std::size_t opaque=0,changes=0;
+                    for(;opaque<n&&rgba[opaque*4+3]==255;++opaque)
+                        if(opaque&&std::memcmp(rgba+opaque*4,rgba+opaque*4-4,4)!=0)++changes;
+                    if(opaque==n&&changes>n/2){
+                        batch.resize(n*3);
+                        auto* samples=batch.data();
+                        for(std::size_t i=0;i<n;++i){
+                            samples[3*i]=rgba[4*i]/255.f;
+                            samples[3*i+1]=rgba[4*i+1]/255.f;
+                            samples[3*i+2]=rgba[4*i+2]/255.f;
+                        }
+                        cmsDoTransform(transform,samples,samples,static_cast<cmsUInt32Number>(n));
+                        auto* out=copy.pixels.data();
+                        for(std::size_t i=0;i<n;++i)
+                            for(std::size_t j=0;j<3;++j)
+                                out[4*i+j]=static_cast<uint8_t>(std::clamp(std::lround(samples[3*i+j]*255.f),0L,255L));
+                        layer.raster.tiles.set_tile(key,std::make_shared<doc::TileData>(std::move(copy)));
+                        continue;
+                    }
+                    batch.clear();
+                    starts.clear();
+                    // Flat areas are common in masks, graphics and page backgrounds.
+                    // Transform each distinct run once, including alpha in the key.
+                    starts.reserve(copy.pixels.size()/4);
+                    batch.reserve(copy.pixels.size()/4*3);
+                    for(std::size_t i=0;i<copy.pixels.size();i+=4){
+                        const auto a=copy.pixels[i+3];
+                        if(!a)continue;
+                        if(i && std::memcmp(copy.pixels.data()+i,copy.pixels.data()+i-4,4)==0)continue;
+                        starts.push_back(i);
+                        for(std::size_t j=i;j<i+3;++j){
+                            auto value=std::min(255L,std::lround(copy.pixels[j]*(255.f/a)));
+                            batch.push_back(static_cast<float>(value)/255.f);
+                        }
+                    }
+                    if(batch.empty())continue;
+                    cmsDoTransform(transform,batch.data(),batch.data(),static_cast<cmsUInt32Number>(batch.size()/3));
+                    std::size_t k=0, run=0;
+                    for(std::size_t i=0;i<copy.pixels.size();i+=4){
+                        const auto a=copy.pixels[i+3];
+                        if(!a)continue;
+                        if(run==starts.size()||i!=starts[run]){
+                            std::memcpy(copy.pixels.data()+i,copy.pixels.data()+i-4,4);
+                            continue;
+                        }
+                        ++run;
+                        for(std::size_t j=i;j<i+3;++j){
+                            auto value=std::clamp(std::lround(batch[k++]*255.f),0L,255L);
+                            copy.pixels[j]=static_cast<uint8_t>((value*a+127)/255);
+                        }
+                    }
+                    layer.raster.tiles.set_tile(key,std::make_shared<doc::TileData>(std::move(copy)));
+                    continue;
+                }
+#endif
                 for (std::size_t i = 0; i < copy.pixels.size(); i += 4U) {
                     const uint8_t a = copy.pixels[i + 3];
                     if (a == 0) continue;
@@ -525,8 +598,10 @@ Result<void> ColorManager::convert_profile(doc::Document& doc, ColorProfileId ta
             convert_style_color(layer.fill.solid_color);
         } else if (layer.common.kind == doc::LayerKind::Text) {
             convert_style_color(layer.text.fill_color);
+            for(auto& span:layer.text.inks)convert_style_color(span.color);
         } else if (layer.common.kind == doc::LayerKind::Vector ||
                    layer.common.kind == doc::LayerKind::Shape) {
+            layer.vector.raw_svg.clear();
             for (auto& vp : layer.vector.paths) {
                 if (vp.fill) {
                     convert_style_color(vp.fill->color);

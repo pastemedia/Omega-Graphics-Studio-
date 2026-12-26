@@ -34,7 +34,9 @@ class NavigatorWidget final : public QWidget {
 public:
     explicit NavigatorWidget(QWidget* parent = nullptr);
 
-    void update_preview(const render::RenderSurface& surface, const Rect2d& visible_doc,
+    std::function<void(DocumentCoord)> on_navigate;
+    void mousePressEvent(QMouseEvent* event) override;
+    void update_preview(const QImage& surface, const Rect2d& visible_doc,
                         PixelSize doc_size);
     [[nodiscard]] bool has_preview() const noexcept { return !thumbnail_.isNull(); }
 

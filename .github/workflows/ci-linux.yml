@@ -20,7 +20,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build pkg-config g++ \
             qt6-base-dev libfreetype-dev libharfbuzz-dev libicu-dev \
-            liblcms2-dev libpng-dev libjpeg-turbo8-dev libwebp-dev libsqlite3-dev zlib1g-dev libgegl-dev \
+            libqpdf-dev libexpat1-dev liblcms2-dev libpng-dev libjpeg-turbo8-dev libwebp-dev libsqlite3-dev zlib1g-dev libgegl-dev \
             fonts-dejavu-core fonts-freefont-ttf fonts-unifont \
             gimp inkscape
 
@@ -41,6 +41,7 @@ jobs:
 
       - name: Run Python SDK self-test
         env:
+          OMEGA_TEST_PROFILE: ${{ github.workspace }}/build/linux-release/tests/test-only.icc
           OMEGA_SDK_LIB: ${{ github.workspace }}/build/linux-release/libomega_sdk_c.so
         run: python3 sdk/python/omega_sdk.py
 
