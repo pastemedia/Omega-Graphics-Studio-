@@ -80,6 +80,9 @@ void QPainterRenderBackend::draw_raster_tile(const TileImageView& tile, const Tr
     painter_->setTransform(to_qtransform(xform), true);
     painter_->setOpacity(std::clamp(opacity, 0.0f, 1.0f));
     painter_->setCompositionMode(to_comp_mode(mode));
+    // Adjacent tiles share an edge. Partial coverage on both sides would
+    // blend the background into that edge. Keep smooth image interpolation.
+    painter_->setRenderHint(QPainter::Antialiasing,false);
     painter_->drawImage(tile.origin_x, tile.origin_y, img);
     painter_->restore();
 }

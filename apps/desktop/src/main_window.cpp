@@ -1799,6 +1799,21 @@ void MainWindow::on_export(const std::string& ext) {
 }
 
 bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
+    // Adjacent opaque raster tiles must not leak the background at fractional zoom.
+    for (double factor:{.37,.63,1.15}) {
+        render::RenderSurface surface(160,160);
+        render::QPainterRenderBackend backend;
+        backend.begin_frame(surface,{0,0,0,0});
+        auto transform=Transform2d::scale(factor,factor);
+        transform.tx=80.4-256*factor;
+        transform.ty=79.7-256*factor;
+        doc::TileData tile;
+        std::fill(tile.pixels.begin(),tile.pixels.end(),uint8_t(255));
+        for (int y:{0,256}) for (int x:{0,256})
+            backend.draw_raster_tile({tile.pixels.data(),256,256,x,y},transform,1.f,doc::BlendMode::Normal);
+        backend.end_frame();
+        for (const auto byte:surface.rgba8) if (byte!=255) return false;
+    }
     // Rejected and failed writes must never change the destination.
     const auto guardPath=sandbox/"staged-output.txt";
     const auto guardFile=QString::fromStdU16String(guardPath.u16string());
