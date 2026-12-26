@@ -186,6 +186,40 @@ void setWords(QString data,int id){
     dictionaries[id]=std::move(d);
 }
 
+// Preserve a known stem across a productive suffix. More ambiguous spellings
+// are offered separately, so an unknown name can still be typed literally.
+static QString derivedWord(const Dictionary& d,QStringView key,int id){
+    if(key.size()<4||key.size()>48)return {};
+    struct Suffix { QString roman, written; };
+    static const QList<Suffix> endings[3]={
+        {{"singgi","ꯁꯤꯡꯒꯤ"},{"sing","ꯁꯤꯡ"},{"gi","ꯒꯤ"},{"ki","ꯀꯤ"},{"da","ꯗ"},
+         {"ta","ꯇ"},{"bu","ꯕꯨ"},{"pu","ꯄꯨ"},{"pa","ꯄ"},{"ba","ꯕ"},{"na","ꯅ"}},
+        {{"gulor","গুলোর"},{"gulo","গুলো"},{"guli","গুলি"},{"der","দের"},{"ke","কে"},
+         {"ra","রা"},{"ta","টা"},{"ti","টি"},{"er","ের"},{"r","র"}},
+        {{"wala","वाला"},{"wali","वाली"},{"wale","वाले"},{"kar","कार"},{"pan","पन"}}
+    };
+    for(const auto& tail:endings[id]){
+        const auto size=key.size()-tail.roman.size();
+        if(size<3||!key.endsWith(tail.roman))continue;
+        auto stem=d.preferred.constFind(key.left(size).toString());
+        if(stem==d.preferred.cend())continue;
+        if(id==1){
+            const auto last=stem.value().back();
+            const bool vowel=last.isMark()||QStringView(u"অআইঈউঊঋএঐওঔ").contains(last);
+            if((tail.roman=="r"&&!vowel)||(tail.roman=="er"&&vowel))continue;
+        }
+        return stem.value()+tail.written;
+    }
+    // Join two known roots without accidentally adding a linking virama.
+    for(qsizetype i=key.size()-3;i>=4;--i){
+        auto stem=d.preferred.constFind(key.left(i).toString());
+        if(stem==d.preferred.cend())continue;
+        auto tail=d.preferred.constFind(key.sliced(i).toString());
+        if(tail!=d.preferred.cend())return stem.value()+tail.value();
+    }
+    return {};
+}
+
 QString convert(QStringView input,int id){
     const auto& d=dictionary(id);
     QString result;
@@ -209,20 +243,8 @@ QString convert(QStringView input,int id){
         else if(reserved&&key.size()>1&&d.preferred.contains(key.toLower()))
             result+=d.preferred.value(key.toLower());
         else {
-            // Keep dictionary stems intact before productive Meitei suffixes.
-            bool compound=false;
-            if(id==0 && key.size()>4){
-                for(auto suffix:{"sing","gi","ki","da","ta","bu","pu","pa","ba","na"}){
-                    const auto tail=QString::fromLatin1(suffix);
-                    if(!key.endsWith(tail)||key.size()-tail.size()<3)continue;
-                    auto stem=d.preferred.constFind(key.chopped(tail.size()));
-                    if(stem==d.preferred.cend())continue;
-                    result+=stem.value()+phonetic(tail,id);
-                    compound=true;
-                    break;
-                }
-            }
-            if(!compound)result+=phonetic(key,id);
+            auto derived=derivedWord(d,key,id);
+            result+=derived.isEmpty()?phonetic(key,id):derived;
         }
     }
     return result;
@@ -268,11 +290,31 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
     }
     std::stable_sort(matches.begin(),matches.end(),[](const Match& a,const Match& b){return a.rank<b.rank;});
     for(const auto& match:matches)add(match.text,match.reason);
-    if(!native&&known)add(phonetic(roman,id),"Literal");
+    if(!native&&(known||!derivedWord(d,roman,id).isEmpty()))add(phonetic(roman,id),"Literal");
+    if(!native&&!known&&roman.size()>=3&&id==0){
+        if(roman.contains("ao"))
+            add(phonetic(QString(roman).replace("ao","aau"),id),"Vowel pair");
+        if(roman.contains("ai"))
+            add(phonetic(QString(roman).replace("ai","aai"),id),"Vowel pair");
+        if(roman.contains("ang"))
+            add(phonetic(QString(roman).replace("ang","aM"),id),"Nung");
+        auto pos=roman.lastIndexOf('a');
+        if(pos>=0&&!roman.contains("aa"))add(phonetic(QString(roman).insert(pos,'a'),id),"Long vowel");
+    }
     if(!native&&!known&&roman.size()>=3&&id!=0){
         // Offer ambiguous vowel lengths as choices, never autocorrect.
+        if(id==2){
+            // Hindi word-final schwa deletion can conceal a medial vowel.
+            if(roman.endsWith('a')){
+                auto virama=displayed.lastIndexOf(QChar(0x094d));
+                if(virama>=0)add(QString(displayed).remove(virama,1)+"ा","Open syllable");
+            }
+            if(displayed.contains("न्"))add(QString(displayed).replace("न्","ं"),"Anusvara");
+        }
         if(roman.endsWith('i'))add(phonetic(roman+"i",id),"Long vowel");
         if(roman.endsWith('u'))add(phonetic(roman+"u",id),"Long vowel");
+        if(id==1 && roman.endsWith("ya") && QStringLiteral("aeiou").contains(roman[roman.size()-3]))
+            add(phonetic(roman.chopped(2),id)+"য়া","Vowel pair");
         if(id==1 && roman.contains('o')){
             auto alternative=roman;
             for(int i=1;i<alternative.size();++i)
@@ -307,7 +349,8 @@ bool checkEngine(){
     setWords("hindi हिंदी",2);
     bool personal=convert(u"hindi",2)=="हिंदी";
     setWords({},2);
-    return personal&&convert(u"hindi",2)=="हिन्दी"&&convert(u"kRi",2)=="कृ"&&
+    return convert(u"boigulo",1)=="বইগুলো"&&convert(u"kitaabwala",2)=="किताबवाला"&&
+        convert(u"lairiksing",0)=="ꯂꯥꯏꯔꯤꯛꯁꯤꯡ"&&personal&&convert(u"hindi",2)=="हिन्दी"&&convert(u"kRi",2)=="कृ"&&
         convert(u"kRi",1)=="কৃ"&&convert(u"loktakgi",0)=="ꯂꯣꯛꯇꯥꯛꯒꯤ";
 }
 }

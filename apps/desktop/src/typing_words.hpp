@@ -31,7 +31,7 @@ ma ꯃ
 magi ꯃꯒꯤ
 makhoi ꯃꯈꯣꯏ
 ming ꯃꯤꯡ
-ima,emaa ꯏꯃ
+ima,emaa ꯏꯃ keithel
 ipa ꯏꯄ
 mee,mi ꯃꯤ
 miyam ꯃꯤꯌꯥꯝ
@@ -115,6 +115,36 @@ thang ꯊꯥꯡ
 pakhangba ꯄꯥꯈꯪꯕ
 khong ꯈꯣꯡ
 yathang ꯌꯥꯊꯪ
+thangjing ꯊꯥꯡꯖꯤꯡ
+sana ꯁꯅꯥ
+yaoshang ꯌꯥꯎꯁꯪ
+changba ꯆꯪꯕ
+naharol ꯅꯍꯥꯔꯣꯜ
+khongjom ꯈꯣꯡꯖꯣꯝ
+thangta ꯊꯥꯡꯇ
+moirang ꯃꯣꯏꯔꯥꯡ
+thoubal ꯊꯧꯕꯥꯜ
+kakching ꯀꯛꯆꯤꯡ
+bazar ꯕꯖꯥꯔ
+keithel ꯀꯩꯊꯦꯜ
+khwairamband ꯈ꯭ꯋꯥꯏꯔꯝꯕꯟꯗ
+nongmaiching ꯅꯣꯡꯃꯥꯏꯆꯤꯡ
+ningthoukaba ꯅꯤꯡꯊꯧꯀꯥꯕ
+leibak ꯂꯩꯕꯥꯛ
+pung ꯄꯨꯡ
+yek ꯌꯦꯛ
+pena ꯄꯦꯅꯥ
+shumang,sumang ꯁꯨꯃꯥꯡ lila
+lila,leela ꯂꯤꯂꯥ
+yong ꯌꯣꯡ
+athouba ꯑꯊꯧꯕ
+thuna ꯊꯨꯅ
+nungai ꯅꯨꯡꯉꯥꯏ
+mapung ꯃꯄꯨꯡ
+mapham ꯃꯐꯝ
+phibam ꯐꯤꯕꯝ
+mangda ꯃꯥꯡꯗ
+ahongba ꯑꯍꯣꯡꯕ
 )words",
 R"words(
 bangla,baanglaa,bangala বাংলা bhasha boi
@@ -179,12 +209,11 @@ sobai,shobai সবাই
 dhonnobad,dhanyabad,dhonnobaad ধন্যবাদ
 nomoskar,namaskar নমস্কার
 swagatom,shagotom স্বাগতম
-shubho,subho শুভ jonmodin noboborsho sokal
-shuvo শুভ
+shubho,subho,shuvo শুভ jonmodin noboborsho sokal
 shubhechha,shubheccha শুভেচ্ছা
 jonmodin,janmadin জন্মদিন
 noboborsho নববর্ষ
-sokal সকাল
+sokal,shokal সকাল
 rat,raat রাত
 din দিন
 aj,aaj আজ
@@ -227,7 +256,7 @@ phul,ful ফুল
 ma মা
 baba বাবা
 bondhu বন্ধু
-bari বাড়ি
+bari,baari বাড়ি
 naam,nam নাম
 manush মানুষ
 bhalobasa ভালবাসা
@@ -265,7 +294,7 @@ ditiyo দ্বিতীয়
 antorjatik আন্তর্জাতিক
 matribhasha মাতৃভাষা
 dibosh,divas দিবস
-bishes বিশেষ
+bishes,bishesh বিশেষ
 prokashoni প্রকাশনী
 protijogita প্রতিযোগিতা
 songit,shongit সংগীত
@@ -279,6 +308,42 @@ obhinondon অভিনন্দন
 kintu কিন্তু
 aajke আজকে
 bhalobese ভালোবেসে
+mon মন
+bochor,bachor বছর
+shomudro,somudro সমুদ্র
+paakhi,pakhi পাখি
+bipod বিপদ
+bhashar ভাষার
+gacher গাছের
+durga দুর্গা puja
+puja পূজা
+pujo,puja পুজো
+rup রূপ
+dokan দোকান
+ponno পণ্য
+dam দাম
+chhar ছাড়
+ajker আজকের
+shilpo শিল্প
+shilpi শিল্পী
+prochar প্রচার
+biggapon বিজ্ঞাপন
+onusthane অনুষ্ঠানে
+prodorshoni প্রদর্শনী
+probesh প্রবেশ
+shommelon সম্মেলন
+atithi অতিথি
+prodhan প্রধান atithi
+barta বার্তা
+patrika,potrika পত্রিকা
+agami আগামী
+robibar রবিবার
+sombar সোমবার
+mongolbar মঙ্গলবার
+budhbar বুধবার
+brihoshpotibar বৃহস্পতিবার
+shukrobar শুক্রবার
+shonibar শনিবার
 )words",
 R"words(
 hindi,hindii हिन्दी bhasha
@@ -472,6 +537,38 @@ anand आनंद
 mahila महिला
 bachche बच्चे
 parikshan परीक्षण
+kaali काली
+prem प्रेम
+jeevan,jivan जीवन
+prerna,prerana प्रेरणा
+madhur मधुर
+sagar,saagar सागर
+sapna सपना
+neela नीला
+manzil मंज़िल
+utsaah,utsah उत्साह
+tyohar त्योहार
+diwali दिवाली
+deepavali दीपावली
+holi होली
+parv पर्व
+khush खुश
+khushiyan खुशियाँ
+aagman आगमन
+dukan दुकान
+vigyapan विज्ञापन
+patrika पत्रिका
+shubhkamna शुभकामना
+nimantrit निमंत्रित
+pradarshan प्रदर्शन
+nagar नगर
+ravivar रविवार
+somvar सोमवार
+mangalvar मंगलवार
+budhvar बुधवार
+guruvar गुरुवार
+shukravar शुक्रवार
+shanivar शनिवार
 )words"
 };
 }
