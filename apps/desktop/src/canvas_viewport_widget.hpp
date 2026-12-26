@@ -73,12 +73,20 @@ public:
     void zoom_at(double level, QPointF anchor);
     std::function<void(DocumentCoord)> on_add_text;
 
+    std::function<void(double)> size_changed;
     void set_brush_size(double px);
+    float brush_opacity() const {return brush_settings_.opacity;}
+    double brush_hardness() const {return brush_settings_.hardness;}
+    bool local_brush() const {
+        return active_tool_==ActiveTool::SelectBrush ||
+            (active_tool_>=ActiveTool::Blur && active_tool_<=ActiveTool::Warp);
+    }
     [[nodiscard]] double brush_size() const noexcept { return brush_settings_.size_px; }
     void set_brush_hardness(double h);
     void set_brush_opacity(float op);
     void set_brush_color(doc::ColorRgba color);
 
+    void set_vertices(int count){vertices_=count;}
     void set_shape_kind(ShapeToolKind kind);
     void set_shape_fill_color(doc::ColorRgba color);
     void set_shape_stroke_color(doc::ColorRgba color);
@@ -138,6 +146,8 @@ private:
     std::optional<tools::SelectionMask> selection_;
     typo::TextShaper shaper_;
     ActiveTool active_tool_ = ActiveTool::Move;
+    doc::VectorPath shape_path(Rect2d box) const;
+    int vertices_=5;
     ShapeToolKind shape_kind_ = ShapeToolKind::Rectangle;
     doc::ColorRgba shape_fill_{0.24f, 0.52f, 0.94f, 1.0f};
     doc::ColorRgba shape_stroke_{0.10f, 0.12f, 0.16f, 1.0f};

@@ -47,6 +47,7 @@ void MainWindow::build_pixels(){
         auto tool=ActiveTool(int(ActiveTool::Lasso)+i);
         auto* a=menu->addAction(names[i]);
         a->setCheckable(true);
+        a->setData(int(tool));
         group->addAction(a);
         if(i<6)a->setShortcut(QKeySequence(QStringList{"L","Shift+L","Q","N","I","G"}[i]));
         connect(a,&QAction::triggered,this,[this,tool,a]{
@@ -57,6 +58,7 @@ void MainWindow::build_pixels(){
         commands_.push_back({names[i],"Tool",[a]{a->trigger();}});
     }
     menu->addSeparator();
+    menu->setObjectName("pixelMenu");
     for(int i=0;i<4;++i)menu->addAction(QStringList{"Invert selection","Feather 4 px","Expand 3 px","Contract 3 px"}[i],
         [this,i]{canvas_->modify_selection(i);});
     menu->addAction("Selection to layer mask",[this]{
@@ -142,7 +144,7 @@ void MainWindow::pixel_action(ActiveTool tool,const std::vector<DocumentCoord>& 
         },"Connected fill");
         return;
     }
-    double radius=std::clamp(canvas_->brush_size()*.5,1.,180.);
+    double radius=std::max(canvas_->brush_size()*.5,1.);
     edit_layer(*id,[&](auto& next){
         auto previous=start;
         for(auto point:points){
@@ -153,6 +155,11 @@ void MainWindow::pixel_action(ActiveTool tool,const std::vector<DocumentCoord>& 
             for(int x=int(pt.x-radius);x<=int(pt.x+radius);++x){
                 double f=1-std::hypot(pt.x-x,pt.y-y)/radius;
                 if(f<=0 || !permitted(x,y))continue;
+                f=std::min(1.,f/std::max(.001,1.-canvas_->brush_hardness()))*canvas_->brush_opacity();
+                if(sel){
+                    auto sample=l->common.transform.map_point(x+.5,y+.5);
+                    f*=sel->at(int(sample.x),int(sample.y))/255.;
+                }
                 auto p=src.get_pixel(x,y);
                 auto q=p;
                 if(tool==T::Patch || tool==T::Smudge || tool==T::Warp){

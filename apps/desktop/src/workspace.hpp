@@ -10,6 +10,8 @@ class Workspace final : public QTabWidget {
     std::filesystem::path library_;
     MainWindow* page(int index) const;
     void close_tab(int index);
+    void resizeEvent(QResizeEvent* event) override;
+    void adapt_panels();
     void closeEvent(QCloseEvent* event) override;
     bool publish(const QString& file, bool numbers);
 public:

@@ -2,6 +2,17 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
+## Studio controls
+
+Choose a tool from the active tool button above the canvas. Its four menus include all 32 tools. The controls next to the button change with the tool. Ctrl+K also finds tools and commands by name.
+
+- **Move (V)** — Arrange centres the selection, moves it to page edges, flips it or rotates it by a quarter turn. Repeat grid creates independent copies with a shared spacing value in pixels. The first cell is the original. The diagram shows where copies will land, including anything outside the page. Use unlocked layers without grouping or clipping. The grid limit is 200 layers including originals. Undo removes the copies together.
+- **Shape (U)** — Choose a shape, set the stroke width and choose fill and stroke colours. Stars and polygons accept 3–100 points. Hold Shift for equal width and height while drawing shapes or rectangular and elliptical selections.
+- **Text (T)** — Select a text layer to edit its size, tracking and leading in the toolbar. Edit text opens the wording and font dialog. Columns sets up a text frame.
+- **Paint** — Adjust size with the bracket keys. Use the hardness and opacity controls for brushes and local retouching. The selection toolbar includes feather, expand, contract and mask commands.
+- **Layers** — Filter by layer name or type, such as “text” or “vector”. Filtering preserves selected layers. Check the hidden selection count before transforming or deleting. In short windows the Photo workspace collapses Properties and History to leave more room for layers. Use Window → Panels to reopen them.
+- **Colour palettes** — Open the menu beside the palette name to extract six swatches from a small rendered preview. The colours are approximate. A design with fewer than six sampled colours repeats its first colour. Right-click a swatch to edit a custom copy. Save palette as stores it locally for use in other tabs. Switch tabs to refresh the list.
+
 ## Pro workspace preview
 
 - **Projects and pages** — Open and New create separate tabs. Drag tabs to set page order. File → Duplicate as new page creates an independent copy. Save all writes individual OGD files. File → Publish tabs as PDF combines all open tabs into one PDF proof, with optional page numbers. Close unused tabs first, including blank pages. Tab order is session-only. For profiled single-page output use the PDF/X commands below.
@@ -18,9 +29,9 @@ Large exports, OCR and some editing operations run on the UI thread. Test repres
 The first launch opens **Loktak**, a layered travel poster. The Creative library also offers **Frequency**, a geometric music poster. Click a starter to open a fresh editable copy. A saved project remains separate from its starter. Use **Ctrl+N** for a blank print or screen preset, custom pixel dimensions and resolution.
 
 - **Place artwork** by dropping a PNG, JPEG, BMP or WebP on the workspace or pressing **Ctrl+Shift+I**. Support depends on installed Qt image plugins. Images up to 64 megapixels are centred and scaled to fit. The layer retains its source pixels.
-- **Select and arrange** with **V**. Click visible vector, text or raster artwork to select its root layer. Alt-drag moves the current selection without changing it. In Layers, use the checkbox for visibility, F2 to rename and the arrows to reorder. Groups and adjustments are selected from the panel.
+- **Select and arrange** with **V**. Click visible vector, text or raster artwork to select its root layer. Alt-drag moves the current selection without changing it. In Layers, use the checkbox for visibility, F2 to rename and the arrows to reorder. The panel also lets you select groups and adjustments.
 - **Set type** with **T**, then click the canvas. Double-click a text layer to edit the wording, font file, size and tracking. Saved Character styles are available in the editor. Font files stay on the local system.
-- **Build a palette** by choosing one of four colour sets or selecting a custom colour from the top bar. A swatch sets the drawing colour. Apply to selected layer recolours text, fills or vector paths and can be undone.
+- **Build a palette** by choosing a built-in or saved colour set or selecting a custom colour from the top bar. A swatch sets the drawing colour. Apply to selected layer recolours text, fills or vector paths and can be undone.
 - **Reuse a layer** with My assets → Save layer. Insert makes an independent copy in the current project, preserving relative placement. Assets are local, single-layer .ogd files under the application data library directory. Groups and layers linked to a clipping base are excluded.
 - **Navigate** with pointer-centred wheel zoom, Ctrl+0 to fit, or a click in Navigator. Ctrl+K searches tools, starters, effects and exports. Window → Panels reopens hidden docks. Save and restore named panel layouts from Window.
 

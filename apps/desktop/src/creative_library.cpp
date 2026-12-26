@@ -4,6 +4,13 @@
 #include "omega/formats/ogd_format.hpp"
 #include "omega/typography/text_layout.hpp"
 #include <QDir>
+#include <QMenu>
+#include <QInputDialog>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QColorDialog>
+#include <map>
 #include <QRegularExpression>
 #include <QSpinBox>
 #include "omega/tools/vector_shapes.hpp"
@@ -279,6 +286,52 @@ void MainWindow::load_asset() {
     insert_layer(std::move(layer));
 }
 
+namespace {
+QStringList sample_palette(const doc::Document& doc){
+    auto pix=artwork_preview(doc,180).toImage();
+    std::map<unsigned,int> counts;
+    for(int y=0;y<pix.height();++y)for(int x=0;x<pix.width();++x){
+        auto c=pix.pixelColor(x,y);
+        if(c.alpha()>=128)++counts[c.rgb()&0xf8f8f8];
+    }
+    QStringList result;
+    while(result.size()<6&&!counts.empty()){
+        double best=-1;
+        unsigned pick=0;
+        for(auto [value,n]:counts){
+            auto c=QColor::fromRgb(value);
+            int distance=3*255*255;
+            for(const auto& hex:result){
+                QColor prev(hex);
+                auto sq=[](int a){return a*a;};
+                distance=std::min(distance,sq(c.red()-prev.red())+sq(c.green()-prev.green())+sq(c.blue()-prev.blue()));
+            }
+            double score=double(n)*distance;
+            if(score>best){best=score;pick=value;}
+        }
+        result<<QColor::fromRgb(pick).name();
+        counts.erase(pick);
+    }
+    if(!result.empty())while(result.size()<6)result<<result.front();
+    return result;
+}
+QJsonObject read_palettes(settings::SettingsStore& settings){
+    return QJsonDocument::fromJson(QByteArray::fromStdString(settings.get_preference("studio.palettes"))).object();
+}
+void load_saved(QComboBox* list,settings::SettingsStore& settings){
+    auto selected=list->currentText();
+    auto saved=read_palettes(settings);
+    QSignalBlocker block(list);
+    while(list->count()>5)list->removeItem(5);
+    for(auto key:saved.keys()){
+        QStringList colors;
+        for(auto val:saved.value(key).toArray())if(QColor(val.toString()).isValid())colors<<val.toString();
+        if(colors.size()==6)list->addItem(key,colors);
+    }
+    list->setCurrentIndex(std::max(0,list->findText(selected)));
+}
+}
+
 void MainWindow::build_library() {
     setAcceptDrops(true);
     library_=new QDockWidget("Creative library",this);
@@ -339,26 +392,70 @@ void MainWindow::build_library() {
     layout->addWidget(place);
     heading("COLOUR PALETTES");
     auto* palettes=new QComboBox;
-    palettes->addItems({"Lake at dusk","After hours","Orchard","Ink and paper"});
-    layout->addWidget(palettes);
+    palettes->setObjectName("colourSets");
+    palettes->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    palettes->addItem("Lake at dusk",QStringList{"#102f37","#336b66","#78b4a5","#ffedc9","#e9ad72","#f15b38"});
+    palettes->addItem("After hours",QStringList{"#211841","#9276ff","#dfff59","#ff9379","#fe457a","#fff1ec"});
+    palettes->addItem("Orchard",QStringList{"#2a3529","#63824b","#bbd874","#ffcc50","#f77343","#a32e37"});
+    palettes->addItem("Ink and paper",QStringList{"#0e1015","#31343a","#626872","#9da4aa","#dce0e3","#ffffff"});
+    palettes->addItem("Custom",palettes->itemData(0));
+    load_saved(palettes,settings_);
+    auto* paletteRow=new QHBoxLayout;
+    auto* more=new QToolButton;
+    more->setText("•••");more->setToolTip("Extract or save a palette");
+    more->setAccessibleName("Palette options");
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto* menu=new QMenu(more);more->setMenu(menu);
+    paletteRow->addWidget(palettes,1);paletteRow->addWidget(more);layout->addLayout(paletteRow);
     auto* row=new QHBoxLayout;
-    row->setSpacing(4); layout->addLayout(row);
-    for(int i=0;i<6;++i) {
+    row->setSpacing(4);layout->addLayout(row);
+    auto custom=[palettes](QStringList colors){
+        palettes->setItemData(4,colors);
+        palettes->setCurrentIndex(4);
+        // Updating item data alone does not notify the swatches.
+        emit palettes->currentIndexChanged(4);
+    };
+    auto extract=[this,custom]{
+        auto colors=sample_palette(doc_);
+        if(colors.empty()){statusBar()->showMessage("Add visible artwork before sampling",4500);return;}
+        custom(colors);
+        statusBar()->showMessage("Sampled visible colours   ·   Right-click any swatch to edit",4500);
+    };
+    menu->addAction("Extract from artwork",extract);
+    commands_.push_back({"Extract palette from artwork","Colour",extract});
+    menu->addAction("Save palette as…",[this,palettes]{
+        auto name=QInputDialog::getText(this,"Save palette","Name").trimmed().left(40);
+        if(name.isEmpty())return;
+        auto saved=read_palettes(settings_);
+        if(palettes->findText(name)>=0||saved.contains(name)){
+            statusBar()->showMessage("Choose a new palette name",4500);return;
+        }
+        saved[name]=QJsonArray::fromStringList(palettes->currentData().toStringList());
+        if(!settings_.set_preference("studio.palettes",QJsonDocument(saved).toJson(QJsonDocument::Compact).toStdString())){
+            statusBar()->showMessage("Could not save palette",4500);return;
+        }
+        load_saved(palettes,settings_);
+        palettes->setCurrentText(name);
+    });
+    for(int i=0;i<6;++i){
         auto* swatch=new QPushButton;
         swatch->setFixedSize(28,28);
         row->addWidget(swatch);
-        auto update_colour=[swatch,i](int index){
-            static const unsigned colors[][6]={{0x102f37,0x336b66,0x78b4a5,0xffedc9,0xe9ad72,0xf15b38},
-                {0x211841,0x9276ff,0xdfff59,0xff9379,0xfe457a,0xfff1ec},
-                {0x2a3529,0x63824b,0xbbd874,0xffcc50,0xf77343,0xa32e37},
-                {0x0e1015,0x31343a,0x626872,0x9da4aa,0xdce0e3,0xffffff}};
-            const auto c=QColor::fromRgb(colors[index][i]).name();
-            swatch->setToolTip(c); swatch->setAccessibleName(c);
+        auto update_colour=[swatch,i,palettes]{
+            auto c=palettes->currentData().toStringList().value(i);
+            swatch->setProperty("hex",c);
+            swatch->setToolTip(c+"   ·   Right-click to edit");swatch->setAccessibleName(c);
             swatch->setStyleSheet("QPushButton {background:"+c+"; border:1px solid #888888; border-radius:6px;} QPushButton:hover {border:2px solid white;}");
         };
-        update_colour(0);
+        update_colour();
         connect(palettes,&QComboBox::currentIndexChanged,swatch,update_colour);
-        connect(swatch,&QPushButton::clicked,this,[this,swatch]{ choose_ink(QColor(swatch->toolTip())); });
+        connect(swatch,&QPushButton::clicked,this,[this,swatch]{choose_ink(QColor(swatch->property("hex").toString()));});
+        swatch->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(swatch,&QPushButton::customContextMenuRequested,this,[this,custom,i,palettes]{
+            auto colors=palettes->currentData().toStringList();
+            auto c=QColorDialog::getColor(QColor(colors[i]),this,"Edit swatch");
+            if(c.isValid()){colors[i]=c.name();custom(colors);choose_ink(c);}
+        });
     }
     auto* apply=new QPushButton("Apply to selected layer");
     connect(apply,&QPushButton::clicked,this,[this]{
@@ -405,6 +502,7 @@ void MainWindow::build_library() {
 
 namespace omega::ui {
 void MainWindow::refresh_assets(){
+    if(auto* sets=findChild<QComboBox*>("colourSets"))load_saved(sets,settings_);
     auto selected=assets_->currentData();
     assets_->clear();
     const QDir folder(QString::fromStdU16String(library_path_.u16string()));

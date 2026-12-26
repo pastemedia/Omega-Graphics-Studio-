@@ -24,6 +24,8 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QApplication>
+#include <QActionGroup>
+#include <QDoubleSpinBox>
 #include <QToolBar>
 #include <cmath>
 
@@ -344,6 +346,42 @@ bool MainWindow::pro_tests(){
     preview_export();
     if(!preview)return false;
     auto orig=doc_.snapshot();auto selected=canvas_->selected_layer();auto rev=saved_revision_;
+    auto* group=findChild<QToolBar*>("Tools")->actions().front()->actionGroup();
+    if(group->actions().size()!=32)return false;
+    for(auto* a:group->actions()){
+        a->trigger();
+        if(tool_picker_->text()!=a->text()||int(canvas_->active_tool())!=a->data().toInt())return false;
+        if(canvas_->active_tool()==ActiveTool::Text){
+            auto* field=context_->findChild<QDoubleSpinBox*>("typeField0");
+            if(!field||!field->isEnabled())return false;
+            field->setValue(44);
+            if(doc_.layers.at(*selected).text.font_size_px!=44||!undo_.undo(doc_))return false;
+        }
+        if(canvas_->active_tool()==ActiveTool::Shape){
+            auto* shapes=findChild<QComboBox*>("shapePreset");
+            shapes->setCurrentIndex(4);
+            if(!findChild<QSpinBox*>("shapeVertices")->isEnabled())return false;
+            shapes->setCurrentIndex(0);
+        }
+    }
+    group->actions().front()->trigger();
+    layer_filter_->setText("text");
+    int matches=0;
+    for(int i=0;i<layers_list_->count();++i)if(!layers_list_->item(i)->isHidden())++matches;
+    layer_filter_->clear();
+    if(matches!=4||canvas_->selected_layer()!=selected)return false;
+    for(auto& entry:commands_)if(entry.label=="Extract palette from artwork")entry.action();
+    auto* sets=findChild<QComboBox*>("colourSets");
+    if(sets->currentIndex()!=4||sets->currentData().toStringList().size()!=6)return false;
+    sets->setCurrentIndex(0);
+    arrange_selection(0);
+    auto b=canvas_->bounds();
+    if(std::abs(b.x+b.w/2-720)>.01||std::abs(b.y+b.h/2-540)>.01||!undo_.undo(doc_))return false;
+    if(repeat_grid(20,20,10)||!repeat_grid(3,2,12)||canvas_->objects().size()!=6||
+       doc_.layers.size()!=orig.layers.size()+5||!doc_.validate_invariants()||!undo_.undo(doc_)||
+       doc_.layers.size()!=orig.layers.size()||!undo_.redo(doc_)||!doc_.validate_invariants()||!undo_.undo(doc_))return false;
+    canvas_->set_selected_layer(selected);
+    refresh_panels();
     if(qEnvironmentVariableIsSet("OMEGA_TEST_QR")){
         QTimer::singleShot(0,this,[]{
             if(auto* dlg=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){

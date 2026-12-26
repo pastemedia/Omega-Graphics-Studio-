@@ -4,6 +4,11 @@
 #include "omega/typography/text_layout.hpp"
 #include "omega/typography/font_fallback.hpp"
 #include <QPainter>
+#include <QActionGroup>
+#include <QMenu>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QDoubleSpinBox>
 #include <QShortcut>
@@ -181,6 +186,35 @@ void MainWindow::build_context(){
     addToolBarBreak();
     context_=addToolBar("Selection");
     context_->setObjectName("Selection");
+    using T=ActiveTool;
+    tool_picker_=new QToolButton;
+    tool_picker_->setObjectName("activeTool");
+    tool_picker_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    tool_picker_->setPopupMode(QToolButton::InstantPopup);
+    tool_picker_->setMinimumWidth(120);
+    tool_picker_->setToolTip("Choose a tool");
+    auto* chooser=new QMenu(tool_picker_);
+    auto* paint=chooser->addMenu("Paint and retouch");
+    auto* select=chooser->addMenu("Select");
+    auto* draw=chooser->addMenu("Draw and type");
+    auto* view=chooser->addMenu("Arrange and navigate");
+    auto* group=findChild<QToolBar*>("Tools")->actions().front()->actionGroup();
+    for(auto* a:group->actions()){
+        auto t=T(a->data().toInt());
+        QMenu* menu=paint;
+        if((t>=T::SelectRect&&t<=T::MagicWand)||(t>=T::Lasso&&t<=T::SelectBrush))menu=select;
+        if((t>=T::Pen&&t<=T::Text)||t==T::Pencil||t==T::Line)menu=draw;
+        if(t==T::Move||t==T::Dimension||(t>=T::Crop&&t<=T::Zoom))menu=view;
+        menu->addAction(a);
+    }
+    tool_picker_->setMenu(chooser);
+    context_->addWidget(tool_picker_);
+    context_->addSeparator();
+    int start=int(context_->actions().size());
+    auto section=[&](const char* name){
+        auto actions=context_->actions();
+        for(;start<actions.size();++start)actions[start]->setProperty("section",QString(name));
+    };
     context_text_=new QLabel;
     context_text_->setMinimumWidth(106);
     context_->addWidget(context_text_);
@@ -213,9 +247,101 @@ void MainWindow::build_context(){
     context_->addAction("Group",QKeySequence("Ctrl+G"),this,[this]{group_selection(false);});
     context_->addAction("Ungroup",QKeySequence("Ctrl+Shift+G"),this,[this]{group_selection(true);});
     context_->addAction("Gradient",this,&MainWindow::gradient_dialog);
-    context_->addAction("Columns",this,[this]{generate_layout(6);});
-    context_->addAction("Rosette",this,[this]{generate_layout(2);});
-    context_->addAction("Table",this,[this]{generate_layout(0);});
+    auto* arrange=new QToolButton;
+    arrange->setText("Arrange");
+    arrange->setPopupMode(QToolButton::InstantPopup);
+    auto* options=new QMenu(arrange);
+    const QStringList operations={"Centre on page","Centre horizontally","Centre vertically",
+        "Align to left edge","Align to right edge","Align to top edge","Align to bottom edge",
+        "Flip horizontally","Flip vertically","Rotate 90° clockwise","Rotate 90° counterclockwise"};
+    for(int i=0;i<operations.size();++i){
+        if(i==3||i==7)options->addSeparator();
+        auto run=[this,i]{arrange_selection(i);};
+        options->addAction(operations[i],run);
+        commands_.push_back({operations[i],"Arrange",run});
+    }
+    arrange->setMenu(options);
+    context_->addWidget(arrange);
+    context_->addAction("Repeat grid…",this,&MainWindow::repeat_dialog);
+    commands_.push_back({"Repeat grid","Arrange",[this]{repeat_dialog();}});
+    section("object");
+
+    auto percent=[&](QString label,int value,auto apply){
+        auto* field=new QSpinBox;
+        field->setRange(label=="Opacity"?1:0,100);
+        field->setValue(value);
+        field->setPrefix(label+"  ");field->setSuffix("%");
+        field->setAccessibleName(label);
+        connect(field,&QSpinBox::valueChanged,this,apply);
+        context_->addWidget(field);
+    };
+    percent("Hardness",int(std::lround(canvas_->brush_hardness()*100)),[this](int v){canvas_->set_brush_hardness(v/100.);});
+    percent("Opacity",int(std::lround(canvas_->brush_opacity()*100)),[this](int v){canvas_->set_brush_opacity(float(v)/100.f);});
+    section("paint");
+
+    auto* source=findChild<QComboBox*>("shapePreset");
+    auto* shapes=new QComboBox;
+    for(int i=0;i<source->count();++i)shapes->addItem(source->itemText(i));
+    connect(source,&QComboBox::currentIndexChanged,shapes,&QComboBox::setCurrentIndex);
+    connect(shapes,&QComboBox::currentIndexChanged,source,&QComboBox::setCurrentIndex);
+    context_->addWidget(shapes);
+    auto* points=new QSpinBox;
+    auto* original=findChild<QSpinBox*>("shapeVertices");
+    points->setRange(3,100);points->setValue(original->value());points->setPrefix("Points  ");
+    points->setEnabled(false);
+    connect(shapes,&QComboBox::currentIndexChanged,points,[points](int i){points->setEnabled(i>=3);});
+    connect(original,&QSpinBox::valueChanged,points,&QSpinBox::setValue);
+    connect(points,&QSpinBox::valueChanged,original,&QSpinBox::setValue);
+    context_->addWidget(points);
+    context_->addAction("Fill…",ink_button_,&QPushButton::click);
+    context_->addAction("Stroke…",findChild<QPushButton*>("strokeColour"),&QPushButton::click);
+    auto* outline=findChild<QDoubleSpinBox*>("outlineWidth");
+    auto* width=new QDoubleSpinBox;
+    width->setRange(0,64);width->setValue(outline->value());width->setSuffix(" px");
+    width->setPrefix("Stroke  ");
+    connect(outline,&QDoubleSpinBox::valueChanged,width,&QDoubleSpinBox::setValue);
+    connect(width,&QDoubleSpinBox::valueChanged,outline,&QDoubleSpinBox::setValue);
+    context_->addWidget(width);
+    section("shape");
+
+    for(auto* a:findChild<QMenu*>("pixelMenu")->actions()){
+        if(a->isSeparator()||a->isCheckable())continue;
+        context_->addAction(a->text(),a,&QAction::trigger);
+    }
+    context_->addAction("Clear",canvas_,&CanvasViewportWidget::clear_selection);
+    section("selection");
+    const QStringList labels={"Size","Tracking","Leading"};
+    for(int i=0;i<3;++i){
+        auto* field=new QDoubleSpinBox;
+        field->setObjectName("typeField"+QString::number(i));
+        field->setAccessibleName(labels[i]);
+        field->setPrefix(labels[i]+"  ");
+        field->setSuffix(i==0?" px":i==1?" em":" ×");
+        field->setRange(i==0?1.:i==1?-.5:.1,i==0?4096.:i==1?2.:10.);
+        field->setSingleStep(i==0?1.:i==1?.01:.05);
+        field->setKeyboardTracking(false);
+        connect(field,&QDoubleSpinBox::valueChanged,this,[this,i](double value){
+            auto id=canvas_->selected_layer();
+            auto* l=id?doc_.find_layer(*id):nullptr;
+            if(!l||l->common.kind!=doc::LayerKind::Text||canvas_->objects().size()!=1)return;
+            edit_layer(*id,[&](doc::Layer& next){
+                if(i==0)next.text.font_size_px=value;
+                if(i==1)next.text.tracking_em=value;
+                if(i==2)next.text.leading_multiplier=value;
+            },"Adjust typography");
+        });
+        context_->addWidget(field);
+    }
+    context_->addAction("Edit text…",this,[this]{
+        if(auto id=canvas_->selected_layer();id&&doc_.find_layer(*id)&&doc_.layers.at(*id).common.kind==doc::LayerKind::Text)
+            edit_type({},id);
+        else statusBar()->showMessage("Select a text layer first",4000);
+    });
+    context_->addAction("Columns…",this,[this]{generate_layout(6);});
+    section("type");
+    auto* guide=new QLabel;
+    guide->setStyleSheet("padding:0 10px; color:#9994d9;");
+    tool_hint_=guide;context_->addWidget(guide);
     auto* focus=new QShortcut(QKeySequence("F10"),this);
     connect(focus,&QShortcut::activated,this,[this,layout=QByteArray()]()mutable{
         if(layout.isEmpty()){
@@ -227,6 +353,50 @@ void MainWindow::build_context(){
 }
 void MainWindow::update_context(){
     if(!context_)return;
+    using T=ActiveTool;
+    auto tool=canvas_->active_tool();
+    auto* group=findChild<QToolBar*>("Tools")->actions().front()->actionGroup();
+    if(auto* a=group->checkedAction()){
+        tool_picker_->setText(a->text());
+        tool_picker_->setIcon(a->icon());
+    }
+    QString section,hint;
+    if(tool==T::Move||tool==T::NodeEdit)section="object";
+    else if(tool==T::Text){section="type";hint="Click the page to add text";}
+    else if(tool==T::Shape){section="shape";hint="Shift-drag for equal sides";}
+    else if((tool>=T::SelectRect&&tool<=T::MagicWand)||(tool>=T::Lasso&&tool<=T::SelectBrush))section="selection";
+    else if((tool>=T::Brush&&tool<=T::Heal)||canvas_->local_brush()){
+        section="paint";
+        hint=tool==T::CloneStamp||tool==T::Heal?"Alt-click to sample   ·   Click to apply":
+             tool==T::Patch?"Drag from source to destination":"[  ]   Adjust brush size";
+    }else if(tool==T::Crop)hint="Drag to set the crop area";
+    else if(tool==T::Pen)hint="Click to add points   ·   Enter to finish";
+    else if(tool==T::Eyedropper)hint="Click the artwork to sample a colour";
+    else if(tool==T::Dimension)hint="Drag to measure in pixels and millimetres";
+    else if(tool==T::Zoom||tool==T::Hand)hint="Ctrl+0   Fit page";
+    else if(tool==T::Line||tool==T::Pencil)hint="Drag to draw a vector path";
+    else hint="Click a region on a canvas-aligned raster layer";
+    auto* sizeControl=findChild<QAction*>("brushControl");
+    sizeControl->setVisible(section=="paint"||tool==T::SelectBrush||tool==T::Line||tool==T::Pencil);
+    if(section=="type"){
+        auto id=canvas_->selected_layer();
+        auto* l=id?doc_.find_layer(*id):nullptr;
+        bool enabled=l&&l->common.kind==doc::LayerKind::Text&&canvas_->objects().size()==1;
+        for(int i=0;i<3;++i){
+            auto* field=context_->findChild<QDoubleSpinBox*>("typeField"+QString::number(i));
+            QSignalBlocker block(field);
+            field->setEnabled(enabled);
+            if(enabled)field->setValue(i==0?l->text.font_size_px:i==1?l->text.tracking_em:l->text.leading_multiplier);
+        }
+        if(enabled)hint.clear();
+    }
+    for(auto* action:context_->actions()){
+        auto tag=action->property("section");
+        if(tag.isValid())action->setVisible(tag.toString()==section);
+    }
+    tool_hint_->setVisible(!hint.isEmpty());
+    tool_hint_->setText(hint);
+    if(section!="object")return;
     auto b=canvas_->bounds();
     context_text_->setText(QString("  %1 selected").arg(canvas_->objects().size()));
     const double vals[]={b.x,b.y,b.w,b.h,0};
@@ -236,5 +406,122 @@ void MainWindow::update_context(){
         spin->setEnabled(!b.empty());
         if(!spin->hasFocus() || i==4)spin->setValue(vals[i]);
     }
+}
+}
+
+namespace omega::ui {
+void MainWindow::filter_layers(){
+    const auto query=layer_filter_->text().simplified();
+    const QSignalBlocker block(layers_list_);
+    static const QStringList kinds{"raster image","vector","text","shape","adjustment","group",
+                                   "smart object","fill","reference"};
+    int hidden=0,matched=0;
+    for(int i=0;i<layers_list_->count();++i){
+        auto* item=layers_list_->item(i);
+        const auto id=uuid_from_string(item->data(Qt::UserRole).toString().toStdString());
+        const auto* l=id?doc_.find_layer(*id):nullptr;
+        QString label=item->text();
+        if(l)label+=" "+kinds.value(int(l->common.kind));
+        bool match=label.contains(query,Qt::CaseInsensitive);
+        if(!match&&item->isSelected())++hidden;
+        if(match)++matched;
+        item->setHidden(!match);
+    }
+    layers_dock_->setWindowTitle(query.isEmpty()?"Layers":QString("Layers  ·  %1 found").arg(matched)+
+        (hidden?QString("  ·  %1 selected outside filter").arg(hidden):QString()));
+}
+
+void MainWindow::arrange_selection(int op){
+    auto box=canvas_->bounds();
+    if(box.empty()){statusBar()->showMessage("Select artwork to arrange",4000);return;}
+    double w=double(doc_.pixel_dimensions.width),h=double(doc_.pixel_dimensions.height);
+    double x=box.x+box.w/2,y=box.y+box.h/2;
+    if(op<7){
+        const double dx[]={w/2-x,w/2-x,0,-box.x,w-box.right(),0,0};
+        const double dy[]={h/2-y,0,h/2-y,0,0,-box.y,h-box.bottom()};
+        canvas_->transform_objects(Transform2d::translate(dx[op],dy[op]));
+    }else{
+        auto delta=op==7?Transform2d::scale(-1,1):op==8?Transform2d::scale(1,-1):
+            Transform2d::rotate(op==9?1.5707963267948966:-1.5707963267948966);
+        canvas_->transform_objects(Transform2d::translate(-x,-y).compose(delta).compose(Transform2d::translate(x,y)));
+    }
+}
+
+bool MainWindow::repeat_grid(int columns,int rows,double gap){
+    auto ids=canvas_->objects();
+    auto box=canvas_->bounds();
+    if(box.empty()||columns<1||rows<1||columns>20||rows>20||columns*rows<2||
+       ids.size()*size_t(columns*rows)>200||gap<0)return false;
+    for(auto id:ids){
+        const auto& l=doc_.layers.at(id);
+        if(l.common.kind==doc::LayerKind::Group||l.common.clipping_base_id||
+           (l.common.lock_flags&doc::LockPosition))return false;
+    }
+    std::vector<std::unique_ptr<cmd::ICommand>> steps;
+    auto all=ids;
+    for(int row=0;row<rows;++row)for(int col=0;col<columns;++col){
+        if(!row&&!col)continue;
+        auto offset=Transform2d::translate(col*(box.w+gap),row*(box.h+gap));
+        for(auto id:ids){
+            auto copy=doc_.layers.at(id).snapshot();
+            copy.common.id=generate_uuid_v4();
+            copy.common.name+=" · "+std::to_string(row+1)+"/"+std::to_string(col+1);
+            copy.common.transform=copy.common.transform.compose(offset);
+            all.push_back(copy.common.id);
+            steps.push_back(std::make_unique<cmd::AddLayerCommand>(std::move(copy)));
+        }
+    }
+    if(!dispatcher_.dispatch(doc_,std::make_unique<cmd::TransactionCommand>("Repeat grid",std::move(steps)),false))return false;
+    canvas_->select_objects(all);
+    refresh_panels();
+    return true;
+}
+
+void MainWindow::repeat_dialog(){
+    auto box=canvas_->bounds();
+    if(box.empty()){statusBar()->showMessage("Select artwork to repeat",4500);return;}
+    QDialog d(this);d.setWindowTitle("Repeat grid");
+    QFormLayout form(&d);
+    QSpinBox cols,rows;
+    for(auto* field:{&cols,&rows}){field->setRange(1,20);field->setValue(2);}
+    QDoubleSpinBox gap;gap.setRange(0,10000);gap.setSuffix(" px");gap.setValue(12);
+    form.addRow("Columns",&cols);form.addRow("Rows",&rows);form.addRow("Spacing",&gap);
+    QLabel diagram,info;diagram.setFixedSize(320,164);
+    form.addRow(&diagram);form.addRow(&info);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    buttons.button(QDialogButtonBox::Ok)->setText("Create copies");
+    form.addRow(&buttons);
+    auto update_grid=[&]{
+        int nx=cols.value(),ny=rows.value();
+        double dx=box.w+gap.value(),dy=box.h+gap.value();
+        double w=nx*dx-gap.value(),h=ny*dy-gap.value();
+        double pw=double(doc_.pixel_dimensions.width),ph=double(doc_.pixel_dimensions.height);
+        Rect2d extent{box.x,box.y,w,h};
+        auto bounds=extent.united({0,0,pw,ph});
+        QPixmap pix(diagram.size());pix.fill(QColor("#171920"));
+        QPainter p(&pix);
+        double scale=std::min(300/bounds.w,144/bounds.h);
+        p.translate(160,82);p.scale(scale,scale);p.translate(-bounds.x-bounds.w/2,-bounds.y-bounds.h/2);
+        p.fillRect(QRectF(0,0,pw,ph),QColor("#393d4a"));
+        p.setPen(QPen(QColor("#171920"),0));
+        for(int j=0;j<ny;++j)for(int i=0;i<nx;++i){
+            p.setBrush(QColor(i||j?"#a699ff":"#67d5ba"));
+            p.drawRect(QRectF(box.x+i*dx,box.y+j*dy,box.w,box.h));
+        }
+        p.end();diagram.setPixmap(pix);
+        auto count=canvas_->objects().size()*size_t(nx*ny);
+        bool allowed=count<=200&&nx*ny>1;
+        bool clipped=box.x<0||box.y<0||extent.right()>pw||extent.bottom()>ph;
+        info.setText(QString("%1 × %2 px   ·   %3 layers\n").arg(w,0,'f',1).arg(h,0,'f',1).arg(count)+
+            (!allowed?"Choose at least two cells and up to 200 layers":clipped?"Parts of the grid will fall outside the page":"Grid fits on the page"));
+        buttons.button(QDialogButtonBox::Ok)->setEnabled(allowed);
+    };
+    connect(&gap,&QDoubleSpinBox::valueChanged,&d,update_grid);
+    for(auto* field:{&cols,&rows})connect(field,&QSpinBox::valueChanged,&d,update_grid);
+    connect(&buttons,&QDialogButtonBox::accepted,&d,&QDialog::accept);
+    connect(&buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
+    update_grid();
+    if(d.exec()==QDialog::Accepted&&!repeat_grid(cols.value(),rows.value(),gap.value()))
+        statusBar()->showMessage("Choose unlocked, ungrouped layers without clipping",5000);
 }
 }

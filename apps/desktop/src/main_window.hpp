@@ -12,6 +12,8 @@
 #include <QComboBox>
 #include <QDockWidget>
 #include <QLabel>
+#include <QLineEdit>
+#include <QToolButton>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QPushButton>
@@ -40,6 +42,13 @@ private:
     void build_production();
     void build_context();
     void update_context();
+    void repeat_dialog();
+    bool repeat_grid(int columns,int rows,double gap);
+    void arrange_selection(int op);
+    void filter_layers();
+    QLineEdit* layer_filter_=nullptr;
+    QToolButton* tool_picker_=nullptr;
+    QLabel* tool_hint_=nullptr;
     void group_selection(bool ungroup);
     void open_design(doc::Document next);
     void show_catalogue();

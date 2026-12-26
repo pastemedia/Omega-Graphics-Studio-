@@ -184,6 +184,8 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
         QPlainTextEdit {background:%3; color:%1; padding:8px;}
         QDockWidget::title {padding:7px 10px; font-weight:600;}
         QToolBar {spacing:4px;}
+        QToolButton#activeTool {background:#433a74; color:white; border-radius:5px; padding:4px 14px 4px 7px;}
+        QToolButton#activeTool:hover {background:#5c4f9e;}
         QToolBar#Tools {background:#272932; padding:5px;}
         QToolBar#Tools QToolButton {padding:5px;}
         QToolBar#Tools QToolButton:checked, QPushButton:checked {background:#5547ae; color:white; border-color:#9e91fd;}
@@ -236,13 +238,16 @@ void MainWindow::switch_persona(StudioPersona persona) {
     set_vis(char_dock_, is_prepress || is_vector);
     set_vis(para_dock_, is_prepress);
     set_vis(preflight_dock_, is_prepress);
-    set_vis(props_dock_, is_photo || is_vector);
-    set_vis(history_dock_, is_photo || is_develop);
+    const bool compactPhoto=is_photo && property("compactPanels").toBool();
+    props_dock_->setProperty("collapsedForHeight",compactPhoto);
+    history_dock_->setProperty("collapsedForHeight",compactPhoto);
+    set_vis(props_dock_, (is_photo && !compactPhoto) || is_vector);
+    set_vis(history_dock_, (is_photo && !compactPhoto) || is_develop);
 
     if (is_develop && develop_dock_) develop_dock_->raise();
     if (is_vector && vector_dock_) vector_dock_->raise();
     if (is_prepress && preflight_dock_) preflight_dock_->raise();
-    if (is_photo && layers_dock_) { layers_dock_->raise(); histogram_dock_->raise(); props_dock_->raise(); }
+    if (is_photo && layers_dock_) { layers_dock_->raise(); histogram_dock_->raise(); if(!compactPhoto)props_dock_->raise(); }
 
     refresh_panels();
 }
@@ -425,12 +430,18 @@ void MainWindow::build_menus_and_bars() {
 
     auto* brush_sz_spin = new QDoubleSpinBox(top_bar);
     brush_sz_spin->setRange(1.0, 512.0);
+    brush_sz_spin->setDecimals(0);
+    brush_sz_spin->setObjectName("brushSize");
+    canvas_->size_changed=[brush_sz_spin](double px){
+        QSignalBlocker blocker(brush_sz_spin);
+        brush_sz_spin->setValue(px);
+    };
     brush_sz_spin->setValue(18.0);
-    brush_sz_spin->setPrefix("Brush ");
+    brush_sz_spin->setPrefix("Size ");
     brush_sz_spin->setSuffix(" px");
     connect(brush_sz_spin, &QDoubleSpinBox::valueChanged, canvas_,
             &CanvasViewportWidget::set_brush_size);
-    top_bar->addWidget(brush_sz_spin);
+    top_bar->addWidget(brush_sz_spin)->setObjectName("brushControl");
 
     ink_button_=new QPushButton;
     ink_button_->setToolTip("Brush, shape and text colour");
@@ -475,7 +486,7 @@ void MainWindow::build_menus_and_bars() {
         act->setShortcut(QKeySequence(shortcut));
         act->setToolTip(QString("%1 (%2)").arg(label, shortcut));
         tool_group->addAction(act);
-        connect(act, &QAction::triggered, this, [this, tool] { canvas_->set_active_tool(tool); update_context(); });
+        connect(act, &QAction::triggered, this, [this, tool] { canvas_->set_active_tool(tool); update_context();canvas_->setFocus(); });
     };
 
     add_tool("Move", "move", "V", ActiveTool::Move, true);
@@ -548,6 +559,12 @@ void MainWindow::build_docks() {
     blend_row->addWidget(opacity_slider_);
     opacity_value_=new QLabel("100%");
     blend_row->addWidget(opacity_value_);
+    layer_filter_=new QLineEdit;
+    layer_filter_->setClearButtonEnabled(true);
+    layer_filter_->setPlaceholderText("Find layers by name or type");
+    layer_filter_->setAccessibleName("Filter layers");
+    ll->addWidget(layer_filter_);
+    connect(layer_filter_,&QLineEdit::textChanged,this,[this]{filter_layers();});
     ll->addLayout(blend_row);
 
     layers_list_ = new QListWidget(lw);
@@ -802,22 +819,32 @@ void MainWindow::build_docks() {
     auto* vl = new QVBoxLayout(vw);
 
     auto* shape_combo = new QComboBox(vw);
-    shape_combo->addItems({"Rectangle", "Rounded Rect", "Ellipse", "Polygon (6)", "Star (5)"});
+    shape_combo->setObjectName("shapePreset");
+    shape_combo->addItems({"Rectangle", "Rounded Rect", "Ellipse", "Polygon", "Star"});
     connect(shape_combo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         canvas_->set_shape_kind(static_cast<ShapeToolKind>(std::clamp(idx, 0, 4)));
     });
     vl->addWidget(shape_combo);
+    auto* vertices=new QSpinBox;
+    vertices->setObjectName("shapeVertices");
+    vertices->setRange(3,100);vertices->setValue(5);vertices->setPrefix("Points  ");
+    vertices->setEnabled(false);
+    connect(shape_combo,&QComboBox::currentIndexChanged,vertices,[vertices](int i){vertices->setEnabled(i>=3);});
+    connect(vertices,&QSpinBox::valueChanged,canvas_,&CanvasViewportWidget::set_vertices);
+    vl->addWidget(vertices);
 
     auto* style_row = new QHBoxLayout();
     auto* fill_btn = new QPushButton("Fill", vw);
     auto* stroke_btn = new QPushButton("Stroke", vw);
+    stroke_btn->setObjectName("strokeColour");
     auto* sw_spin = new QDoubleSpinBox(vw);
+    sw_spin->setObjectName("outlineWidth");
     sw_spin->setRange(0.0, 64.0);
     sw_spin->setValue(2.0);
     sw_spin->setSuffix(" px");
     connect(fill_btn, &QPushButton::clicked, this, [this] {
         const QColor c = QColorDialog::getColor(QColor(61, 133, 240), this, "Shape Fill");
-        if (c.isValid()) canvas_->set_shape_fill_color(to_omega_color(c));
+        if (c.isValid()) choose_ink(c);
     });
     connect(stroke_btn, &QPushButton::clicked, this, [this] {
         const QColor c = QColorDialog::getColor(QColor(26, 30, 40), this, "Shape Stroke");
@@ -1299,6 +1326,7 @@ void MainWindow::refresh_panels() {
         layers_list_->item(i)->setSelected(std::find(ids.begin(),ids.end(),id)!=ids.end());
     }
     syncing_layers_ui_ = false;
+    filter_layers();
 
     sync_selection();
     update_context();

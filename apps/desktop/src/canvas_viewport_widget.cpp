@@ -22,7 +22,11 @@ namespace omega::ui {
 namespace {
 constexpr int kRulerSize = 22;
 
-Rect2d normalize_rect(DocumentCoord a, DocumentCoord b) noexcept {
+Rect2d normalize_rect(DocumentCoord a, DocumentCoord b,bool square) noexcept {
+    if(square){
+        double side=std::max(std::abs(a.x-b.x),std::abs(a.y-b.y));
+        b={a.x+std::copysign(side,b.x-a.x),a.y+std::copysign(side,b.y-a.y)};
+    }
     const double x = std::min(a.x, b.x);
     const double y = std::min(a.y, b.y);
     return Rect2d{x, y, std::abs(b.x - a.x), std::abs(b.y - a.y)};
@@ -148,6 +152,7 @@ void CanvasViewportWidget::reset_view() {
 
 void CanvasViewportWidget::set_brush_size(double px) {
     brush_settings_.size_px = std::clamp(px, 1.0, 512.0);
+    if(size_changed)size_changed(brush_settings_.size_px);
     update();
 }
 
@@ -280,6 +285,18 @@ std::optional<Uuid> CanvasViewportWidget::find_target_vector_layer() const noexc
         }
     }
     return std::nullopt;
+}
+
+doc::VectorPath CanvasViewportWidget::shape_path(Rect2d r)const{
+    const DocumentCoord center{r.x+r.w*.5,r.y+r.h*.5};
+    double radius=std::min(r.w,r.h)*.5;
+    switch(shape_kind_){
+    case ShapeToolKind::Ellipse:return tools::make_ellipse(r);
+    case ShapeToolKind::RoundedRect:return tools::make_rectangle(r,std::min(16.,radius*.35));
+    case ShapeToolKind::Polygon:return tools::make_regular_polygon(center,radius,vertices_);
+    case ShapeToolKind::Star:return tools::make_star(center,radius,radius*.45,vertices_);
+    default:return tools::make_rectangle(r);
+    }
 }
 
 void CanvasViewportWidget::commit_vector_layer(doc::VectorPath path, const std::string& name) {
@@ -436,10 +453,14 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
             if (selecting_ellipse_) p.drawEllipse(pr);
             else p.drawRect(pr);
         } else {
-            p.setPen(QPen(QColor(96, 165, 250), 1.5));
-            p.setBrush(QColor(96, 165, 250, 50));
-            if (shape_kind_ == ShapeToolKind::Ellipse) p.drawEllipse(pr);
-            else p.drawRect(pr);
+            p.save();
+            auto colour=[](auto c){return QColor::fromRgbF(c.r,c.g,c.b,c.a);};
+            p.setOpacity(.8);
+            if(shape_stroke_width_>0)p.setPen(QPen(colour(shape_stroke_),shape_stroke_width_*viewport_.zoom));
+            else p.setPen(Qt::NoPen);
+            p.setBrush(colour(shape_fill_));
+            p.drawPath(to_qpainter_path(shape_path(drag_preview_rect_),Transform2d::identity(),viewport_));
+            p.restore();
         }
     }
 
@@ -496,7 +517,7 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
     }
 
     // Subtle brush cursor ring
-    if (active_tool_ == ActiveTool::Brush || active_tool_ == ActiveTool::Eraser ||
+    if (local_brush() || active_tool_ == ActiveTool::Brush || active_tool_ == ActiveTool::Eraser ||
         active_tool_ == ActiveTool::CloneStamp || active_tool_ == ActiveTool::Heal) {
         const ViewportCoord cp = viewport_.doc_to_viewport(cursor_doc_);
         const double r = std::max(2.0, brush_settings_.size_px * 0.5 * viewport_.zoom);
@@ -773,7 +794,7 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
         (void)brush_engine_.add_sample(doc_, tools::PointerSample{doc_pt, 1.0f, 0.0});
         update();
     } else if (selecting_ || drawing_shape_) {
-        drag_preview_rect_ = normalize_rect(drag_start_doc_, doc_pt);
+        drag_preview_rect_ = normalize_rect(drag_start_doc_, doc_pt,event->modifiers().testFlag(Qt::ShiftModifier));
         update();
     } else if (dragging_node_idx_.has_value()) {
         if (const auto vid = find_target_vector_layer()) {
@@ -804,7 +825,7 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
                           doc_pt.x - crop_start_doc_.x, doc_pt.y - crop_start_doc_.y};
         last_snap_ = crop_tool_.set_rect(doc_, rect, viewport_.zoom, snap_cfg_);
         update();
-    } else if (pen_active_ || active_tool_ == ActiveTool::Brush ||
+    } else if (local_brush() || pen_active_ || active_tool_ == ActiveTool::Brush ||
                active_tool_ == ActiveTool::Eraser || active_tool_ == ActiveTool::CloneStamp ||
                active_tool_ == ActiveTool::Heal) {
         update();
@@ -840,7 +861,7 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
         update();
     }
     if (selecting_) {
-        const Rect2d r = normalize_rect(drag_start_doc_, doc_pt);
+        const Rect2d r = normalize_rect(drag_start_doc_, doc_pt,event->modifiers().testFlag(Qt::ShiftModifier));
         selecting_ = false;
         drag_preview_rect_ = Rect2d{};
         if (r.w >= 1.0 && r.h >= 1.0) {
@@ -856,37 +877,12 @@ void CanvasViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
         update();
     }
     if (drawing_shape_) {
-        const Rect2d r = normalize_rect(drag_start_doc_, doc_pt);
+        const Rect2d r = normalize_rect(drag_start_doc_, doc_pt,event->modifiers().testFlag(Qt::ShiftModifier));
         drawing_shape_ = false;
         drag_preview_rect_ = Rect2d{};
         if (r.w >= 2.0 && r.h >= 2.0) {
-            const DocumentCoord center{r.x + r.w * 0.5, r.y + r.h * 0.5};
-            const double rad = std::min(r.w, r.h) * 0.5;
-            doc::VectorPath vp;
-            std::string label = "Shape";
-            switch (shape_kind_) {
-            case ShapeToolKind::Rectangle:
-                vp = tools::make_rectangle(r, 0.0);
-                label = "Rectangle";
-                break;
-            case ShapeToolKind::RoundedRect:
-                vp = tools::make_rectangle(r, std::min(16.0, rad * 0.35));
-                label = "Rounded Rect";
-                break;
-            case ShapeToolKind::Ellipse:
-                vp = tools::make_ellipse(r);
-                label = "Ellipse";
-                break;
-            case ShapeToolKind::Polygon:
-                vp = tools::make_regular_polygon(center, rad, 6);
-                label = "Polygon";
-                break;
-            case ShapeToolKind::Star:
-                vp = tools::make_star(center, rad, rad * 0.45, 5);
-                label = "Star";
-                break;
-            }
-            commit_vector_layer(std::move(vp), label);
+            const char* names[]={"Rectangle","Rounded Rect","Ellipse","Polygon","Star"};
+            commit_vector_layer(shape_path(r),names[int(shape_kind_)]);
         }
         update();
     }

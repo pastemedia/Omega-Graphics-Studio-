@@ -10,9 +10,11 @@
 #include <QMessageBox>
 #include <QSaveFile>
 #include <QScreen>
+#include <QResizeEvent>
 #include <QShortcut>
 #include <QTabBar>
 #include <QTimer>
+#include <QToolBar>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFWriter.hh>
 
@@ -35,7 +37,7 @@ Workspace::Workspace(doc::Document doc,settings::SettingsStore& settings,
     connect(plus,&QPushButton::clicked,this,[this]{page(currentIndex())->new_project_dialog();});
     connect(this,&QTabWidget::tabCloseRequested,this,&Workspace::close_tab);
     connect(this,&QTabWidget::currentChanged,this,[this](int i){
-        if(i>=0){setWindowTitle(page(i)->windowTitle());page(i)->refresh_assets();}
+        if(i>=0){setWindowTitle(page(i)->windowTitle());page(i)->refresh_assets();adapt_panels();}
     });
     auto* close=new QShortcut(QKeySequence::Close,this);
     connect(close,&QShortcut::activated,this,[this]{close_tab(currentIndex());});
@@ -117,6 +119,31 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     });
 }
 
+void Workspace::resizeEvent(QResizeEvent* event){
+    QTabWidget::resizeEvent(event);
+    adapt_panels();
+}
+
+void Workspace::adapt_panels(){
+    if(currentIndex()<0)return;
+    auto* w=page(currentIndex());
+    const bool compact=height()<820;
+    if(w->property("compactPanels").toBool()==compact)return;
+    w->setProperty("compactPanels",compact);
+    if(w->persona_!=StudioPersona::Photo||w->context_->isHidden())return;
+    for(auto* dock:{w->props_dock_,w->history_dock_}){
+        if(compact){
+            bool collapse=!dock->isHidden()&&!dock->isFloating()&&w->dockWidgetArea(dock)==Qt::RightDockWidgetArea;
+            dock->setProperty("collapsedForHeight",collapse);
+            if(collapse)dock->hide();
+        }else if(dock->property("collapsedForHeight").toBool()){
+            dock->show();
+            dock->setProperty("collapsedForHeight",false);
+        }
+    }
+    if(!compact&&!w->props_dock_->isHidden())w->props_dock_->raise();
+}
+
 void Workspace::close_tab(int i) {
     if(i<0)return;
     if(count()==1){close();return;}
@@ -196,6 +223,17 @@ bool Workspace::run_smoke_test(const std::filesystem::path& sandbox) {
     QApplication::processEvents();
     auto preview=qEnvironmentVariable("OMEGA_WORKSPACE_CAPTURE");
     if(!preview.isEmpty() && !QFileInfo::exists(preview) && !grab().save(preview))return false;
+    auto compact=qEnvironmentVariable("OMEGA_COMPACT_CAPTURE");
+    if(!compact.isEmpty()&&!QFileInfo::exists(compact)){
+        resize(1100,760);
+        auto* p=page(1);
+        for(auto* action:p->findChild<QToolBar*>("Tools")->actions())
+            if(action->isCheckable()&&action->data().toInt()==int(ActiveTool::Text))action->trigger();
+        QApplication::processEvents();
+        p->canvas_->fit_page();
+        QApplication::processEvents();
+        if(!grab().save(compact))return false;
+    }
     close_tab(1);
     first->launch_={};
     return first->run_smoke_test(sandbox);
