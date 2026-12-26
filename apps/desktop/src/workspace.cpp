@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspace.hpp"
+#include "omega/prepress/preflight.hpp"
 #include "text_ink.hpp"
 #include "studio_art.hpp"
 #include "omega/prepress/pdf_writer.hpp"
@@ -334,11 +335,14 @@ void Workspace::add_project(doc::Document doc,std::filesystem::path path,bool re
     file->addAction("Pages and publishing…",this,&Workspace::pages_dialog);
     file->addAction("Save book…",this,&Workspace::pages_dialog,QKeySequence("Ctrl+Alt+S"));
     w->findChild<QToolBar*>("Studio")->addAction("Pages",this,&Workspace::pages_dialog);
+    w->commands_.push_back({"Typing lessons · Mayek ꯃꯌꯦꯛ Bengali বাংলা Hindi हिन्दी हिंदी","Help",[this]{guide_first_design();}});
+    w->commands_.push_back({"Find and replace · খুঁজুন खोजें","Edit",[this]{replace_text();}});
     w->commands_.push_back({"Pages and publishing","Book",[this]{pages_dialog();}});
     w->commands_.push_back({"Open editable book","Book",[this]{open_book();}});
     file->addAction("Save all",[this]{
         for(int i=0;i<count();++i) {
             auto* p=page(i);
+            if(!p->resolve_develop())return;
             p->finish_typing();
             if(p->doc_.revision==p->saved_revision_)continue;
             setCurrentIndex(i);
@@ -415,6 +419,7 @@ void Workspace::closeEvent(QCloseEvent* e) {
     std::vector<MainWindow*> pending;
     for(int i=0;i<count();++i)pending.push_back(page(i));
     for(auto* p:pending){
+        if(!p->resolve_develop()){e->ignore();return;}
         p->finish_typing();
         if(p->saved_revision_==p->doc_.revision)continue;
         setCurrentWidget(p);
@@ -445,12 +450,14 @@ static void extend_background(doc::Document& d,const prepress::BleedMargins& ble
     a[2].y1=a[3].y1=h+bleed.bottom_mm*d.dpi_y/25.4;
 }
 
-bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile) {
+bool Workspace::publish(const QString& file,const std::vector<int>& order,int start,const QString& footer,int master,int scope,const QString& profile,bool* cancelled) {
+    if(cancelled)*cancelled=false;
     try {
         QPDF book;
         book.emptyPDF();
         std::map<std::string,std::vector<uint8_t>> press;
         size_t remaining=256u*1024*1024;
+        QStringList concerns;
         int number=start;
         int position=0;
         for(int i:order) {
@@ -491,7 +498,16 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
             prepress::PdfExportOptions options;
             options.standard=profile.isEmpty()?prepress::PdfStandard::Pdf16:prepress::PdfStandard::PdfX4;
             options.output_profile=profile.toStdU16String();
-            if(!profile.isEmpty())extend_background(d,options.bleed);
+            if(!profile.isEmpty()){
+                extend_background(d,options.bleed);
+                auto report=prepress::PreflightEngine::run(d);
+                for(auto& finding:report.findings){
+                    if(finding.severity!=prepress::PreflightSeverity::Error&&
+                       finding.severity!=prepress::PreflightSeverity::Warning)continue;
+                    concerns<<QString("Page %1 · ").arg(position)+QString::fromStdString(
+                        finding.code+" "+finding.layer_name+" "+finding.message);
+                }
+            }
             auto result=prepress::PdfXWriter::export_pdf_bytes(d,options);
             if(!result)return false;
             const auto& bytes=result.value().first;
@@ -508,6 +524,18 @@ bool Workspace::publish(const QString& file,const std::vector<int>& order,int st
             book.addPage(src.getAllPages().at(0),false);
         }
         if(!profile.isEmpty()){
+            if(!concerns.isEmpty()&&isVisible()){
+                QMessageBox review(QMessageBox::Warning,"Review composed pages",
+                    QString("%1 preflight findings · %2\n").arg(concerns.size()).arg(QFileInfo(profile).fileName())+
+                    concerns.mid(0,4).join("\n")+"\nVerify edge coverage and the printer profile before release.",
+                    QMessageBox::Cancel,this);
+                review.setTextFormat(Qt::PlainText);
+                review.setDetailedText(concerns.join("\n"));
+                auto* proceed=review.addButton("Export candidates anyway",QMessageBox::DestructiveRole);
+                review.setDefaultButton(QMessageBox::Cancel);
+                review.exec();
+                if(review.clickedButton()!=proceed){if(cancelled)*cancelled=true;return false;}
+            }
             auto zip=formats::build_zip_bytes(press);
             return zip&&formats::atomic_write_file(file.toStdU16String(),zip.value()).ok();
         }

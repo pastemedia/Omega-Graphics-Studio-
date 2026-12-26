@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "canvas_viewport_widget.hpp"
+#include <QToolTip>
+#include <QColorSpace>
+#include "omega/color/color_manager.hpp"
 
 #include "omega/compositor/compositor.hpp"
 #include "omega/render/qpainter_backend.hpp"
@@ -254,19 +257,16 @@ void CanvasViewportWidget::cancel_pen_path() {
     update();
 }
 
-std::optional<Uuid> CanvasViewportWidget::find_target_raster_layer() const noexcept {
-    if (selected_layer_id_.has_value()) {
-        if (const auto* l = doc_.find_layer(*selected_layer_id_);
-            l && l->common.kind == doc::LayerKind::Raster) {
-            return *selected_layer_id_;
-        }
-    }
-    for (auto it = doc_.root_layer_ids.rbegin(); it != doc_.root_layer_ids.rend(); ++it) {
-        if (const auto* l = doc_.find_layer(*it); l && l->common.kind == doc::LayerKind::Raster) {
-            return *it;
-        }
-    }
-    return std::nullopt;
+std::optional<Uuid> CanvasViewportWidget::find_target_raster_layer() const {
+    if(!selected_layer_id_||objects().size()!=1)return std::nullopt;
+    const auto* l=doc_.find_layer(*selected_layer_id_);
+    if(!l||l->common.kind!=doc::LayerKind::Raster||!l->common.visible||
+       l->common.lock_flags||l->common.opacity<=0)return std::nullopt;
+    const auto& t=l->common.transform;
+    // The pixel tools consume document coordinates. Reject a transformed
+    // target until the stroke and its selection can both be mapped locally.
+    if(t.tx!=0||t.ty!=0||t.a!=1||t.d!=1||t.b!=0||t.c!=0)return std::nullopt;
+    return selected_layer_id_;
 }
 
 std::optional<Uuid> CanvasViewportWidget::find_target_vector_layer() const noexcept {
@@ -358,6 +358,16 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
                               .ok();
     const bool has_develop = !live_develop_.is_identity();
 
+    auto display=[&](QImage img){
+        using Id=color::ColorProfileId;
+        switch(color::ColorManager::profile_from_name(doc_.icc_profile_name)){
+        case Id::DisplayP3: img.setColorSpace(QColorSpace::DisplayP3);break;
+        case Id::AdobeRgb1998: img.setColorSpace(QColorSpace::AdobeRgb);break;
+        case Id::LinearSrgb: img.setColorSpace(QColorSpace::SRgbLinear);break;
+        default:return img;
+        }
+        return img.convertedToColorSpace(QColorSpace::SRgb);
+    };
     if (rendered) {
         if (has_develop && split_view_) {
             render::RenderSurface graded = base_surface;
@@ -367,8 +377,8 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
                               QImage::Format_RGBA8888_Premultiplied);
             QImage after_img(graded.rgba8.data(), cw, ch, cw * 4,
                              QImage::Format_RGBA8888_Premultiplied);
-            p.drawImage(QRect(offset, offset, split_x, ch), before_img, QRect(0, 0, split_x, ch));
-            p.drawImage(QRect(offset + split_x, offset, cw - split_x, ch), after_img,
+            p.drawImage(QRect(offset, offset, split_x, ch), display(before_img), QRect(0, 0, split_x, ch));
+            p.drawImage(QRect(offset + split_x, offset, cw - split_x, ch), display(after_img),
                         QRect(split_x, 0, cw - split_x, ch));
 
             p.setPen(QPen(QColor(96, 165, 250), 2.0));
@@ -390,7 +400,7 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
             }
             QImage img(base_surface.rgba8.data(), cw, ch, cw * 4,
                        QImage::Format_RGBA8888_Premultiplied);
-            p.drawImage(offset, offset, img);
+            p.drawImage(offset, offset, display(img));
             if (on_frame_rendered) {
                 on_frame_rendered(base_surface, req.visible_doc_rect);
             }
@@ -533,6 +543,13 @@ void CanvasViewportWidget::paintEvent(QPaintEvent*) {
         p.setPen(QPen(QColor(255, 200, 50), 1.5));
         p.setBrush(QColor(255, 200, 50, 35));
         p.drawRect(QRectF(QPointF(tl.x, tl.y), QPointF(br.x, br.y)));
+        const QString label=QString("%1 × %2 px").arg(qRound(cr.w)).arg(qRound(cr.h));
+        auto size=p.fontMetrics().size(Qt::TextSingleLine,label)+QSize(18,10);
+        QRect badge(QPoint(qBound(0,qRound(tl.x),std::max(0,width()-size.width())),
+                           qBound(0,qRound(tl.y)-size.height(),std::max(0,height()-size.height()))),size);
+        p.fillRect(badge,QColor(18,19,27,235));
+        p.setPen(Qt::white);
+        p.drawText(badge,Qt::AlignCenter,label);
     }
 
     // Subtle brush cursor ring
@@ -688,7 +705,10 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
                 if (on_state_changed) on_state_changed();
             }
         }
-        if (!target) return;
+        if(!target){
+            QToolTip::showText(event->globalPosition().toPoint(),"Select one visible, unlocked, untransformed raster layer before erasing.",this);
+            return;
+        }
         brush_settings_.kind = (active_tool_ == ActiveTool::Eraser) ? tools::BrushKind::Eraser
                                                                     : tools::BrushKind::SoftBrush;
         const tools::SelectionMask* sel_ptr = selection_.has_value() ? &(*selection_) : nullptr;
@@ -703,7 +723,10 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
             return;
         }
         const auto target = find_target_raster_layer();
-        if (!target.has_value()) return;
+        if(!target){
+            QToolTip::showText(event->globalPosition().toPoint(),"Select one visible, unlocked, untransformed raster layer.",this);
+            return;
+        }
         tools::RetouchSettings rcfg;
         rcfg.radius = std::max(2.0, brush_settings_.size_px * 0.5);
         rcfg.hardness = brush_settings_.hardness;
@@ -727,7 +750,10 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
         drag_preview_rect_ = Rect2d{};
     } else if (active_tool_ == ActiveTool::MagicWand) {
         const auto target = find_target_raster_layer();
-        if (!target.has_value()) return;
+        if(!target){
+            QToolTip::showText(event->globalPosition().toPoint(),"Select one visible, unlocked, untransformed raster layer.",this);
+            return;
+        }
         if (const auto* l = doc_.find_layer(*target)) {
             const int32_t dw = static_cast<int32_t>(std::max<int64_t>(1, doc_.pixel_dimensions.width));
             const int32_t dh = static_cast<int32_t>(std::max<int64_t>(1, doc_.pixel_dimensions.height));
@@ -869,8 +895,13 @@ void CanvasViewportWidget::mouseMoveEvent(QMouseEvent* event) {
             update();
         }
     } else if (cropping_) {
-        const Rect2d rect{crop_start_doc_.x, crop_start_doc_.y,
+        Rect2d rect{crop_start_doc_.x, crop_start_doc_.y,
                           doc_pt.x - crop_start_doc_.x, doc_pt.y - crop_start_doc_.y};
+        if(crop_ratio>0){
+            const auto width=std::max(std::abs(rect.w),std::abs(rect.h)*crop_ratio);
+            rect.w=std::copysign(width,rect.w);
+            rect.h=std::copysign(width/crop_ratio,rect.h);
+        }
         last_snap_ = crop_tool_.set_rect(doc_, rect, viewport_.zoom, snap_cfg_);
         update();
     } else if (local_brush() || pen_active_ || active_tool_ == ActiveTool::Brush ||
@@ -968,12 +999,20 @@ void CanvasViewportWidget::keyPressEvent(QKeyEvent* event) {
         return;
     }
     if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        if(active_tool_==ActiveTool::Crop){
+            if(!crop_tool_.has_rect())QToolTip::showText(mapToGlobal(rect().center()),"Drag across the page to choose a crop.",this);
+            else if(auto r=crop_tool_.apply(doc_,dispatcher_);r){
+                fit_page();if(on_state_changed)on_state_changed();
+            }else QToolTip::showText(mapToGlobal(rect().center()),QString::fromStdString(r.error().message),this);
+            update();return;
+        }
         if(tracing_){finish_stroke();return;}
         if (pen_active_) {
             finish_pen_path();
             return;
         }
     } else if (event->key() == Qt::Key_Escape) {
+        if(active_tool_==ActiveTool::Crop){cropping_=false;crop_tool_.clear();update();return;}
         if (pen_active_) {
             cancel_pen_path();
             return;

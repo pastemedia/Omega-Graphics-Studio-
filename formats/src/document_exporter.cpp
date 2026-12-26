@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/color/color_manager.hpp"
 #include "omega/formats/document_exporter.hpp"
 
 #include "omega/compositor/compositor.hpp"
@@ -99,7 +100,7 @@ Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, c
         break;
     case doc::LayerKind::Fill:
         os << "    <rect x=\"0\" y=\"0\" width=\"" << doc.pixel_dimensions.width << "\" height=\""
-           << doc.pixel_dimensions.height << "\" fill=\"" << hex_rgb(layer.fill.solid_color)
+           << doc.pixel_dimensions.height << "\" fill=\"" << hex_rgb(layer.fill.solid_color) << "\" fill-opacity=\"" << layer.fill.solid_color.a
            << "\"/>\n";
         break;
     case doc::LayerKind::Vector:
@@ -122,7 +123,7 @@ Result<void> write_svg_layer(std::ostringstream& os, const doc::Document& doc, c
         } else {
             os << "    <text x=\"" << layer.text.origin_x << "\" y=\"" << layer.text.origin_y
                << "\" font-size=\"" << layer.text.font_size_px << "\" fill=\""
-               << hex_rgb(layer.text.fill_color) << "\">" << xml_escape(layer.text.text_utf8)
+               << hex_rgb(layer.text.fill_color) << "\" fill-opacity=\"" << layer.text.fill_color.a << "\">" << xml_escape(layer.text.text_utf8)
                << "</text>\n";
         }
         break;
@@ -145,6 +146,14 @@ Result<void> export_document(const doc::Document& doc, const std::filesystem::pa
                              const ExportOptions& options) {
     if (options.format == ExportFormat::Ogd) {
         return save_ogd(doc, path);
+    }
+    const auto source=color::ColorManager::profile_from_name(doc.icc_profile_name);
+    if(source==color::ColorProfileId::DisplayP3||source==color::ColorProfileId::AdobeRgb1998||
+       source==color::ColorProfileId::LinearSrgb){
+        auto converted=doc.snapshot();
+        auto r=color::ColorManager::convert_profile(converted,color::ColorProfileId::Srgb);
+        if(!r)return r.error();
+        return export_document(converted,path,options);
     }
     if (options.format == ExportFormat::Ora) {
         return export_ora(doc, path);

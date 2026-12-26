@@ -109,6 +109,8 @@ private:
     void build_command_palette();
     void refresh_panels();
     void apply_theme(settings::ThemeKind theme);
+    bool resolve_develop();
+    bool commit_develop();
     void apply_develop_preset(const std::string& preset_id);
     void open_command_palette();
     void run_pathfinder(int op_kind);

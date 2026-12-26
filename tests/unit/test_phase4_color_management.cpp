@@ -85,6 +85,24 @@ int main() {
     const doc::Rgba8 conv_r = doc.find_layer(rid)->raster.tiles.get_pixel(2, 2);
     OMEGA_CHECK(abs_diff(conv_r.r, 219) <= 2);
 
+    {
+        auto check=doc.snapshot();
+        doc::Layer art;
+        art.common.kind=doc::LayerKind::Vector;
+        art.vector.raw_svg="<svg/>";
+        auto key=art.common.id;
+        check.root_layer_ids.push_back(key);check.layers.emplace(key,std::move(art));
+        doc::Layer text;
+        text.common.kind=doc::LayerKind::Text;
+        text.text.text_utf8="A";
+        text.text.inks.push_back({0,1,{.6f,.25f,.17f,.8f}});
+        auto id=text.common.id;
+        check.root_layer_ids.push_back(id);check.layers.emplace(id,std::move(text));
+        OMEGA_CHECK(ColorManager::convert_profile(check,ColorProfileId::DisplayP3).ok());
+        OMEGA_CHECK(check.layers.at(key).vector.raw_svg.empty());
+        auto ink=check.layers.at(id).text.ink_at(0);
+        OMEGA_CHECK(ink.r!=.6f&&ink.a==.8f);
+    }
     // 3. Soft-proofing & out-of-gamut detection under FOGRA39 CMYK
     OMEGA_CHECK(!ColorManager::is_in_gamut({0.0f, 1.0f, 0.0f, 1.0f}, ColorProfileId::Srgb,
                                            ColorProfileId::CmykFogra39));

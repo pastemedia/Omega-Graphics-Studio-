@@ -380,6 +380,9 @@ QList<Choice> suggest(int id,QString roman,QString displayed,QString previous) {
     auto context=d.next.value(previous.section(' ',-1));
     static const QList<QPair<QString,QString>> phrases={
         {"ꯑꯩꯒꯤ ꯃꯤꯡ","ꯑꯣꯏꯔꯤ"}, {"ꯃꯩꯇꯩ ꯃꯌꯦꯛ","ꯇꯝꯁꯤ"},
+        {"ꯈꯨꯃꯟ ꯂꯝꯄꯥꯛ","ꯏꯝꯐꯥꯜ"},{"ꯏꯃꯥ ꯀꯩꯊꯦꯜ","ꯏꯝꯐꯥꯜ"},
+        {"আপনাদের সকলকে","আমন্ত্রণ"},{"আন্তরিক শুভেচ্ছা","জানাই"},{"শুভ নববর্ষ","সকলকে"},
+        {"आप सभी को","हार्दिक शुभकामनाएँ"},{"आप सभी का स्वागत","है"},{"पुस्तक मेले","में"},
         {"আমি বাংলা","ভালোবাসি"},{"আমাদের বিয়ের","অনুষ্ঠানে"},{"শুভ জন্মদিন","বন্ধু"},
         {"आप कैसे","हैं"},{"तुम कैसे","हो"},{"आप सभी","का"},{"आप सभी का","स्वागत है"},
         {"आपका स्वागत","है"},{"वार्षिक समारोह","में"},{"शुभ विवाह","के अवसर पर"}
@@ -475,6 +478,7 @@ bool checkEngine(){
             for(auto& key:e.followers)if(!dictionary(id).preferred.contains(key))return false;
         }
     }
+    if(convert(u"bishnupur",0)!="ꯕꯤꯁ꯭ꯅꯨꯄꯨꯔ"||convert(u"upohar",1)!="উপহার"||convert(u"sabhi",2)!="सभी")return false;
     auto first=[](int id,QString key,QString expected,QString previous={}){
         auto choices=suggest(id,key,convert(key,id),previous);
         return !choices.isEmpty()&&choices.front().word==expected;

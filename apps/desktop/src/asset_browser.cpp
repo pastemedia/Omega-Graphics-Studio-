@@ -25,13 +25,29 @@ int motifs(){return int(series.size())*variants;}
 const QStringList editions={"Lotus","Bamboo","Shuttle","Lantern","Canopy","Rays",
     "Crescent","Peaks","Estuary","Spiral","Ribbon","Lattice","Garland","Brocade"};
 constexpr int baseCount=168, studyCount=4800, borderCount=500;
-int total(){return baseCount+studyCount+borderCount;}
+constexpr int legacyCount=baseCount+studyCount+borderCount;
+const QStringList lineIcons={"Parcel","Delivery","Payment","Invoice","Cart","Briefcase","Monitor","Phone",
+    "Wireless","Padlock","Shield","Globe","Graduation","Medal","Certificate","Clinic",
+    "Diya","Wedding rings","Cake","Microphone","Music","Sailboat","Leaf","Blossom",
+    "Loom","Drum","Trim","Registration","Process inks","Pen nib","Ruler","Photograph"};
+const QStringList scenes={"Loktak","Phanek","Ima market","Pung","Union","Festival light",
+    "Storybook","Academy","Press","Shipping","Tea hills","Soundwave"};
+const QStringList keywords={"manipur lake water landscape ꯂꯣꯛꯇꯥꯛ","manipur textile weave cloth ꯐꯅꯦꯛ",
+    "manipur imphal shopping keithel shop ꯀꯩꯊꯦꯜ","manipur music drum ꯄꯨꯡ","rings wedding invitation বিয়ে शादी",
+    "diya lamp दीपक প্রদীপ","book publishing education school বই पुस्तक ꯂꯥꯏꯔꯤꯛ","school education university বিদ্যালয় विद्यालय",
+    "print publishing inks press","package box delivery shop","tea garden landscape nature","music concert audio"};
+constexpr int sceneStart=legacyCount+32;
+int total(){return sceneStart+int(scenes.size())*10;}
 int collection(int i){
+    if(i>=sceneStart)return int(series.size()+editions.size())+(i-sceneStart)/10;
+    if(i>=legacyCount)return -1;
     if(i<baseCount)return i<motifs()?i/variants:-1;
     int k=i-baseCount;
     return int(series.size())+(k<studyCount?k/400:12+(k-studyCount)/250);
 }
 QString title(int index){
+    if(index>=sceneStart)return scenes[(index-sceneStart)/10]+QString(" %1").arg(1+(index-sceneStart)%10,2,10,QChar('0'));
+    if(index>=legacyCount)return lineIcons[index-legacyCount];
     if(index<baseCount)return index<motifs()?series[index/variants]+QString(" %1").arg(1+index%variants,2,10,QChar('0')):icons[index-motifs()];
     int k=index-baseCount;
     return editions[collection(index)-series.size()]+QString(" %1").arg(1+(k<studyCount?k%400:(k-studyCount)%250),3,10,QChar('0'));
@@ -144,6 +160,90 @@ void draw_edition(int index,Add add){
         }
     }
 }
+// Each family uses a distinct silhouette. Editions vary the pattern, rhythm
+// and spacing within it, keeping the shapes editable at any output size.
+template<class Add>
+void illustration(int family,int v,Add add){
+    auto ellipse=[&](double x,double y,double w,double h,int c,double line=0.){
+        QPainterPath p;p.addEllipse(QPointF(x,y),w/2,h/2);add(p,c,line);
+    };
+    auto rect=[&](double x,double y,double w,double h,int c){
+        QPainterPath p;p.addRect(x,y,w,h);add(p,c);
+    };
+    auto poly=[&](std::initializer_list<QPointF> pts,int c,double line=0.){
+        QPainterPath p;p.moveTo(*pts.begin());for(auto it=pts.begin()+1;it!=pts.end();++it)p.lineTo(*it);
+        if(!line)p.closeSubpath();
+        add(p,c,line);
+    };
+    auto rosette=[&](double x,double y,double r){
+        int n=6+v;
+        for(int i=0;i<n;++i){
+            double a=2*std::numbers::pi*i/n;
+            ellipse(x+r*std::cos(a),y+r*std::sin(a),5,5,i%2+1);
+        }
+    };
+    double n=4+v;
+    switch(family){
+    case 0: // Loktak
+        ellipse(66-v*3,28,30,30,2);
+        poly({{6,53},{30,27},{47,44},{68,32},{94,53}},0);
+        for(int i=0;i<5;++i)rect(6+(i%2)*9,57+i*7,88-(i%2)*18,3,1);
+        for(int i=0;i<3;++i)ellipse(23+27*i,62+(i%2)*14,19,10,0,3);
+        break;
+    case 1: // Woven diamonds
+        for(double y:{12,76})for(int j=0;j<3;++j)rect(7,y+5*j,86,3,j%2);
+        for(double x=10;x<89;x+=80/n){
+            double d=40/n;
+            poly({{x,50},{x+d,29},{x+2*d,50},{x+d,71}},int((x-9)/(2*d))%2+1);
+        }
+        rect(8,48,84,4,0);break;
+    case 2: // Market canopy
+        rect(16,43,5,40,0);rect(79,43,5,40,0);rect(10,73,80,15,1);
+        for(double x=0;x<n;++x)poly({{18+64*x/n,14},{18+64*(x+1)/n,14},{94-88*(n-x-1)/n,43},{6+88*x/n,43}},int(x)%2?2:0);
+        for(int j=0;j<5;++j)ellipse(30+10*j,66,9,10,2);
+        break;
+    case 3: // Pung
+        ellipse(50,50,85,50,1);
+        for(double x=0;x<n;++x)poly({{19+x*62/n,33},{19+(x+.5)*62/n,67},{19+(x+1)*62/n,33}},0,2);
+        for(int x:{16,84})ellipse(x,50,17,44,2);
+        break;
+    case 4: // Rings
+        rosette(50,30,19);ellipse(35,61,46,46,0,7);ellipse(65,61,46,46,1,7);break;
+    case 5: // Lamp
+        rosette(50,33,25);poly({{7,56},{93,56},{75,81},{25,81}},0);
+        poly({{50,14},{62,40},{50,52},{38,40}},2);rect(32,85,36,5,1);break;
+    case 6: // Open book
+        for(double s:{-1,1}){
+            poly({{50,27},{50+s*41,15},{50+s*41,72},{50,85}},s<0?1:2);
+            for(int j=0;j<n;++j)poly({{50+s*7,35+j*40/n},{50+s*34,27+j*40/n}},0,1.6);
+        }break;
+    case 7: // School
+        poly({{5,37},{50,9},{95,37}},0);ellipse(50,26,12,12,2);
+        for(int j=0;j<n;++j)rect(14+j*72/n,42,44/n,33,j%2+1);
+        rect(9,79,82,8,0);break;
+    case 8: // Ink rollers
+        rect(13,16,74,51,0);rect(22,47,56,42,1);
+        for(int j=0;j<n;++j)rect(27+j*46/n,55,29/n,26,j%2?2:0);
+        for(int x:{29,50,71})ellipse(x,32,16,16,x==50?1:2);
+        break;
+    case 9: // Parcel
+        poly({{9,29},{50,9},{91,29},{50,49}},1);
+        poly({{9,34},{48,53},{48,92},{9,73}},0);
+        poly({{52,53},{91,34},{91,73},{52,92}},2);
+        for(int j=0;j<n;++j)poly({{58,59+j*24/n},{84,46+j*24/n}},0,1.3);
+        break;
+    case 10: // Tea garden
+        ellipse(50,29,39,39,2);
+        for(double s:{-1,1})for(int j=0;j<n;++j)
+            poly({{50+s*43,33+j*36/n},{50,55+j*36/n}},j%2,19/n);
+        break;
+    case 11: // Music stage
+        for(int j=0;j<n;++j){
+            double h=15+57*std::abs(std::sin((j+1)*1.7));
+            rect(8+j*84/n,50-h/2,57/n,h,j%3);
+        }break;
+    }
+}
 QPainterPath pictogram(int i){
     QPainterPath p;
     auto lines=[&](std::initializer_list<QPointF> pts){
@@ -176,6 +276,38 @@ QPainterPath pictogram(int i){
     case 21:p.moveTo(50,84);p.cubicTo(-36,23,37,0,50,33);p.cubicTo(63,0,136,23,50,84);break;
     case 22:dot(50,50,38);lines({{41,31},{68,50},{41,69},{41,31}});break;
     case 23:p.moveTo(13,62);p.cubicTo(4,0,96,0,87,62);box(13,53,16,30);box(71,53,16,30);break;
+    case 24:lines({{10,30},{50,10},{90,30},{90,70},{50,91},{10,70},{10,30},{50,51},{90,30}});lines({{50,51},{50,91}});lines({{30,20},{70,41},{70,57}});break;
+    case 25:box(8,23,51,47);lines({{59,39},{77,39},{93,57},{93,70},{59,70}});dot(24,76,8);dot(76,76,8);break;
+    case 26:box(13,23,74,58,9);lines({{13,40},{87,40}});lines({{26,65},{43,65}});break;
+    case 27:box(19,9,62,82);for(int y:{26,42,58}){p.moveTo(31,y);p.lineTo(69,y);}lines({{51,76},{69,76}});break;
+    case 28:lines({{11,13},{21,13},{32,66},{80,66},{90,30},{25,30}});dot(39,81,6);dot(75,81,6);break;
+    case 29:box(9,27,82,54);lines({{33,27},{33,17},{67,17},{67,27}});lines({{9,46},{50,57},{91,46}});box(45,50,10,12);break;
+    case 30:box(11,15,78,54);lines({{50,69},{50,85}});lines({{31,85},{69,85}});break;
+    case 31:box(26,8,48,84,8);dot(50,81,2);lines({{42,18},{58,18}});break;
+    case 32:for(int r:{17,32,47})p.arcMoveTo(50-r,78-r,2*r,2*r,135),p.arcTo(50-r,78-r,2*r,2*r,135,-90);dot(50,80,3);break;
+    case 33:box(18,39,64,48,7);p.moveTo(30,39);p.cubicTo(30,0,70,0,70,39);dot(50,58,5);lines({{50,63},{50,72}});break;
+    case 34:lines({{50,9},{85,23},{82,59},{70,78},{50,91},{30,78},{18,59},{15,23},{50,9}});lines({{32,48},{45,60},{68,36}});break;
+    case 35:dot(50,50,39);p.addEllipse(QPointF(50,50),17,39);lines({{11,50},{89,50}});break;
+    case 36:lines({{11,36},{50,15},{89,36},{50,57},{11,36},{11,71}});p.moveTo(26,44);p.lineTo(26,70);p.quadTo(50,87,74,70);p.lineTo(74,44);break;
+    case 37:dot(50,36,25);dot(50,36,13);for(int k:{-1,1}){p.moveTo(50+k*19,53);p.lineTo(50+k*32,88);p.lineTo(50+k*17,81);p.lineTo(50+k*10,90);p.lineTo(50,61);}break;
+    case 38:box(10,20,80,61);dot(70,62,10);lines({{29,39},{71,39}});lines({{29,53},{45,53}});break;
+    case 39:lines({{39,10},{61,10},{61,39},{90,39},{90,61},{61,61},{61,90},{39,90},{39,61},{10,61},{10,39},{39,39},{39,10}});break;
+    case 40:p.moveTo(13,61);p.quadTo(50,110,87,61);p.lineTo(13,61);p.moveTo(50,53);p.cubicTo(18,42,55,28,49,10);p.cubicTo(62,22,77,45,50,53);break;
+    case 41:dot(35,56,24);dot(65,56,24);lines({{25,22},{35,11},{45,22},{35,32},{25,22}});break;
+    case 42:box(14,48,72,35);box(30,25,40,23);lines({{8,84},{92,84}});lines({{50,25},{50,11}});break;
+    case 43:box(36,10,28,51,14);p.moveTo(23,39);p.cubicTo(23,86,77,86,77,39);lines({{50,74},{50,89}});lines({{34,89},{66,89}});break;
+    case 44:dot(29,75,11);dot(70,65,11);lines({{40,75},{40,24},{81,12},{81,65}});lines({{40,39},{81,27}});break;
+    case 45:lines({{9,64},{91,64},{75,81},{25,81},{9,64}});lines({{46,64},{46,10},{14,54},{46,54}});lines({{55,24},{79,54},{55,54},{55,24}});break;
+    case 46:p.moveTo(20,75);p.quadTo(9,19,85,12);p.quadTo(83,83,20,75);lines({{11,87},{64,35}});break;
+    case 47:dot(50,50,8);for(int j=0;j<6;++j){p.addEllipse(QPointF(50,24),10,14);p=QTransform().translate(50,50).rotate(60).translate(-50,-50).map(p);}break;
+    case 48:lines({{16,77},{16,23},{84,23},{84,77},{16,77}});for(int k:{9,91}){p.moveTo(k,15);p.lineTo(k,85);}for(int x=25;x<80;x+=10){p.moveTo(x,24);p.lineTo(x,76);}break;
+    case 49:lines({{20,18},{80,18},{86,82},{14,82},{20,18}});for(int j=0;j<3;++j){int x=20+j*20;p.moveTo(x,25);p.lineTo(x+10,75);p.lineTo(x+20,25);}break;
+    case 50:box(21,21,58,58);lines({{9,21},{21,21},{21,9}});lines({{79,91},{79,79},{91,79}});dot(50,50,17);break;
+    case 51:dot(50,50,26);lines({{50,8},{50,92}});lines({{8,50},{92,50}});break;
+    case 52:dot(35,36,23);dot(65,36,23);dot(50,63,23);break;
+    case 53:lines({{50,9},{23,48},{39,74},{61,74},{77,48},{50,9},{50,41}});dot(50,47,6);box(34,74,32,14);break;
+    case 54:lines({{12,83},{12,15},{30,15},{30,65},{88,65},{88,83},{12,83}});for(int x=41;x<81;x+=10){p.moveTo(x,65);p.lineTo(x,72);}break;
+    case 55:box(10,20,80,60);dot(66,37,7);lines({{10,69},{36,40},{63,67},{74,56},{90,71}});break;
     }
     return p;
 }
@@ -195,6 +327,8 @@ doc::Layer library_art(int index,QColor ink,bool mono){
         else path.fill=doc::FillStyle{c,doc::FillRule::EvenOdd};
         layer.vector.paths.push_back(std::move(path));
     };
+    if(index>=sceneStart){illustration((index-sceneStart)/10,(index-sceneStart)%10,add);return layer;}
+    if(index>=legacyCount){add(pictogram(24+index-legacyCount),0,4.5);return layer;}
     if(index>=baseCount){draw_edition(index,add);return layer;}
     if(index>=motifs()){add(pictogram(index-motifs()),0,4.5);return layer;}
     int n=5+v;
@@ -239,10 +373,13 @@ void MainWindow::asset_browser(){
     layout.addWidget(heading);
     QColor colour=ink_;
     auto* bar=new QHBoxLayout;layout.addLayout(bar);
-    QLineEdit search;search.setPlaceholderText("Search 5,468 vectors by collection or name");
-    QComboBox filter;filter.addItems({"All collections","Favourites","Icons"});filter.addItems(series);filter.addItems(editions);
+    QLineEdit search;search.setPlaceholderText("Search 5,620 vectors · Try Manipur, शादी or print");
+    QComboBox filter;filter.addItems({"All collections","Favourites","Icons"});filter.addItems(series);filter.addItems(editions);filter.addItems(scenes);
+    QCheckBox grouped("Group variants");grouped.setChecked(true);
+    grouped.setToolTip("Show one example per family. Choose a collection to see its variations.");
+    search.setAccessibleName("Find vectors by name, theme or use");
     QCheckBox mono("Single colour");
-    bar->addWidget(&search,1);bar->addWidget(&filter);bar->addWidget(&mono);
+    bar->addWidget(&search,1);bar->addWidget(&filter);bar->addWidget(&grouped);bar->addWidget(&mono);
     QPushButton tint("Ink");bar->addWidget(&tint);
     QListWidget list;list.setViewMode(QListView::IconMode);list.setMovement(QListView::Static);
     list.setResizeMode(QListView::Adjust);list.setIconSize({106,96});list.setGridSize({131,136});
@@ -261,9 +398,13 @@ void MainWindow::asset_browser(){
         int selected=current();list.clear();
         tint.setStyleSheet("padding:6px 18px;border-radius:5px;background:"+colour.name()+";color:"+(colour.lightness()<140?"white":"black"));
         std::vector<int> matches;
-        const auto query=search.text().trimmed();
+        const auto query=search.text().simplified().toLower().normalized(QString::NormalizationForm_C).split(' ',Qt::SkipEmptyParts);
+        QSet<int> seen;
+        grouped.setEnabled(filter.currentIndex()==0);
         // Interleave the collections so the first row shows the range of styles.
-        for(int k=0;k<total();++k){
+        for(int position=0;position<total();++position){
+            int k=position<total()-sceneStart?sceneStart+position:
+                  position<total()-legacyCount?legacyCount+position-(total()-sceneStart):position-(total()-legacyCount);
             int i=k<motifs()?(k%int(series.size()))*variants+k/int(series.size()):k;
             if(k<12*2)i=baseCount+(k%12)*400+((k/12)*93+127);
             else if(k<baseCount+24){
@@ -278,7 +419,24 @@ void MainWindow::asset_browser(){
             }
             auto category=filter.currentIndex();
             if((category==1&&!stars.contains(title(i)))||(category==2&&collection(i)!=-1)||
-               (category>=3&&collection(i)!=category-3)||(!query.isEmpty()&&!title(i).contains(query,Qt::CaseInsensitive)))continue;
+               (category>=3&&collection(i)!=category-3))continue;
+            const int family=collection(i);
+            if(family>=0&&category==0&&grouped.isChecked()&&seen.contains(family))continue;
+            if(!query.isEmpty()){
+                auto tags=title(i).toLower();
+                if(i>=sceneStart)tags+=" "+keywords[(i-sceneStart)/10];
+                else if(family<0){
+                    tags+=" icon";
+                    if(i>=legacyCount+26)tags+=" print design";
+                    if(i>=legacyCount&&i<legacyCount+6)tags+=" shop business";
+                    if(tags.contains("wedding"))tags+=" invitation বিয়ে शादी";
+                }else if(i>=baseCount+studyCount)tags+=" border frame wedding invitation";
+                else if(family==12||family==0)tags+=" flower wedding invitation lotus পদ্ম कमल";
+                else if(family==5||family==13||family==14)tags+=" textile weaving craft";
+                tags=tags.normalized(QString::NormalizationForm_C);
+                if(!std::all_of(query.begin(),query.end(),[&](auto& term){return tags.contains(term);}))continue;
+            }
+            seen.insert(family);
             matches.push_back(i);
         }
         int pages=std::max(1,(int(matches.size())+limit-1)/limit);
@@ -321,6 +479,7 @@ void MainWindow::asset_browser(){
     });
     connect(&search,&QLineEdit::textChanged,&d,[&]{page=0;refresh();});
     connect(&filter,&QComboBox::currentIndexChanged,&d,[&]{page=0;refresh();});
+    connect(&grouped,&QCheckBox::toggled,&d,[&]{page=0;refresh();});
     connect(&mono,&QCheckBox::toggled,&d,refresh);
     connect(&insert,&QPushButton::clicked,&d,&QDialog::accept);
     connect(&list,&QListWidget::itemDoubleClicked,&d,&QDialog::accept);
@@ -328,7 +487,7 @@ void MainWindow::asset_browser(){
     if(d.exec()!=QDialog::Accepted||current()<0)return;
     auto layer=library_art(current(),colour,mono.isChecked());
     double w=double(doc_.pixel_dimensions.width),h=double(doc_.pixel_dimensions.height),s=std::min(w,h)/300;
-    if(current()>=baseCount+studyCount){
+    if(current()>=baseCount+studyCount&&current()<legacyCount){
         layer.common.transform=Transform2d::scale(w/100,h/100);
     }else layer.common.transform=Transform2d::scale(s,s).compose(Transform2d::translate(w/2-50*s,h/2-50*s));
     insert_layer(std::move(layer));
@@ -339,7 +498,7 @@ bool library_test(const QString& dir){
         auto layer=library_art(i,QColor("#38309f"),false);
         if(layer.vector.paths.empty())return false;
         for(auto& path:layer.vector.paths)if(path.segments.empty()||(!path.stroke&&!path.fill))return false;
-        if(dir.isEmpty())continue;
+        if(dir.isEmpty()||(i<legacyCount&&qEnvironmentVariableIsSet("OMEGA_NEW_VECTORS_ONLY")))continue;
         auto art=doc::Document::create_from_physical(layer.common.name,{100,100,PhysicalUnit::Pixels},96,96);
         art.root_layer_ids.push_back(layer.common.id);art.layers.emplace(layer.common.id,std::move(layer));
         auto file=QDir(dir).filePath(title(i)+".svg");

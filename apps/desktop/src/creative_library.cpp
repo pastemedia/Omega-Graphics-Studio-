@@ -611,7 +611,7 @@ void MainWindow::build_library() {
     shortcut(1,0,"Bézier","Select a vector to adjust its control points",&MainWindow::bezier_lab);
     shortcut(1,1,"Image lab","Select a raster to refine its mask or colour",&MainWindow::image_lab);
     heading("ELEMENTS");
-    auto* browse=new QPushButton("Browse 5,468 vectors…");
+    auto* browse=new QPushButton("Browse 5,620 vectors…");
     connect(browse,&QPushButton::clicked,this,&MainWindow::asset_browser);
     layout->addWidget(browse);
     auto* elements=new QHBoxLayout;

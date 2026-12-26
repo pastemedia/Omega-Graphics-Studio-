@@ -2,7 +2,16 @@
 
 **Omega Graphics Studio** is an offline desktop editor for layered raster and vector artwork. The Qt 6 application has Photo, Develop, Vector and Prepress workspaces. Windows x64 is the primary target. Linux builds are supported. The project is under active development and licensed under GPL-3.0-or-later.
 
-## Writing and publishing in 0.1.8
+## Editing and publishing in 0.1.9
+
+- Select one visible, unlocked, canvas-aligned raster before using Eraser, Clone, Heal or Magic Wand. The tool strip shows the target. Duplicate a raster or add a mask to protect the original.
+- Press **C** and choose a ratio before dragging. **Enter** applies the crop, **Esc** cancels, **Ctrl+Z** undoes it. Develop previews stay pending until applied or discarded. Cancel returns to editing.
+- **Prepress → Colour** can assign or convert a profile with undo. Conversion runs on a working copy. Built-in P3, Adobe RGB and linear RGB exports go through sRGB. The canvas targets an sRGB screen. CMYK simulation is approximate. Verify press files separately with your printer.
+- **Pages** remembers the last published proof layout for this set of open tabs. Use **Save book** to persist it before closing or changing tabs. Press export lists outstanding findings for the composed pages. Review them before choosing to proceed.
+- **Ctrl+K** finds share PDF, replace, typing lessons and menu commands. **Ctrl+Shift+N** includes Loktak journal, Handloom market, Tea label and Bilingual book fair.
+- Shift-click a suggested word while composing to store its spelling for that Roman key locally. This replaces any existing mapping. Edit or remove mappings in **My spellings**. Ordinary clicks accept once.
+
+## Writing and publishing
 
 - Press **F1**, search for Mayek, Bengali or Hindi and try the lesson in a separate tab. In Gallery, search for বিয়ে, समारोह or ꯃꯌꯦꯛ.
 - While typing, use **Ctrl+E** or right-click for Writing tools. Colour a selection, change the layer font or size, or fit it to the page. Selected colours are stored with the editable layer. Older versions can lose these colours on save.
@@ -48,7 +57,7 @@ Conversion is rule-based. Type lowercase words. In Bengali and Hindi use `aa`, `
 
 ## Creative suite
 
-**Studio → Vector library** (Ctrl+Alt+L) has 5,468 editable entries. The 24 pictograms and 144 original geometric variations are joined by 4,800 parametric designs and 500 Garland and Brocade frame variations. These are generated families of artwork. Search the catalog, browse 48 previews at a time, choose ink, save favourites and double-click to insert. Frames fit the page. Other elements start centered on the canvas.
+**Studio → Vector library** (Ctrl+Alt+L) has 5,620 editable entries. The 56 pictograms and 144 original geometric variations are joined by 4,800 parametric designs, 500 Garland and Brocade frame variations and 120 variations across 12 illustrated families. Search for Manipur, wedding, शादी or বই. Clear Group variants to see all matches. These are generated families of artwork. Search the catalog, browse 48 previews at a time, choose ink, save favourites and double-click to insert. Frames fit the page. Other elements start centered on the canvas.
 
 **Studio → Bézier inspector** (Ctrl+Alt+J) edits path segments in local pixel coordinates. Select a segment, adjust endpoints and cubic controls, split at the midpoint, or convert between a straight line and a cubic. The isolated preview shows one path at a time. Apply records the layer edit in one undo step.
 

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QTimer>
+#include "omega/color/color_manager.hpp"
 #include "safe_output.hpp"
 #include "text_ink.hpp"
 #include "workspace.hpp"
@@ -83,7 +85,14 @@ doc::Document Workspace::compose_page(int index,int master,int scope,int positio
     auto out=page(index)->doc_.snapshot();
     if(master<0 || index==master || (scope==1 && position==1) ||
        (scope==2 && position%2==0) || (scope==3 && position%2==1))return out;
-    const auto& source=page(master)->doc_;
+    const auto& original=page(master)->doc_;
+    std::optional<doc::Document> converted;
+    const auto target=color::ColorManager::profile_from_name(out.icc_profile_name);
+    if(color::ColorManager::profile_from_name(original.icc_profile_name)!=target){
+        converted.emplace(original.snapshot());
+        (void)color::ColorManager::convert_profile(*converted,target);
+    }
+    const auto& source=converted?*converted:original;
     const auto [mw,mh]=source.pixel_dimensions;
     const auto [w,h]=out.pixel_dimensions;
     const double scale=std::min(double(w)/double(mw),double(h)/double(mh));
@@ -238,6 +247,11 @@ bool Workspace::review_pack(const QString& path,const std::vector<int>& ids,int 
 }
 
 void Workspace::pages_dialog(){
+    for(int i=0;i<count();++i){
+        auto* p=page(i);
+        if(!p->resolve_develop())return;
+        p->finish_typing();
+    }
     auto* owner=page(currentIndex());
     auto group=owner->property("bookGroup").toString();
     QDialog d(owner);d.setWindowTitle("Pages and publishing");
@@ -305,6 +319,45 @@ void Workspace::pages_dialog(){
     auto* start=new QSpinBox;start->setRange(0,9999);start->setSpecialValueText("No page numbers");
     start->setPrefix("Start at   ");start->setValue(owner->property("bookStart").toInt());
     tools=new QHBoxLayout;tools->addWidget(footer);tools->addWidget(start);layout->addLayout(tools);
+    // A proof is a snapshot, not a destructive book reorder. Restore the
+    // last published plan only while its exact tab identities are present.
+    QStringList identity;
+    for(int i=0;i<count();++i)identity<<QString::fromStdString(uuid_to_string(page(i)->doc_.id));
+    auto plan=owner->property("proofPlan").toMap();
+    auto* resetPlan=new QPushButton("Discard proof layout");
+    if(!plan.isEmpty()&&plan.value("tabs").toStringList()==identity){
+        QList<QListWidgetItem*> items;
+        while(list->count())items.append(list->takeItem(0));
+        for(auto code:plan.value("rows").toList()){
+            int n=code.toInt();
+            auto* item=items.at(n/2)->clone();
+            item->setCheckState(n%2?Qt::Checked:Qt::Unchecked);
+            list->addItem(item);
+        }
+        qDeleteAll(items);list->setCurrentRow(0);
+        master->setCurrentIndex(plan.value("master").toInt());
+        scope->setCurrentIndex(plan.value("scope").toInt());
+        footer->setText(plan.value("footer").toString());
+        start->setValue(plan.value("start").toInt());
+        layout->addWidget(resetPlan);
+        connect(resetPlan,&QPushButton::clicked,&d,[&]{
+            for(int i=0;i<count();++i)if(page(i)->property("proofPlan")==plan)page(i)->setProperty("proofPlan",{});
+            d.reject();
+            QTimer::singleShot(0,this,[this]{pages_dialog();});
+        });
+    }else delete resetPlan;
+    auto remember=[&]{
+        QVariantList rows;
+        for(int i=0;i<list->count();++i){
+            auto* item=list->item(i);
+            rows.append(item->data(Qt::UserRole).toInt()*2+int(item->checkState()==Qt::Checked));
+        }
+        QVariantMap value{{"tabs",identity},{"rows",rows},{"master",master->currentIndex()},
+                          {"scope",scope->currentIndex()},{"footer",footer->text()},{"start",start->value()}};
+        for(int i=0;i<count();++i)
+            if(page(i)==owner||(!group.isEmpty()&&page(i)->property("bookGroup").toString()==group))
+                page(i)->setProperty("proofPlan",value);
+    };
     auto* summary=new QLabel;
     auto order=[list,master]{
         std::vector<int> ids;
@@ -418,10 +471,13 @@ void Workspace::pages_dialog(){
         auto path=choose_output(&d,"Individual PDF/X-4 candidates · external verification required",
             "Press.zip","zip");
         if(path.isEmpty())return;
-        if(!publish(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex(),profile)){
+        bool cancelled=false;
+        if(!publish(path,ids,start->value(),footer->text(),master->currentData().toInt(),scope->currentIndex(),profile,&cancelled)){
+            if(cancelled)return;
             QMessageBox::warning(&d,"PDF/X-4","Export failed. Check CMYK profile, artwork, output permissions and 256 MiB limit.");
             return;
         }
+        remember();
         QMessageBox::information(&d,"Press set saved","One file per page. Verify bleed artwork, ink limits and PDF/X conformance with your printer.");
         d.accept();
     });
@@ -450,7 +506,9 @@ void Workspace::pages_dialog(){
         bool ok=pdf?publish(path,ids,start->value(),footer->text(),source,mode)
                    :save_book(path,ids,start->value(),footer->text(),source,mode);
         if(!ok){QMessageBox::warning(&d,"Publishing",pdf?"Could not create the proof.":"Could not save the book. Limit 256 MiB.");return;}
+        if(pdf)remember();
         if(!pdf){
+            owner->setProperty("proofPlan",{});
             const auto digest=book_digest(path);
             const auto key=QString::fromStdString(uuid_to_string(generate_uuid_v4()));
             auto* masterTab=source<0?nullptr:page(source);
@@ -479,6 +537,7 @@ void Workspace::pages_dialog(){
             int position=first;
             for(auto* w:ordered){
                 tabBar()->moveTab(indexOf(w),position++);
+                w->setProperty("proofPlan",{});
                 w->setProperty("bookGroup",key);
                 w->setProperty("bookFile",path);
                 w->setProperty("bookDigest",digest);
@@ -492,7 +551,8 @@ void Workspace::pages_dialog(){
             }
             setCurrentWidget(ordered.front());
         }
-        owner->statusBar()->showMessage("Saved "+QFileInfo(path).fileName(),6000);
+        owner->statusBar()->showMessage("Saved "+QFileInfo(path).fileName()+
+            (pdf?" · Layout retained for these tabs. Choose Save book to keep it.":""),9000);
         d.accept();
     });
     }

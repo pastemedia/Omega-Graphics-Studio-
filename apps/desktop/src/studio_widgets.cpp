@@ -163,6 +163,11 @@ void CommandPaletteDialog::apply_filter(const QString& query) {
             list_widget_->addItem(full);
         }
     }
+    if(!list_widget_->count()){
+        auto* hint=new QListWidgetItem("No matches · Try F1 for the walkthrough",list_widget_);
+        hint->setFlags(Qt::NoItemFlags);
+        return;
+    }
     if (list_widget_->count() > 0) {
         list_widget_->setCurrentRow(0);
     }

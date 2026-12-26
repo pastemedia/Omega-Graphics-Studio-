@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "main_window.hpp"
+#include <QApplication>
+#include <QKeyEvent>
 #include "script_input.hpp"
 #include "omega/tools/vector_shapes.hpp"
 #include "omega/typography/text_layout.hpp"
@@ -367,6 +369,26 @@ void MainWindow::build_context(){
     });
     context_->addAction("Layout…",this,&MainWindow::layout_dialog);
     section("type");
+    auto* ratios=new QComboBox;
+    ratios->setAccessibleName("Crop aspect ratio");
+    ratios->addItems({"Free crop","1∶1","4∶5","3∶2","16∶9","9∶16"});
+    context_->addWidget(ratios);
+    connect(ratios,&QComboBox::currentIndexChanged,this,[this](int index){
+        constexpr double ratiosList[]={0.,1.,.8,1.5,16./9,9./16};
+        if(index<0)return;
+        canvas_->crop_ratio=ratiosList[index];
+        canvas_->crop_tool().clear();
+        canvas_->update();
+        canvas_->setFocus();
+    });
+    for(int key:{Qt::Key_Return,Qt::Key_Escape}){
+        context_->addAction(key==Qt::Key_Return?"Apply crop  ↵":"Cancel  Esc",this,[this,key]{
+            canvas_->setFocus();
+            QKeyEvent event(QEvent::KeyPress,key,Qt::NoModifier);
+            QApplication::sendEvent(canvas_,&event);
+        });
+    }
+    section("crop");
     auto* guide=new QLabel;
     guide->setStyleSheet("padding:0 10px; color:#9994d9;");
     tool_hint_=guide;context_->addWidget(guide);
@@ -404,7 +426,7 @@ void MainWindow::update_context(){
         section="paint";
         hint=tool==T::CloneStamp||tool==T::Heal?"Alt-click to sample   ·   Click to apply":
              tool==T::Patch?"Drag from source to destination":"[  ]   Adjust brush size";
-    }else if(tool==T::Crop)hint="Drag to set the crop area";
+    }else if(tool==T::Crop){section="crop";hint="Drag to frame · Enter applies";}
     else if(tool==T::Pen)hint="Click to add points   ·   Enter to finish";
     else if(tool==T::Eyedropper)hint="Click the artwork to sample a colour";
     else if(tool==T::Dimension)hint="Drag to measure in pixels and millimetres";
@@ -434,6 +456,12 @@ void MainWindow::update_context(){
         auto tag=action->property("section");
         if(tag.isValid())action->setVisible(tag.toString()==section);
     }
+    if(tool==T::Eraser||tool==T::CloneStamp||tool==T::Heal||tool==T::MagicWand){
+        const auto target=canvas_->find_target_raster_layer();
+        hint=target?"Target · "+QString::fromStdString(doc_.layers.at(*target).common.name).left(26)+"   "+hint:
+            QString("Select one visible, unlocked raster at its original position");
+    }
+    tool_hint_->setTextFormat(Qt::PlainText);
     tool_hint_->setVisible(!hint.isEmpty());
     tool_hint_->setText(hint);
     if(section!="object")return;
@@ -469,6 +497,8 @@ void MainWindow::filter_layers(){
     }
     layers_dock_->setWindowTitle(query.isEmpty()?"Layers":QString("Layers  ·  %1 found").arg(matched)+
         (hidden?QString("  ·  %1 selected outside filter").arg(hidden):QString()));
+    if(hidden)layers_dock_->setWindowTitle(QString("%1 selected outside · %2 found").arg(hidden).arg(matched));
+    layer_filter_->setToolTip(hidden?"Some selected layers are hidden by the filter. Clear search to inspect them.":"Filter layers");
 }
 
 void MainWindow::arrange_selection(int op){

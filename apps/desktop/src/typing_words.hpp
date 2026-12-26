@@ -160,6 +160,17 @@ imphalda ꯏꯝꯐꯥꯜꯗ
 kanglada ꯀꯪꯂꯥꯗ
 phanekki ꯐꯅꯦꯛꯀꯤ
 loktakki ꯂꯣꯛꯇꯥꯛꯀꯤ
+bishnupur,bishnupoor ꯕꯤꯁ꯭ꯅꯨꯄꯨꯔ
+sendra ꯁꯦꯟꯗ꯭ꯔꯥ
+nambol ꯅꯝꯕꯣꯜ
+jiribam ꯖꯤꯔꯤꯕꯥꯝ
+khuman ꯈꯨꯃꯟ
+lampak ꯂꯝꯄꯥꯛ
+phijol ꯐꯤꯖꯣꯜ
+phanek ꯐꯅꯦꯛ
+che ꯆꯦ
+irabot ꯏꯔꯥꯕꯠ
+lan ꯂꯥꯟ
 )words",
 R"words(
 bangla,baanglaa,bangala বাংলা bhasha boi
@@ -385,6 +396,27 @@ shondhya সন্ধ্যা
 nibedon নিবেদন
 sador সাদর
 boier বইয়ের
+upohar,upahar উপহার
+brihospotibar,brihaspatibar বৃহস্পতিবার
+sokole,sakale সকলে
+porichoy,porichoi পরিচয়
+janai জানাই
+antarik,antorik আন্তরিক
+shubhechchha,shuvechcha শুভেচ্ছা janai
+nimontron নিমন্ত্রণ
+mudran মুদ্রণ
+prokashona প্রকাশনা
+prochchhod প্রচ্ছদ
+shironam শিরোনাম
+bigyapon বিজ্ঞাপন
+chaarr ছাড়
+chhobi ছবি
+talika তালিকা
+jogajog যোগাযোগ
+thikana ঠিকানা
+binamulye বিনামূল্যে
+bikel বিকেল
+sondhya সন্ধ্যা
 )words",
 R"words(
 hindi,hindii हिन्दी bhasha
@@ -638,6 +670,23 @@ saparivar सपरिवार
 sandhya संध्या
 hardik हार्दिक shubhkamnayen
 sanskritik सांस्कृतिक
+sabhi,sabhee सभी
+guruwar,guruvaar गुरुवार
+safalta,saphalta सफलता
+haardik हार्दिक
+amantran आमंत्रण
+chhapai,chapai छपाई
+vigyaapan विज्ञापन
+sheershak,shirshak शीर्षक
+pata पता
+tithi तिथि
+suchi,soochi सूची
+chhoot,chhut छूट
+mela मेला
+karyashala कार्यशाला
+pramanpatra प्रमाणपत्र
+puraskar पुरस्कार
+dopahar दोपहर
 )words"
 };
 }

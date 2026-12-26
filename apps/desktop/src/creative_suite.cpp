@@ -617,12 +617,12 @@ void MainWindow::brand_kits(){
         if(colours.size()!=6)return;
         for(auto c:colours)if(!QColor(c.toString()).isValid())return;
         QJsonObject obj{{"colors",colours},{"symbol",src["symbol"].toInt(-1)}};
-        bool fallback=false;
+        QStringList missingFonts;
         for(QString role:{"heading","body"}){
             auto basename=src[role+"Font"].toString();
             QString resolved=QString::fromStdString(typo::TextShaper::find_default_system_font());
             if(QFileInfo(resolved).fileName()!=basename){
-                fallback=true;
+                missingFonts<<role+" · "+QFileInfo(basename).fileName().left(60);
             }
             obj[role+"Font"]=resolved;
             obj[role+"Size"]=std::clamp(src[role+"Size"].toDouble(24),1.,4096.);
@@ -645,7 +645,9 @@ void MainWindow::brand_kits(){
         auto next=kits;next[key]=obj;
         if(!settings_.set_preference("studio.brandkits",QJsonDocument(next).toJson(QJsonDocument::Compact).toStdString()))return;
         kits=next;picker.addItem(key);picker.setCurrentText(key);
-        status.setText(fallback?"Imported with default fonts. Re-select local fonts and save the kit.":"Imported kit.");
+        status.setTextFormat(Qt::PlainText);
+        status.setText(missingFonts.isEmpty()?"Imported kit.":"Substituted "+missingFonts.join(", ")+". Choose local fonts and save.");
+        status.setWordWrap(true);
     });
     connect(&use,&QPushButton::clicked,&d,[&]{
         palette->setItemData(4,colors);palette->setCurrentIndex(4);emit palette->currentIndexChanged(4);
@@ -696,7 +698,12 @@ bool MainWindow::suite_tests(){
             capture(d,"Library");
             auto* list=d->findChild<QListWidget*>();
             ok=list&&list->count()==48;
-            d->findChild<QLineEdit*>()->setText("Camera");
+            auto* search=d->findChild<QLineEdit*>();
+            search->setText("manipur lake");
+            ok=ok&&list->count()==1&&list->item(0)->text().startsWith("Loktak");
+            search->setText("शादी");
+            ok=ok&&list->count()==2;
+            search->setText("Camera");
             ok=ok&&list->count()==1;
             d->accept();
         }

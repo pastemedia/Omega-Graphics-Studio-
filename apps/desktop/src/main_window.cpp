@@ -65,6 +65,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include <future>
+#include <atomic>
+#include <QProgressDialog>
 namespace omega::ui {
 
 namespace {
@@ -89,6 +92,24 @@ doc::ColorRgba to_omega_color(const QColor& c) {
                           static_cast<float>(c.blueF()), static_cast<float>(c.alphaF())};
 }
 
+class ProfileEdit final : public cmd::ICommand {
+    doc::Document alternate_;
+    bool convert_;
+public:
+    ProfileEdit(doc::Document next,bool convert):alternate_(std::move(next)),convert_(convert){}
+    std::string name()const override{return convert_?"Convert profile":"Assign profile";}
+    Result<void> validate(const doc::Document& d)const override{
+        if(d.id!=alternate_.id||d.revision!=alternate_.revision)
+            return Error{ErrorCode::StaleRevision,"Document changed during conversion"};
+        return {};
+    }
+    void execute(doc::Document& d)override{
+        if(convert_)d.layers.swap(alternate_.layers);
+        d.icc_profile_name.swap(alternate_.icc_profile_name);
+        std::swap(d.extra_metadata,alternate_.extra_metadata);
+    }
+    void undo(doc::Document& d)override{execute(d);}
+};
 } // namespace
 
 MainWindow::MainWindow(doc::Document doc, settings::SettingsStore& settings,
@@ -234,6 +255,7 @@ void MainWindow::apply_theme(settings::ThemeKind theme) {
 }
 
 void MainWindow::switch_persona(StudioPersona persona) {
+    if(persona!=persona_&&!resolve_develop())persona=persona_;
     persona_ = persona;
     for (int i = 0; i < 4; ++i) {
         if (persona_btns_[i]) {
@@ -439,7 +461,7 @@ void MainWindow::build_menus_and_bars() {
     help_menu->addAction("&About Omega Graphics Studio", [this] {
         QMessageBox::about(
             this, "About Omega Graphics Studio",
-            "Omega Graphics Studio 0.1.8\nUnified Photo, Develop, Vector & Prepress Studio\n"
+            "Omega Graphics Studio 0.1.9\nUnified Photo, Develop, Vector & Prepress Studio\n"
             "Licensed under GPL-3.0-or-later.");
     });
 
@@ -796,6 +818,7 @@ void MainWindow::build_docks() {
     for (const auto& pr : compositor::DevelopPipeline::presets()) {
         dev_preset_combo->addItem(QString::fromStdString(pr.name), QString::fromStdString(pr.id));
     }
+    dev_preset_combo->setObjectName("developPreset");
     dev_l->addWidget(dev_preset_combo);
     connect(dev_preset_combo, &QComboBox::currentIndexChanged, this, [this, dev_preset_combo] {
         apply_develop_preset(dev_preset_combo->currentData().toString().toStdString());
@@ -815,6 +838,9 @@ void MainWindow::build_docks() {
         connect(sl, &QSlider::valueChanged, this, [this, target, scale](int v) {
             *target = static_cast<double>(v) * scale;
             canvas_->set_live_develop(develop_settings_);
+    develop_dock_->setWindowTitle(develop_settings_.is_identity()?"Develop Studio":"Develop · Unapplied preview");
+    if(auto* button=develop_dock_->findChild<QPushButton*>("applyGrade"))
+        button->setEnabled(!develop_settings_.is_identity());
         });
         form->addRow(label, sl);
     };
@@ -837,25 +863,23 @@ void MainWindow::build_docks() {
     auto* dev_commit = new QPushButton("Commit Develop Layer", dev_w);
     dev_btns->addWidget(dev_reset);
     dev_btns->addWidget(dev_commit);
-    dev_l->addLayout(dev_btns);
+    auto* shelf=new QWidget;
+    auto* stack=new QVBoxLayout(shelf);
+    stack->setContentsMargins(5,4,5,4);
+    dev_commit->setText("Apply grade");
+    dev_commit->setToolTip("Create an editable adjustment layer");
+    dev_commit->setObjectName("applyGrade");
+    dev_commit->setEnabled(false);
+    dev_commit->setStyleSheet("QPushButton:enabled {background:#5940cb;color:white;}");
+    stack->addLayout(dev_btns);
+    stack->addWidget(dev_scroll,1);
     dev_l->addStretch();
     dev_scroll->setWidget(dev_w);
-    develop_dock_->setWidget(dev_scroll);
+    develop_dock_->setWidget(shelf);
     addDockWidget(Qt::RightDockWidgetArea, develop_dock_);
 
     connect(dev_reset, &QPushButton::clicked, this, [this] { apply_develop_preset("neutral"); });
-    connect(dev_commit, &QPushButton::clicked, this, [this] {
-        if (develop_settings_.is_identity()) return;
-        doc::Layer al;
-        al.common.name = "Develop Grade";
-        al.common.kind = doc::LayerKind::Adjustment;
-        al.adjustment.filter_id = "develop";
-        al.adjustment.parameters = develop_settings_.to_json();
-        (void)dispatcher_.dispatch(doc_, std::make_unique<cmd::AddLayerCommand>(std::move(al)));
-        apply_develop_preset("neutral");
-        refresh_panels();
-        canvas_->update();
-    });
+    connect(dev_commit,&QPushButton::clicked,this,[this]{commit_develop();});
 
     // 6. Illustrator-class Vector & Pathfinder Dock
     vector_dock_ = new QDockWidget("Vector & Pathfinder", this);
@@ -1011,16 +1035,51 @@ void MainWindow::build_docks() {
     auto selected_profile = [profile_combo]() {
         return color::ColorManager::profile_from_name(profile_combo->currentText().toStdString());
     };
-    connect(assign_btn, &QPushButton::clicked, this, [this, selected_profile] {
-        (void)color::ColorManager::assign_profile(doc_, selected_profile());
+    profile_combo->setObjectName("documentProfile");
+    profile_combo->setCurrentText(QString::fromStdString(doc_.icc_profile_name));
+    auto changeProfile=[this,selected_profile](bool convert){
+        const auto target=selected_profile();
+        if(!resolve_develop())return;
+        finish_typing();
+        auto next=doc_.snapshot();
+        if(convert){
+            if(color::ColorManager::profile_from_name(doc_.icc_profile_name)==target)return;
+            QProgressDialog progress("Converting colour on a working copy…","Cancel",0,0,this);
+            progress.setWindowModality(Qt::ApplicationModal);
+            progress.setMinimumDuration(0);
+            std::atomic_bool cancelled=false;
+            connect(&progress,&QProgressDialog::canceled,this,[&]{cancelled=true;});
+            try{
+                auto work=std::async(std::launch::async,[&]{
+                    return color::ColorManager::convert_profile(next,target,
+                        color::RenderingIntent::RelativeColorimetric,[&]{return cancelled.load();});
+                });
+                QTimer poll;
+                connect(&poll,&QTimer::timeout,&progress,[&]{
+                    if(work.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)progress.accept();
+                });
+                if(work.wait_for(std::chrono::milliseconds(60))!=std::future_status::ready){
+                    poll.start(30);
+                    if(progress.exec()!=QDialog::Accepted)cancelled=true;
+                    poll.stop();
+                }
+                auto result=work.get();
+                if(cancelled)return;
+                if(!result){QMessageBox::warning(this,"Colour",QString::fromStdString(result.error().message));return;}
+            }catch(const std::exception&){
+                QMessageBox::warning(this,"Colour","Conversion failed. The original is unchanged.");return;
+            }
+        }else{
+            if(!color::ColorManager::assign_profile(next,target))return;
+            next.layers.clear();
+        }
+        auto result=dispatcher_.dispatch(doc_,std::make_unique<ProfileEdit>(std::move(next),convert),false);
+        if(!result)QMessageBox::warning(this,"Colour",QString::fromStdString(result.error().message));
         refresh_panels();
         canvas_->update();
-    });
-    connect(convert_btn, &QPushButton::clicked, this, [this, selected_profile] {
-        (void)color::ColorManager::convert_profile(doc_, selected_profile());
-        refresh_panels();
-        canvas_->update();
-    });
+    };
+    connect(assign_btn,&QPushButton::clicked,this,[changeProfile]{changeProfile(false);});
+    connect(convert_btn,&QPushButton::clicked,this,[changeProfile]{changeProfile(true);});
     connect(soft_proof_cb, &QCheckBox::toggled, this,
             [this](bool on) { canvas_->set_soft_proof(on); });
     connect(gamut_cb, &QCheckBox::toggled, this,
@@ -1186,6 +1245,7 @@ void MainWindow::build_command_palette() {
                                  apply_develop_preset(pid);
                              }});
     }
+    commands_.push_back({"Export PDF for sharing","Export",[this]{on_export("share");}});
     commands_.push_back({"Export PNG", "Export", [this] { on_export("png"); }});
     commands_.push_back({"Export JPEG", "Export", [this] { on_export("jpg"); }});
     commands_.push_back({"Export WebP", "Export", [this] { on_export("webp"); }});
@@ -1194,14 +1254,63 @@ void MainWindow::build_command_palette() {
 }
 
 void MainWindow::open_command_palette() {
-    CommandPaletteDialog dlg(commands_, this);
+    auto entries=commands_;
+    for(auto* category:menuBar()->actions()){
+        if(!category->menu())continue;
+        for(auto* action:category->menu()->actions()){
+            if(action->isSeparator()||action->menu()||!action->isVisible())continue;
+            auto name=action->text().remove('&').remove("...").remove("…");
+            if(name.isEmpty()||name.contains("Command Palette")||
+               std::any_of(entries.begin(),entries.end(),[&](auto& entry){return entry.label==name;}))continue;
+            entries.push_back({name,category->text().remove('&'),[action,this]{
+                if(action->isEnabled())action->trigger();
+                else statusBar()->showMessage("Select compatible artwork first.",4500);
+            }});
+        }
+    }
+    CommandPaletteDialog dlg(std::move(entries), this);
     dlg.exec();
+}
+
+bool MainWindow::commit_develop(){
+    if(develop_settings_.is_identity())return true;
+    doc::Layer layer;
+    layer.common.name="Develop Grade";
+    layer.common.kind=doc::LayerKind::Adjustment;
+    layer.adjustment.filter_id="develop";
+    layer.adjustment.parameters=develop_settings_.to_json();
+    if(!dispatcher_.dispatch(doc_,std::make_unique<cmd::AddLayerCommand>(std::move(layer)))){
+        QMessageBox::warning(this,"Develop","Could not apply the grade. Your preview is still available.");
+        return false;
+    }
+    apply_develop_preset("neutral");
+    refresh_panels();canvas_->update();
+    return true;
+}
+
+bool MainWindow::resolve_develop(){
+    if(develop_settings_.is_identity())return true;
+    QMessageBox prompt(QMessageBox::Question,"Unapplied Develop preview",
+        "Apply the preview to "+windowTitle().section("   —   ",0,0)+" as an editable layer?",
+        QMessageBox::Cancel,this);
+    auto* apply=prompt.addButton("Apply grade",QMessageBox::AcceptRole);
+    auto* discard=prompt.addButton("Discard preview",QMessageBox::DestructiveRole);
+    prompt.setDefaultButton(apply);
+    prompt.exec();
+    if(prompt.clickedButton()==apply)return commit_develop();
+    if(prompt.clickedButton()!=discard)return false;
+    apply_develop_preset("neutral");
+    return true;
 }
 
 void MainWindow::apply_develop_preset(const std::string& preset_id) {
     auto found = compositor::DevelopPipeline::find_preset(preset_id);
     if (!found) return;
     develop_settings_ = found->settings;
+    if(auto* presets=findChild<QComboBox*>("developPreset")){
+        QSignalBlocker block(presets);
+        presets->setCurrentIndex(presets->findData(QString::fromStdString(preset_id)));
+    }
     sync_develop_controls();
 }
 
@@ -1222,6 +1331,9 @@ void MainWindow::sync_develop_controls() {
         }
     }
     canvas_->set_live_develop(develop_settings_);
+    develop_dock_->setWindowTitle(develop_settings_.is_identity()?"Develop Studio":"Develop · Unapplied preview");
+    if(auto* button=develop_dock_->findChild<QPushButton*>("applyGrade"))
+        button->setEnabled(!develop_settings_.is_identity());
 }
 
 void MainWindow::run_pathfinder(int op_kind) {
@@ -1281,6 +1393,8 @@ void MainWindow::sync_selection() {
 }
 
 void MainWindow::refresh_panels() {
+    if(auto* profile=findChild<QComboBox*>("documentProfile"))
+        profile->setCurrentText(QString::fromStdString(doc_.icc_profile_name));
     if(auto id=canvas_->selected_layer();id&&std::find(doc_.root_layer_ids.begin(),doc_.root_layer_ids.end(),*id)==doc_.root_layer_ids.end())
         canvas_->select_objects(canvas_->objects());
     const auto title=current_path_.empty() ? QString::fromStdString(doc_.title) :
@@ -1396,6 +1510,7 @@ void MainWindow::refresh_panels() {
 }
 
 bool MainWindow::confirm_unsaved() {
+    if(!resolve_develop())return false;
     finish_typing();
     if (saved_revision_ == doc_.revision) return true;
     const auto choice = QMessageBox::warning(
@@ -1460,6 +1575,7 @@ void MainWindow::open_project(const std::filesystem::path& path) {
 bool MainWindow::on_save_ogd() {return save_project(false);}
 
 bool MainWindow::save_project(bool asCopy) {
+    if(!resolve_develop())return false;
     finish_typing();
     if(!asCopy&&!property("bookGroup").toString().isEmpty()&&current_path_.empty()){
         QMessageBox choice(QMessageBox::Question,"Save book page","Save the whole book or just this page?",
@@ -1497,6 +1613,7 @@ bool MainWindow::save_project(bool asCopy) {
 }
 
 bool MainWindow::check_output_text(bool print){
+    if(!resolve_develop())return false;
     finish_typing();
     auto warnings=text_warnings(doc_,print);
     if(warnings.isEmpty())return true;
@@ -1526,8 +1643,19 @@ void MainWindow::on_export(const std::string& ext) {
             this, "Select printer CMYK profile", {}, "Printer ICC (*.icc *.icm *.ICC *.ICM)");
         if (profile.isEmpty()) return;
         opts.output_profile = std::filesystem::path(profile.toStdU16String());
-        QMessageBox::information(this, "Print proof",
-            "Source colours are treated as sRGB. Check the proof with independent PDF/X preflight before printing.");
+        const auto report=prepress::PreflightEngine::run(doc_);
+        QMessageBox review(QMessageBox::Warning,"Print proof",
+            QString("%1 errors, %2 warnings · %3\nBuilt-in RGB profiles convert through sRGB. Verify the final PDF/X independently before printing.")
+                .arg(report.error_count()).arg(report.warning_count()).arg(QFileInfo(profile).fileName()),
+            QMessageBox::Cancel,this);
+        review.setTextFormat(Qt::PlainText);
+        QStringList details;
+        for(const auto& f:report.findings)details<<QString::fromStdString(f.code+" "+f.layer_name+" "+f.message+" "+f.remediation);
+        if(!details.isEmpty())review.setDetailedText(details.join("\n"));
+        auto* proceed=review.addButton("Export proof…",QMessageBox::AcceptRole);
+        review.setDefaultButton(QMessageBox::Cancel);
+        review.exec();
+        if(review.clickedButton()!=proceed)return;
     }
     const QString file=choose_output(this,"Export a copy",{},QString::fromStdString(pdf||ext=="share"?"pdf":ext));
     if (file.isEmpty()) return;
@@ -1561,6 +1689,18 @@ void MainWindow::on_export(const std::string& ext) {
 
 bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
     start_art(0);
+    {
+        auto copy=doc_.snapshot();
+        auto initial=copy.icc_profile_name;
+        auto next=copy.snapshot();
+        if(!color::ColorManager::assign_profile(next,color::ColorProfileId::DisplayP3))return false;
+        history::UndoStack stack;
+        history::CommandDispatcher commands(stack);
+        auto rev=copy.revision;
+        if(!commands.dispatch(copy,std::make_unique<ProfileEdit>(std::move(next),false),false)||
+           copy.revision==rev||copy.icc_profile_name!="Display P3"||
+           !stack.undo(copy)||copy.icc_profile_name!=initial||!stack.redo(copy)||copy.icc_profile_name!="Display P3")return false;
+    }
     if (!doc_.validate_invariants() || !canvas_->selected_layer() || !pro_tests() || !studio_tests() || !suite_tests()) return false;
     if (height()>1000 || width()>1540) return false;
     const auto type_id = *canvas_->selected_layer();
@@ -1723,6 +1863,7 @@ bool MainWindow::run_smoke_test(const std::filesystem::path& sandbox) {
         return false;
     }
 
+    apply_develop_preset("neutral");
     // 3. Vector Persona: 2 overlapping shapes + Pathfinder Unite + Align
     switch_persona(StudioPersona::Vector);
     doc::Layer va;

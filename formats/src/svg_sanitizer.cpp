@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <cmath>
 #include "omega/formats/svg_sanitizer.hpp"
 
 #include <algorithm>
@@ -105,6 +106,16 @@ std::vector<double> tokenize_numbers(std::string_view d, std::size_t& pos) {
     return nums;
 }
 
+float opacity(std::string_view attrs,std::string_view name){
+    if(attrs.find("opacity")==std::string_view::npos)return 1;
+    const auto s=extract_attr(attrs,name);
+    if(s.empty())return 1;
+    char* end=nullptr;
+    double value=std::strtod(s.c_str(),&end);
+    if(end==s.c_str()||!std::isfinite(value))return 1;
+    return static_cast<float>(std::clamp(*end=='%'?value/100:value,0.,1.));
+}
+
 std::vector<doc::GradientStop> parse_stops(const std::string& body) {
     std::vector<doc::GradientStop> stops;
     std::regex stop_re(R"(<stop\b([^>]*)>)", std::regex::icase);
@@ -122,8 +133,9 @@ std::vector<doc::GradientStop> parse_stops(const std::string& body) {
             }
         }
         const std::string col_str = extract_attr(attrs, "stop-color");
-        const doc::ColorRgba col =
+        doc::ColorRgba col =
             parse_hex_color(col_str).value_or(doc::ColorRgba{0, 0, 0, 1});
+        col.a=opacity(attrs,"stop-opacity");
         stops.push_back(doc::GradientStop{std::clamp(offset, 0.0, 1.0), col});
     }
     return stops;
@@ -162,11 +174,18 @@ void apply_common_style(doc::VectorPath& vp, const std::string& attrs,
         vp.fill = doc::FillStyle{doc::ColorRgba{0.0f, 0.0f, 0.0f, 1.0f}, rule};
     }
 
+    if(vp.fill){
+        auto alpha=opacity(attrs,"fill-opacity");
+        vp.fill->color.a*=alpha;
+        if(vp.fill->linear_gradient)for(auto& s:vp.fill->linear_gradient->stops)s.color.a*=alpha;
+        if(vp.fill->radial_gradient)for(auto& s:vp.fill->radial_gradient->stops)s.color.a*=alpha;
+    }
     const std::string stroke_attr = extract_attr(attrs, "stroke");
     if (!stroke_attr.empty()) {
         if (auto col = parse_hex_color(stroke_attr)) {
             doc::StrokeStyle st;
             st.color = *col;
+            st.color.a=opacity(attrs,"stroke-opacity");
             st.width = attr_double(attrs, "stroke-width", 1.0);
             const std::string cap = to_lower(extract_attr(attrs, "stroke-linecap"));
             if (cap == "round") st.cap = doc::LineCap::Round;
@@ -469,7 +488,9 @@ std::string svg_path_fragment(const std::vector<doc::VectorPath>& paths, std::si
                      << "\" gradientUnits=\"userSpaceOnUse\">\n";
                 for (const auto& st : lg.stops) {
                     defs << "      <stop offset=\"" << st.offset << "\" stop-color=\""
-                         << format_hex_color(st.color) << "\"/>\n";
+                         << format_hex_color(st.color) << '"';
+                    if(st.color.a<1)defs<<" stop-opacity=\""<<st.color.a<<'"';
+                    defs<<"/>\n";
                 }
                 defs << "    </linearGradient>\n";
                 fill_attr = "url(#" + gid + ")";
@@ -480,7 +501,9 @@ std::string svg_path_fragment(const std::vector<doc::VectorPath>& paths, std::si
                      << rg.cy << "\" r=\"" << rg.r << "\" gradientUnits=\"userSpaceOnUse\">\n";
                 for (const auto& st : rg.stops) {
                     defs << "      <stop offset=\"" << st.offset << "\" stop-color=\""
-                         << format_hex_color(st.color) << "\"/>\n";
+                         << format_hex_color(st.color) << '"';
+                    if(st.color.a<1)defs<<" stop-opacity=\""<<st.color.a<<'"';
+                    defs<<"/>\n";
                 }
                 defs << "    </radialGradient>\n";
                 fill_attr = "url(#" + gid + ")";
@@ -510,12 +533,15 @@ std::string svg_path_fragment(const std::vector<doc::VectorPath>& paths, std::si
             }
         }
         body << "\" fill=\"" << fill_attr << '"';
+        if(vp.fill&&!vp.fill->linear_gradient&&!vp.fill->radial_gradient&&vp.fill->color.a<1)
+            body<<" fill-opacity=\""<<vp.fill->color.a<<'"';
         if (vp.fill && vp.fill->rule == doc::FillRule::EvenOdd) {
             body << R"( fill-rule="evenodd")";
         }
         if (vp.stroke) {
             body << R"( stroke=")" << format_hex_color(vp.stroke->color) << R"(" stroke-width=")"
                  << vp.stroke->width << '"';
+            if(vp.stroke->color.a<1)body<<" stroke-opacity=\""<<vp.stroke->color.a<<'"';
             if (vp.stroke->cap == doc::LineCap::Round) body << R"( stroke-linecap="round")";
             else if (vp.stroke->cap == doc::LineCap::Square) body << R"( stroke-linecap="square")";
             if (vp.stroke->join == doc::LineJoin::Round) body << R"( stroke-linejoin="round")";

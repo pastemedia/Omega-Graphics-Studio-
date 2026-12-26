@@ -108,6 +108,8 @@ public:
     void cancel_pen_path();
 
     [[nodiscard]] double zoom() const noexcept { return viewport_.zoom; }
+    std::optional<Uuid> find_target_raster_layer() const;
+    double crop_ratio=0.;
     [[nodiscard]] tools::CropTool& crop_tool() noexcept { return crop_tool_; }
 
     std::function<void()> on_state_changed;
@@ -134,7 +136,7 @@ private:
     void drag_objects(DocumentCoord pt,bool constrain);
     void overlay(QPainter& painter);
     std::optional<Uuid> pick_layer(DocumentCoord point);
-    std::optional<Uuid> find_target_raster_layer() const noexcept;
+
     std::optional<Uuid> find_target_vector_layer() const noexcept;
     void commit_vector_layer(doc::VectorPath path, const std::string& name);
 

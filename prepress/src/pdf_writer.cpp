@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "omega/color/color_manager.hpp"
 #include "omega/prepress/pdf_writer.hpp"
 
 #include "press_profile.hpp"
@@ -287,6 +288,14 @@ void emit_vector_path(std::ostringstream& cs, const doc::VectorPath& vp,
 
 Result<std::pair<std::vector<uint8_t>, PdfExportSummary>>
 PdfXWriter::export_pdf_bytes(const doc::Document& doc, const PdfExportOptions& options) {
+    const auto source=color::ColorManager::profile_from_name(doc.icc_profile_name);
+    if(source==color::ColorProfileId::DisplayP3||source==color::ColorProfileId::AdobeRgb1998||
+       source==color::ColorProfileId::LinearSrgb){
+        auto converted=doc.snapshot();
+        auto r=color::ColorManager::convert_profile(converted,color::ColorProfileId::Srgb);
+        if(!r)return r.error();
+        return export_pdf_bytes(converted,options);
+    }
     if (doc.pixel_dimensions.width <= 0 || doc.pixel_dimensions.height <= 0) {
         return Error{ErrorCode::InvalidArgument, "Document pixel dimensions must be positive"};
     }

@@ -22,7 +22,7 @@ class Workspace final : public QTabWidget {
     void open_book();
     bool load_book(const QString& file);
     doc::Document compose_page(int index, int master, int scope, int position, int total, int start) const;
-    bool publish(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0, const QString& profile={});
+    bool publish(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0, const QString& profile={}, bool* cancelled=nullptr);
     bool save_book(const QString& file, const std::vector<int>& order, int start, const QString& footer, int master=-1, int scope=0);
 public:
     void welcome();

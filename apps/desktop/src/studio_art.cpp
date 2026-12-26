@@ -171,12 +171,66 @@ doc::Document catalogue_art(int index,int palette,int variant){
     if(index>=10){
         Artwork a{doc::Document::create_from_physical(
             index==10?"Birthday party":index==11?"Cafe menu":index==12?"Workshop certificate":index==13?"Market day":
-            index==14?"Bengali wedding":index==15?"Hindi annual programme":"Mayek book cover",
+            index==14?"Bengali wedding":index==15?"Hindi annual programme":index==16?"Mayek book cover":index==17?"Loktak journal":
+            index==18?"Handloom market":index==19?"Tea label":"Bilingual book fair",
             index==12?PhysicalSize{1800,1240,PhysicalUnit::Pixels}:PhysicalSize{1240,1754,PhysicalUnit::Pixels},300,300)};
         constexpr unsigned navy=0x172643,coral=0xf76647,gold=0xffc740,cream=0xfff4de,green=0x135748;
         a.layer("Paper");
         a.box(0,0,index==12?1800:1240,index==12?1240:1754,index==10?navy:cream);
-        if(index>=14){
+        if(index==17){
+            a.layer("Lake at dawn");a.box(0,0,1240,1754,0xf6deb0);
+            a.oval(831,680,550,550,0xed643f);
+            for(int j=0;j<7;++j)a.box(550,700+j*37,560,5+j*2,0xf6deb0);
+            a.layer("Water");a.box(0,950,1240,804,0x125456);
+            for(int j=0;j<10;++j)a.box((j*117)%430,975+34*j,750,5,0x58a598);
+            a.layer("Floating gardens");
+            for(int j=0;j<3;++j){
+                a.oval(260+j*351,1082+(j%2)*104,314,98,0xbad278);
+                a.oval(260+j*351,1082+(j%2)*104,269,72,0x125456);
+            }
+            a.type("FIELD NOTES     /     MANIPUR",85,142,44,green);
+            a.type("Loktak",71,377,212,green);
+            a.type("Water and memory",87,1490,88,cream);
+            a.type("A PHOTO JOURNAL     ·     VOL. 01",90,1622,44,0xbad278);
+        }else if(index==18){
+            a.layer("Indigo cloth");a.box(0,0,1240,1754,0x241739);
+            a.layer("Warp and weft");
+            for(int j=0;j<4;++j)for(int k=0;k<9;++k){
+                int x=80+120*k,y=630+160*j;
+                for(int r=-4;r<=4;++r){
+                    int w=112-std::abs(r)*23;
+                    a.box(x+(120-w)/2,y+r*15,w,13,(j+k)%2?0xff7849:0xdf97ae);
+                }
+            }
+            a.type("IMPHAL     /     OPEN STUDIO",80,144,48,gold);
+            a.type("Handloom",70,409,186,cream);
+            a.type("Weavers’ market",80,1415,103,cream);
+            a.type("SATURDAY     10 AM – 5 PM",82,1592,57,gold);
+        }else if(index==19){
+            a.layer("Tea label");a.box(68,68,1104,1618,green);a.box(85,85,1070,1584,cream);
+            a.layer("Tea leaves");
+            for(int j=0;j<4;++j){
+                a.oval(476,375+j*120,248,103,j%2?green:0x729b55);
+                a.oval(764,310+j*120,248,103,j%2?0x729b55:green);
+            }
+            a.box(616,265,8,572,green);
+            a.type("HILL GARDEN",198,1055,116,green);
+            a.type("First flush",203,1198,82,0x884929);
+            a.box(205,1320,825,4,green);
+            a.type("LOOSE LEAF TEA    /    100 g",204,1495,50,green);
+        }else if(index==20){
+            a.layer("Book fair");a.box(0,0,1240,1754,0x242b75);
+            a.layer("Spines");
+            for(int j=0;j<8;++j){
+                int y=795+(j*137)%345,x=83+136*j;
+                a.box(x,y,115,626-(y-795),j%3==0?gold:j%3==1?coral:cream);
+                for(int k=0;k<2;++k)a.box(x+13,y+27+18*k,89,6,navy);
+                a.oval(x+57,1354,56,56,navy);
+            }
+            a.type("বইমেলা",83,340,205,cream);
+            a.type("पुस्तक मेला",88,555,127,gold);
+            a.type("BOOK FAIR   /   FREE ENTRY",89,1597,69,cream);
+        }else if(index>=14){
             const unsigned dark=index==14?0x781835:index==15?0x252666:0x123f43;
             const unsigned light=index==14?0xf7c284:index==15?0xff9965:0x95dbc1;
             a.layer("Frame");

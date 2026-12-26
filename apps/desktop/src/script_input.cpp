@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QToolTip>
 #include "typing_engine.hpp"
 #include "text_ink.hpp"
 #include "omega/formats/ogd_format.hpp"
@@ -334,6 +335,10 @@ class CanvasText final : public QPlainTextEdit {
             if(word==previous)add("Remove repetition",{},end);
             else if(previous=="आप"&&word=="है")add("Agreement","हैं",a);
             else if(previous=="मैं"&&word=="है")add("Agreement","हूँ",a);
+            else if(previous=="हम"&&word=="है")add("Agreement","हैं",a);
+            else if(previous=="तुम"&&word=="है")add("Agreement","हो",a);
+            else if(previous=="তুমি"&&word=="আছে")add("Agreement","আছ",a);
+            else if(previous=="আপনি"&&word=="আছে")add("Agreement","আছেন",a);
             else if(previous=="আমি"&&word=="আছে")add("Agreement","আছি",a);
             else if(id>=0&&word.size()>=4&&b<=12000){
                 for(auto choice:typing::suggest(id,{},word,previous))
@@ -508,17 +513,34 @@ private:
             button->setText(QString::number(i+1)+"  "+choice.word);
             auto label=QString("%1  %2  ·  Alt+%3").arg(choice.reason,choice.word).arg(i+1);
             button->setAccessibleName(label);
-            button->setToolTip(label);
+            button->setToolTip(label+(roman_.isEmpty()?QString():"\nShift-click to remember this spelling locally"));
         }
         strip_->show();
         positionStrip();
     }
 
-    void choose(int index){
+    void choose(int index,bool learn=false){
         if(index<0||index>=choices_.size())return;
         auto cursor=textCursor();
         if(cursor.hasSelection()||cursor.position()!=until_){resetComposition();return;}
         const auto replacement=choices_[index].word;
+        if(learn&&!roman_.isEmpty()){
+            const int id=mode_->currentIndex()-1;
+            QSettings settings;
+            const auto key=storageKey(id);
+            auto lines=settings.value(key).toString().split('\n',Qt::SkipEmptyParts);
+            lines.removeIf([&](const QString& line){return line.simplified().section(' ',0,0).compare(roman_,Qt::CaseInsensitive)==0;});
+            lines.prepend(roman_.toLower()+" "+replacement);
+            const auto data=lines.join('\n');
+            auto error=typing::validateWords(data,id);
+            if(error.isEmpty()){
+                settings.setValue(key,data);
+                settings.sync();
+                if(settings.status()==QSettings::NoError)typing::setWords(data,id);
+                else error="Could not save the shortcut.";
+            }
+            QToolTip::showText(mapToGlobal(cursorRect().bottomLeft()),error.isEmpty()?"Saved to My spellings":error,this);
+        }
         cursor.setPosition(from_,QTextCursor::KeepAnchor);
         resetComposition();
         cursor.beginEditBlock();
@@ -681,7 +703,7 @@ public:
             b->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             b->setMinimumWidth(42);
             row->addWidget(b);
-            connect(b,&QPushButton::clicked,this,[this,i]{choose(i);});
+            connect(b,&QPushButton::clicked,this,[this,i]{choose(i,QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier));});
         }
         setObjectName("canvasText");
         setAccessibleName("On-canvas text");
