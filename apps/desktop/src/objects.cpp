@@ -130,6 +130,12 @@ void CanvasViewportWidget::select_objects(std::vector<Uuid> ids){
     selected_layer_id_.reset();
     if(!ids.empty()){selected_layer_id_=ids.back();ids.pop_back();}
     extra_=std::move(ids);
+    if (key_object_id_.has_value()) {
+        const auto cur = objects();
+        if (std::find(cur.begin(), cur.end(), *key_object_id_) == cur.end()) {
+            key_object_id_.reset();
+        }
+    }
     update();
 }
 Rect2d CanvasViewportWidget::bounds()const{
@@ -171,6 +177,72 @@ void CanvasViewportWidget::overlay(QPainter& p){
     p.setBrush(Qt::white);
     for(int i=0;i<8;++i)p.drawRect(QRectF(poly[i]-QPointF(3.5,3.5),QSizeF(7,7)));
     p.drawEllipse(poly[8],4,4);
+
+    // Highlight Key Object with a gold outline & KEY badge
+    if (key_object_id_.has_value()) {
+        if (const doc::Layer* kl = doc_.find_layer(*key_object_id_); kl && kl->common.visible) {
+            const Rect2d kb = object_box(doc_, *kl);
+            if (!kb.empty()) {
+                const auto tl = viewport_.doc_to_viewport(preview_.map_point(kb.x, kb.y));
+                const auto br = viewport_.doc_to_viewport(preview_.map_point(kb.right(), kb.bottom()));
+                const QRectF kr(QPointF(tl.x, tl.y), QPointF(br.x, br.y));
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(QColor(245, 158, 11), 2.5));
+                p.drawRect(kr);
+                const QRectF kbadge(kr.left(), kr.top() - 16.0, 32.0, 14.0);
+                p.fillRect(kbadge, QColor(245, 158, 11));
+                p.setPen(QColor(20, 22, 26));
+                p.drawText(kbadge, Qt::AlignCenter, QStringLiteral("KEY"));
+            }
+        }
+    }
+
+    // Live Smart Guides & equal-spacing indicators while moving
+    if (handle_ == 9 && !last_snap_.smart_guides.empty()) {
+        const QColor magenta(236, 72, 153);
+        for (const auto& gl : last_snap_.smart_guides) {
+            if (gl.is_spacing) {
+                p.setPen(QPen(magenta, 1.4));
+                if (!gl.vertical) {
+                    const auto a = viewport_.doc_to_viewport({gl.span_start, gl.position});
+                    const auto b = viewport_.doc_to_viewport({gl.span_end, gl.position});
+                    p.drawLine(QPointF(a.x, a.y), QPointF(b.x, b.y));
+                    p.drawLine(QPointF(a.x, a.y - 4.0), QPointF(a.x, a.y + 4.0));
+                    p.drawLine(QPointF(b.x, b.y - 4.0), QPointF(b.x, b.y + 4.0));
+                    if (!gl.label.empty()) {
+                        const QRectF pill((a.x + b.x) * 0.5 - 22.0, a.y - 18.0, 44.0, 14.0);
+                        p.fillRect(pill, magenta);
+                        p.setPen(Qt::white);
+                        p.drawText(pill, Qt::AlignCenter, QString::fromStdString(gl.label));
+                    }
+                } else {
+                    const auto a = viewport_.doc_to_viewport({gl.position, gl.span_start});
+                    const auto b = viewport_.doc_to_viewport({gl.position, gl.span_end});
+                    p.drawLine(QPointF(a.x, a.y), QPointF(b.x, b.y));
+                    p.drawLine(QPointF(a.x - 4.0, a.y), QPointF(a.x + 4.0, a.y));
+                    p.drawLine(QPointF(b.x - 4.0, b.y), QPointF(b.x + 4.0, b.y));
+                    if (!gl.label.empty()) {
+                        const QRectF pill(a.x + 6.0, (a.y + b.y) * 0.5 - 7.0, 44.0, 14.0);
+                        p.fillRect(pill, magenta);
+                        p.setPen(Qt::white);
+                        p.drawText(pill, Qt::AlignCenter, QString::fromStdString(gl.label));
+                    }
+                }
+            } else {
+                p.setPen(QPen(magenta, 1.2, Qt::DashLine));
+                if (gl.vertical) {
+                    const auto a = viewport_.doc_to_viewport({gl.position, gl.span_start});
+                    const auto b = viewport_.doc_to_viewport({gl.position, gl.span_end});
+                    p.drawLine(QPointF(a.x, a.y), QPointF(b.x, b.y));
+                } else {
+                    const auto a = viewport_.doc_to_viewport({gl.span_start, gl.position});
+                    const auto b = viewport_.doc_to_viewport({gl.span_end, gl.position});
+                    p.drawLine(QPointF(a.x, a.y), QPointF(b.x, b.y));
+                }
+            }
+        }
+    }
+
     if(handle_>=0){
         const auto box=preview_.map_rect(start_box_);
         QString label=handle_==8?QString::number(std::atan2(preview_.b,preview_.a)*180./3.141592653589793,'f',1)+"°":
@@ -191,7 +263,12 @@ void CanvasViewportWidget::drag_objects(DocumentCoord pt,bool constrain){
     const auto& b=start_box_;
     if(handle_==9) {
         double dx=pt.x-drag_start_doc_.x,dy=pt.y-drag_start_doc_.y;
-        last_snap_=canvas::snap_rect_origin(doc_,{b.x+dx,b.y+dy,b.w,b.h},viewport_.zoom,snap_cfg_);
+        const Rect2d cand{b.x+dx,b.y+dy,b.w,b.h};
+        if (snap_cfg_.snap_to_objects) {
+            last_snap_=canvas::snap_layers_rect(doc_,objects(),cand,viewport_.zoom,snap_cfg_);
+        } else {
+            last_snap_=canvas::snap_rect_origin(doc_,cand,viewport_.zoom,snap_cfg_);
+        }
         dx=last_snap_.point.x-b.x;dy=last_snap_.point.y-b.y;
         if(constrain){if(std::abs(dx)>std::abs(dy))dy=0;else dx=0;}
         preview_=Transform2d::translate(dx,dy);

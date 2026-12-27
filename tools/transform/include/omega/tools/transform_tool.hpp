@@ -33,6 +33,8 @@ private:
     Uuid layer_id_{};
     TransformMode mode_ = TransformMode::Move;
     Transform2d initial_transform_{};
+    Rect2d initial_bounds_{};
+    bool has_bounds_ = false;
     DocumentCoord anchor_doc_{};
     DocumentCoord pivot_doc_{};
 };

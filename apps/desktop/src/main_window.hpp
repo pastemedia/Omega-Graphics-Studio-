@@ -8,9 +8,12 @@
 #include "omega/history/undo_stack.hpp"
 #include "omega/recovery/session_recovery.hpp"
 #include "omega/settings/settings_store.hpp"
+#include "omega/tools/vector_arrange.hpp"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDockWidget>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QVBoxLayout>
 #include <QLineEdit>
@@ -19,6 +22,7 @@
 #include <QMainWindow>
 #include <QPushButton>
 #include <QSlider>
+#include <QSpinBox>
 #include <filesystem>
 #include <vector>
 
@@ -126,6 +130,15 @@ private:
     void apply_develop_preset(const std::string& preset_id);
     void open_command_palette();
     void run_pathfinder(int op_kind);
+    [[nodiscard]] std::vector<Uuid> active_arrange_layer_ids() const;
+    [[nodiscard]] tools::AlignOptions current_align_options() const;
+    [[nodiscard]] tools::DistributeOptions current_distribute_options() const;
+    void run_align(tools::AlignEdge edge);
+    void run_distribute(tools::DistributeMode mode);
+    void run_match_size(tools::MatchSizeMode mode);
+    void run_arrange_grid();
+    void run_arrange_circle();
+    void run_z_order(tools::ZOrderAction action);
 
     void on_new_document();
     void on_open_ogd();
@@ -168,10 +181,24 @@ private:
     QLabel* status_label_ = nullptr;
     QLabel* cursor_label_ = nullptr;
 
+    QComboBox* align_ref_combo_ = nullptr;
+    QLabel* align_key_label_ = nullptr;
+    QCheckBox* align_preview_cb_ = nullptr;
+    QCheckBox* align_snap_px_cb_ = nullptr;
+    QCheckBox* align_smart_guides_cb_ = nullptr;
+    QCheckBox* dist_fixed_cb_ = nullptr;
+    QDoubleSpinBox* dist_spacing_spin_ = nullptr;
+    QSpinBox* grid_cols_spin_ = nullptr;
+    QDoubleSpinBox* grid_gap_x_spin_ = nullptr;
+    QDoubleSpinBox* grid_gap_y_spin_ = nullptr;
+    QDoubleSpinBox* radial_radius_spin_ = nullptr;
+    QCheckBox* radial_tangent_cb_ = nullptr;
+
     QDockWidget* layers_dock_ = nullptr;
     QDockWidget* adjustments_dock_ = nullptr;
     QDockWidget* develop_dock_ = nullptr;
     QDockWidget* vector_dock_ = nullptr;
+    QDockWidget* align_dock_ = nullptr;
     QDockWidget* trace_dock_ = nullptr;
     QDockWidget* histogram_dock_ = nullptr;
     QDockWidget* nav_dock_ = nullptr;

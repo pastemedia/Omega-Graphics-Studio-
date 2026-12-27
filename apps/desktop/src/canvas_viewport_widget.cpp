@@ -155,7 +155,26 @@ void CanvasViewportWidget::set_selected_layer(std::optional<Uuid> layer_id) {
     extra_.clear();
     if (selected_layer_id_!=layer_id) {cancel_gradient();reset_nodes();}
     selected_layer_id_ = std::move(layer_id);
+    if (key_object_id_.has_value() && key_object_id_ != selected_layer_id_) {
+        key_object_id_.reset();
+    }
     update();
+}
+
+void CanvasViewportWidget::set_key_object(std::optional<Uuid> layer_id) {
+    key_object_id_ = std::move(layer_id);
+    update();
+}
+
+std::optional<Rect2d> CanvasViewportWidget::active_selection_rect() const noexcept {
+    if (!selection_.has_value() || selection_->is_empty()) {
+        return std::nullopt;
+    }
+    const Rect2d b = selection_->bounds();
+    if (b.empty()) {
+        return std::nullopt;
+    }
+    return b;
 }
 
 void CanvasViewportWidget::set_show_rulers(bool show) {
@@ -170,6 +189,15 @@ void CanvasViewportWidget::set_show_guides(bool show) {
 
 void CanvasViewportWidget::set_snap_enabled(bool enabled) {
     snap_cfg_.enabled = enabled;
+}
+
+void CanvasViewportWidget::set_smart_guides_enabled(bool enabled) {
+    snap_cfg_.snap_to_objects = enabled;
+    snap_cfg_.snap_to_equal_spacing = enabled;
+    if (!enabled) {
+        last_snap_.smart_guides.clear();
+        update();
+    }
 }
 
 void CanvasViewportWidget::zoom_at(double level, QPointF anchor) {
@@ -979,6 +1007,18 @@ void CanvasViewportWidget::mousePressEvent(QMouseEvent* event) {
             for(int i=0;i<9;++i){
                 const auto& h=points[size_t(i)];
                 if(std::hypot(h.x-doc_pt.x,h.y-doc_pt.y)*viewport_.zoom<7){handle_=i;return;}
+            }
+        }
+        if ((event->modifiers() & Qt::AltModifier) && (event->modifiers() & Qt::ControlModifier)) {
+            if (auto hit = pick_layer(doc_pt)) {
+                auto cur = objects();
+                if (std::find(cur.begin(), cur.end(), *hit) == cur.end()) {
+                    cur.push_back(*hit);
+                    select_objects(cur);
+                }
+                set_key_object(*hit);
+                if (on_state_changed) on_state_changed();
+                return;
             }
         }
         if (!(event->modifiers() & Qt::AltModifier)) {

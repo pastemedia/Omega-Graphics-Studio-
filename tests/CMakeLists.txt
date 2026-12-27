@@ -162,3 +162,9 @@ foreach(target IN ITEMS test_phase5_pdfx test_phase6_cmyk_smart_retouch
                         test_phase6_sdk_plugins_ai test_phase6_stress_benchmarks)
     target_compile_definitions(${target} PRIVATE OMEGA_TEST_PROFILE="${test_profile}")
 endforeach()
+
+add_executable(test_advanced_align_distribute unit/test_advanced_align_distribute.cpp)
+target_include_directories(test_advanced_align_distribute PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_advanced_align_distribute PRIVATE omega_tools_vector omega_tools_transform omega_canvas omega_history omega_document)
+omega_apply_warnings(test_advanced_align_distribute)
+add_test(NAME unit.advanced_align_distribute COMMAND test_advanced_align_distribute)

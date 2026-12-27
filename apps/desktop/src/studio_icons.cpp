@@ -134,6 +134,154 @@ QIcon make_tool_icon(const QString& key) {
         p.drawLine(QPointF(20, 4), QPointF(22, 4));
         p.drawLine(QPointF(2, 20), QPointF(4, 20));
         p.drawLine(QPointF(20, 20), QPointF(22, 20));
+    } else if (key == QStringLiteral("align_left")) {
+        p.setPen(QPen(accent, 1.8));
+        p.drawLine(QPointF(4, 3), QPointF(4, 21));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(7, 6, 13, 4));
+        p.drawRect(QRectF(7, 13, 8, 4));
+    } else if (key == QStringLiteral("align_cx")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(12, 3), QPointF(12, 21));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(5, 6, 14, 4));
+        p.drawRect(QRectF(8, 13, 8, 4));
+    } else if (key == QStringLiteral("align_right")) {
+        p.setPen(QPen(accent, 1.8));
+        p.drawLine(QPointF(20, 3), QPointF(20, 21));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(4, 6, 13, 4));
+        p.drawRect(QRectF(9, 13, 8, 4));
+    } else if (key == QStringLiteral("align_top")) {
+        p.setPen(QPen(accent, 1.8));
+        p.drawLine(QPointF(3, 4), QPointF(21, 4));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(6, 7, 4, 13));
+        p.drawRect(QRectF(13, 7, 4, 8));
+    } else if (key == QStringLiteral("align_cy")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(3, 12), QPointF(21, 12));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(6, 5, 4, 14));
+        p.drawRect(QRectF(13, 8, 4, 8));
+    } else if (key == QStringLiteral("align_bottom")) {
+        p.setPen(QPen(accent, 1.8));
+        p.drawLine(QPointF(3, 20), QPointF(21, 20));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(6, 4, 4, 13));
+        p.drawRect(QRectF(13, 9, 4, 8));
+    } else if (key == QStringLiteral("dist_left")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(4, 3), QPointF(4, 21));
+        p.drawLine(QPointF(14, 3), QPointF(14, 21));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(5, 6, 4, 12));
+        p.drawRect(QRectF(15, 8, 5, 8));
+    } else if (key == QStringLiteral("dist_cx")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(6.5, 3), QPointF(6.5, 21));
+        p.drawLine(QPointF(17.5, 3), QPointF(17.5, 21));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(4, 6, 5, 12));
+        p.drawRect(QRectF(15, 8, 5, 8));
+    } else if (key == QStringLiteral("dist_right")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(9, 3), QPointF(9, 21));
+        p.drawLine(QPointF(20, 3), QPointF(20, 21));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(4, 6, 4, 12));
+        p.drawRect(QRectF(14, 8, 5, 8));
+    } else if (key == QStringLiteral("dist_top")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(3, 4), QPointF(21, 4));
+        p.drawLine(QPointF(3, 14), QPointF(21, 14));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(6, 5, 12, 4));
+        p.drawRect(QRectF(8, 15, 8, 5));
+    } else if (key == QStringLiteral("dist_cy")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(3, 6.5), QPointF(21, 6.5));
+        p.drawLine(QPointF(3, 17.5), QPointF(21, 17.5));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(6, 4, 12, 5));
+        p.drawRect(QRectF(8, 15, 8, 5));
+    } else if (key == QStringLiteral("dist_bottom")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(3, 9), QPointF(21, 9));
+        p.drawLine(QPointF(3, 20), QPointF(21, 20));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(6, 4, 12, 4));
+        p.drawRect(QRectF(8, 14, 8, 5));
+    } else if (key == QStringLiteral("dist_space_h")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(3, 4), QPointF(3, 20));
+        p.drawLine(QPointF(21, 4), QPointF(21, 20));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(6, 7, 4, 10));
+        p.drawRect(QRectF(14, 7, 4, 10));
+        p.setPen(QPen(QColor(236, 72, 153), 1.6));
+        p.drawLine(QPointF(10.5, 12), QPointF(13.5, 12));
+    } else if (key == QStringLiteral("dist_space_v")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(4, 3), QPointF(20, 3));
+        p.drawLine(QPointF(4, 21), QPointF(20, 21));
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(7, 6, 10, 4));
+        p.drawRect(QRectF(7, 14, 10, 4));
+        p.setPen(QPen(QColor(236, 72, 153), 1.6));
+        p.drawLine(QPointF(12, 10.5), QPointF(12, 13.5));
+    } else if (key == QStringLiteral("arrange_grid")) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawRect(QRectF(4, 4, 6, 6));
+        p.drawRect(QRectF(14, 4, 6, 6));
+        p.drawRect(QRectF(4, 14, 6, 6));
+        p.setBrush(accent);
+        p.drawRect(QRectF(14, 14, 6, 6));
+    } else if (key == QStringLiteral("arrange_circle")) {
+        p.setPen(QPen(accent, 1.2, Qt::DashLine));
+        p.drawEllipse(QPointF(12, 12), 7.0, 7.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(stroke);
+        p.drawEllipse(QPointF(12, 5), 2.2, 2.2);
+        p.drawEllipse(QPointF(19, 12), 2.2, 2.2);
+        p.drawEllipse(QPointF(12, 19), 2.2, 2.2);
+        p.drawEllipse(QPointF(5, 12), 2.2, 2.2);
+    } else if (key == QStringLiteral("match_w")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(4, 12), QPointF(20, 12));
+        p.drawLine(QPointF(4, 9), QPointF(4, 15));
+        p.drawLine(QPointF(20, 9), QPointF(20, 15));
+        p.setPen(QPen(stroke, 1.4));
+        p.drawRect(QRectF(6, 5, 12, 4));
+        p.drawRect(QRectF(6, 15, 12, 4));
+    } else if (key == QStringLiteral("match_h")) {
+        p.setPen(QPen(accent, 1.6));
+        p.drawLine(QPointF(12, 4), QPointF(12, 20));
+        p.drawLine(QPointF(9, 4), QPointF(15, 4));
+        p.drawLine(QPointF(9, 20), QPointF(15, 20));
+        p.setPen(QPen(stroke, 1.4));
+        p.drawRect(QRectF(5, 6, 4, 12));
+        p.drawRect(QRectF(15, 6, 4, 12));
+    } else if (key == QStringLiteral("match_wh")) {
+        p.setPen(QPen(stroke, 1.5));
+        p.drawRect(QRectF(4, 4, 11, 11));
+        p.setPen(QPen(accent, 1.5));
+        p.drawRect(QRectF(9, 9, 11, 11));
     }
 
     return QIcon(pm);

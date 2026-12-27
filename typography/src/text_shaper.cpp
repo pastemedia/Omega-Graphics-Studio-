@@ -18,6 +18,7 @@ namespace omega::typo {
 
 namespace {
 
+#ifndef OMEGA_HAS_HARFBUZZ
 std::vector<std::pair<uint32_t, uint32_t>> decode_utf8_with_clusters(std::string_view s) {
     std::vector<std::pair<uint32_t, uint32_t>> out;
     std::size_t i = 0;
@@ -49,6 +50,7 @@ std::vector<std::pair<uint32_t, uint32_t>> decode_utf8_with_clusters(std::string
     }
     return out;
 }
+#endif
 
 struct OutlineCtx {
     doc::VectorPath* path = nullptr;

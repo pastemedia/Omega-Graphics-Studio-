@@ -22,6 +22,8 @@ Result<void> TransformTool::begin(const doc::Document& doc, Uuid layer_id,
     layer_id_ = layer_id;
     mode_ = mode;
     initial_transform_ = layer->common.transform;
+    initial_bounds_ = canvas::compute_layer_snap_bounds(doc, *layer);
+    has_bounds_ = !initial_bounds_.empty();
     anchor_doc_ = anchor_doc;
     pivot_doc_ = pivot_doc.value_or(anchor_doc);
     return {};
@@ -50,10 +52,18 @@ Result<canvas::SnapResult> TransformTool::update(doc::Document& doc,
                 dx = 0.0;
             }
         }
-        const DocumentCoord candidate{initial_transform_.tx + dx, initial_transform_.ty + dy};
-        snap_info = canvas::snap_point(doc, candidate, zoom, snap_cfg);
-        next.tx = snap_info.point.x;
-        next.ty = snap_info.point.y;
+        if (snap_cfg.enabled && snap_cfg.snap_to_objects && has_bounds_) {
+            const Rect2d cand{initial_bounds_.x + dx, initial_bounds_.y + dy,
+                              initial_bounds_.w, initial_bounds_.h};
+            snap_info = canvas::snap_layer_rect(doc, layer_id_, cand, zoom, snap_cfg);
+            next.tx = initial_transform_.tx + (snap_info.point.x - initial_bounds_.x);
+            next.ty = initial_transform_.ty + (snap_info.point.y - initial_bounds_.y);
+        } else {
+            const DocumentCoord candidate{initial_transform_.tx + dx, initial_transform_.ty + dy};
+            snap_info = canvas::snap_point(doc, candidate, zoom, snap_cfg);
+            next.tx = snap_info.point.x;
+            next.ty = snap_info.point.y;
+        }
     } else if (mode_ == TransformMode::Scale) {
         const double vx0 = anchor_doc_.x - pivot_doc_.x;
         const double vy0 = anchor_doc_.y - pivot_doc_.y;
@@ -99,6 +109,7 @@ Result<canvas::SnapResult> TransformTool::update(doc::Document& doc,
 void TransformTool::end() noexcept {
     active_ = false;
     has_emitted_ = false;
+    has_bounds_ = false;
 }
 
 Result<void> TransformTool::flip_horizontal(doc::Document& doc,

@@ -65,9 +65,14 @@ public:
     [[nodiscard]] ActiveTool active_tool() const noexcept { return active_tool_; }
     void set_selected_layer(std::optional<Uuid> layer_id);
     [[nodiscard]] std::optional<Uuid> selected_layer() const noexcept { return selected_layer_id_; }
+    void set_key_object(std::optional<Uuid> layer_id);
+    [[nodiscard]] std::optional<Uuid> key_object() const noexcept { return key_object_id_; }
+    [[nodiscard]] std::optional<Rect2d> active_selection_rect() const noexcept;
     void set_show_rulers(bool show);
     void set_show_guides(bool show);
     void set_snap_enabled(bool enabled);
+    void set_smart_guides_enabled(bool enabled);
+    [[nodiscard]] bool smart_guides_enabled() const noexcept { return snap_cfg_.snap_to_objects; }
     void set_zoom(double zoom);
     void reset_view();
     void fit_page();
@@ -177,6 +182,7 @@ private:
     double shape_stroke_width_ = 2.0;
 
     std::optional<Uuid> selected_layer_id_;
+    std::optional<Uuid> key_object_id_;
     std::optional<DocumentCoord> retouch_source_;
     bool fitting_ = true;
     bool show_rulers_ = true;
